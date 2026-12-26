@@ -159,10 +159,18 @@ class MemoryConfig(BaseModel):
     def _normalize_engine(cls, v: Any) -> str:
         s = str(v or "v2").strip().lower()
         return "v2"
-    # 群聊线程整编状态机：静默关闭 / 防饥饿硬上限
+    # 群聊线程整编状态机：静默关闭 / 防饥饿硬上限（16 条一段，防止 40 条大杂烩压缩失真）
     thread_idle_close_sec: int = 480
-    thread_max_pending: int = 40
+    thread_max_pending: int = 16
     thread_max_span_sec: int = 1800
+    # 后台记忆整编思考强度（离线异步执行不拖慢回复；"" 跟随模型默认，或 none/low/high/max）
+    consolidator_reasoning_effort: str = "high"
+
+    @field_validator("consolidator_reasoning_effort", mode="before")
+    @classmethod
+    def _normalize_consolidator_effort(cls, v: Any) -> str:
+        s = str(v or "").strip().lower()
+        return s if s in ("", "none", "low", "high", "max") else "high"
     # 2 小时跨线程反转（软失效）判定窗口
     supersede_window_sec: int = 7200
 

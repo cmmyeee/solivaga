@@ -231,7 +231,10 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
         engine = runtime.napuketto if target == "napuketto" else runtime.anchor
         res = await engine.stop_async()
         label = "Napuketto" if target == "napuketto" else "锚 Anchor"
-        runtime.add_log("info", "onebot", f"已停止 {label} 协议引擎")
+        if res.get("ok", True):
+            runtime.add_log("info", "onebot", f"已停止 {label} 协议引擎")
+        else:
+            runtime.add_log("warn", "onebot", f"停止 {label} 协议引擎失败：{res.get('error') or 'unknown'}")
         return {"ok": True, **res}
 
     @app.post("/api/qq/engine/connect")

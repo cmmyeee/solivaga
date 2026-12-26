@@ -293,9 +293,13 @@ class SoulFlowRuntime:
             config=self.config,
             cache=self.image_cache,
             router=self.router,
-            entities=self.visual_entities,
         )
-        register_surf_tools(self.tools, config=self.config, firewall=self.firewall)
+        register_surf_tools(
+            self.tools,
+            config=self.config,
+            firewall=self.firewall,
+            image_cache=self.image_cache,
+        )
         self._stop_bili_watchers = register_bilibili_tools(
             self.tools,
             config=self.config,
@@ -481,16 +485,8 @@ class SoulFlowRuntime:
             if is_anim
             else ""
         )
-        cheatsheet = ""
-        try:
-            cheatsheet = self.visual_entities.render_cheatsheet(limit=16)
-        except Exception:
-            cheatsheet = ""
-        cheat_block = (
-            "【已知角色速查（先比对这张图是不是其中之一，是就直接叫出名字）】\n" + cheatsheet + "\n"
-            if cheatsheet
-            else ""
-        )
+        # 角色/梗图识别已改由 DeepSeek 官方搜图 (`image_search`) 按需完成，首轮看图不再注入静态角色图鉴噪音
+        cheat_block = ""
         from app.brain.prompt_overrides import DEFAULT_VISION_FIRST_PASS, safe_render
         from app.llm.router import llm_stage
 

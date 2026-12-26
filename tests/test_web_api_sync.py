@@ -184,6 +184,11 @@ async def test_brain_state_masks_focus_and_reports_real_planner(client):
     assert "QQ表情:" in app_js and "群动态" in app_js and "focused_imgs" in app_js
     assert 'id="hf-followup-gap"' in app_js and 'next.heartflow.followup_min_gap_sec' in app_js
     assert "dshCfg" not in app_js and "/api/dsh/" not in app_js, "DSH 桥接已下线，前端不该再留着入口"
+    # M2 regression guard: Napuketto doctor button must stay read-only and saveAllSettings must preserve activeMode by default
+    qq_js = (web_root / "js" / "pages" / "qq.js").read_text(encoding="utf-8")
+    assert "next.onebot.engine_mode = overrideMode || activeMode;" in qq_js
+    doctor_block = qq_js.split('$("npk-doctor-btn").onclick', 1)[1].split('$("npk-connect-btn")', 1)[0]
+    assert "saveAllSettings(" not in doctor_block, "Napuketto 环境体检按钮必须是只读的，不能顺带切换当前 QQ 引擎"
 
     import json as _json
 

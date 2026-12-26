@@ -394,3 +394,133 @@ def test_build_beta_anchor_free_public_modes(tmp_path: Path):
     assert (stage_npk / "runtime" / "node" / "node.exe").is_file()
     app_npk = yaml.safe_load((stage_npk / "user_data" / "config" / "app.yaml").read_text(encoding="utf-8"))
     assert app_npk["onebot"]["engine_mode"] == "napuketto"
+
+
+def test_qq_channel_adapter_health_reads_online_flag(tmp_path: Path):
+    """QQOneBotAdapter exposes `.online` (not `.connected`); channel hub health must report running when online."""
+    from types import SimpleNamespace
+    from app.channels.qq import QQOneBotChannelAdapter
+
+    cfg = ConfigManager(tmp_path)
+    cfg.app.onebot.enabled = True
+    cfg.app.onebot.engine_mode = "anchor"
+    cfg.app.onebot.connection_mode = "forward"
+    cfg.app.onebot.account_id = "2000123456"
+
+    fake_qq = SimpleNamespace(online=True, self_nickname="测试机器人", last_error="stale err")
+    ch = QQOneBotChannelAdapter(cfg, fake_qq)
+    h = ch.health()
+    assert h["status"] == "running"
+    assert h["online"] is True
+    assert h["account_name"] == "测试机器人"
+    assert h["last_error"] == ""
+    assert "已连接" in h["detail"]
+
+    fake_qq.online = False
+    h2 = ch.health()
+    assert h2["status"] == "degraded"
+    assert h2["online"] is False
+    assert h2["last_error"] == "stale err"
+    assert "重连中" in h2["detail"]
+
+
+def test_napuketto_stop_reports_real_failure_and_process_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """L2: NapukettoService.stop() must surface CLI errors / still-alive processes instead of always returning ok=True."""
+    import subprocess
+    from app.adapters.napuketto import NapukettoService
+
+    cfg = ConfigManager(tmp_path)
+    npk_root = _make_fake_napuketto(tmp_path / "npk")
+    cfg.app.plugins.napuketto.install_dir = str(npk_root)
+    cfg.app.plugins.napuketto.qq_uin = "2000123456"
+    svc = NapukettoService(cfg)
+    monkeypatch.setattr(svc, "resolve_node", lambda _root=None: ("node", "v24.11.0", True))
+
+    # 1) CLI exits non-zero and process stays alive -> ok=False, stopped=False
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 1, "", "permission denied"),
+    )
+    monkeypatch.setattr(
+        svc,
+        "_read_runtime_processes",
+        lambda _droot, _uin: {"serve_pid": 4321, "serve_alive": True, "qq_pid": 0, "qq_alive": False},
+    )
+    bad = svc.stop()
+    assert bad["ok"] is False
+    assert bad["stopped"] is False
+    assert bad["returncode"] == 1
+    assert "permission denied" in bad["error"]
+
+    # 2) CLI exits 0 and no process remains alive -> ok=True, stopped=True
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, "stopped", ""),
+    )
+    monkeypatch.setattr(
+        svc,
+        "_read_runtime_processes",
+        lambda _droot, _uin: {"serve_pid": 0, "serve_alive": False, "qq_pid": 0, "qq_alive": False},
+    )
+    good = svc.stop()
+    assert good["ok"] is True
+    assert good["stopped"] is True
+    assert good["returncode"] == 0
+
+
+def test_napuketto_find_qr_png_isolated_by_configured_uin(tmp_path: Path):
+    """L3: When qq_uin is configured, _find_qr_png() must NOT fall back to another account's QR."""
+    from app.adapters.napuketto import NapukettoService
+
+    cfg = ConfigManager(tmp_path)
+    cfg.app.plugins.napuketto.qq_uin = "2000111111"
+    svc = NapukettoService(cfg)
+
+    droot = tmp_path / "npk_data"
+    other_qr = droot / "2000999999" / "cache" / "qr" / "qrcode.png"
+    other_qr.parent.mkdir(parents=True, exist_ok=True)
+    other_qr.write_bytes(b"\x89PNG\r\n\x1a\n" + b"X" * 200)
+
+    # Configured UIN has no QR -> MUST return None (never leak other account's QR)
+    assert svc._find_qr_png(droot, "2000111111") is None
+    # Unconfigured (empty) UIN may still discover latest QR
+    assert svc._find_qr_png(droot, "") == other_qr
+
+    # Once configured UIN has a valid QR (>100B), return exact match
+    own_qr = droot / "2000111111" / "cache" / "qr" / "qrcode.png"
+    own_qr.parent.mkdir(parents=True, exist_ok=True)
+    own_qr.write_bytes(b"\x89PNG\r\n\x1a\n" + b"Y" * 200)
+    assert svc._find_qr_png(droot, "2000111111") == own_qr
+
+
+def test_app_example_yaml_parses_and_uses_napuketto(tmp_path: Path):
+    """L4: config/app.example.yaml must be valid YAML and include engine_mode=napuketto + plugins.napuketto."""
+    repo_root = Path(__file__).resolve().parents[1]
+    sample = repo_root / "config" / "app.example.yaml"
+    assert sample.is_file()
+    parsed = yaml.safe_load(sample.read_text(encoding="utf-8"))
+    assert isinstance(parsed, dict)
+    assert parsed["persona"]["file"] == "config/persona.md"
+    assert parsed["onebot"]["engine_mode"] == "napuketto"
+    assert "napuketto" in parsed["plugins"]
+
+
+def test_export_public_repo_passes_audit_and_honors_version(tmp_path: Path):
+    """M1: scripts/export_public_repo.py must pass its own leak/secret audit on the live tree and honor --version."""
+    repo_root = Path(__file__).resolve().parents[1]
+    script_path = repo_root / "scripts" / "export_public_repo.py"
+    if not script_path.is_file():
+        pytest.skip("export_public_repo.py is private-repo only")
+
+    from scripts.export_public_repo import export_public_repo
+
+    out_dir = tmp_path / "pub_export"
+    res = export_public_repo(out_dir, version="1.2.99")
+    assert res["version"] == "1.2.99"
+    assert res["audit"]["name_hit_count"] == 0
+    assert res["audit"]["secret_hit_count"] == 0
+    assert res["audit"]["large_files"] == []
+    assert 'version = "1.2.99"' in (out_dir / "pyproject.toml").read_text(encoding="utf-8")
+    assert "v1.2.99.zip" in (out_dir / "README.md").read_text(encoding="utf-8")

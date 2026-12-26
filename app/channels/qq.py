@@ -11,8 +11,8 @@ from .base import ChannelAdapter, ChannelCapabilities, ChannelModeProfile, Chann
 
 class QQOneBotChannelAdapter(ChannelAdapter):
     platform_id = "qq"
-    display_name = "QQ (Anchor / OneBot)"
-    description = "通过 Anchor / OneBot v11 接入 QQ 群聊与私聊，支持表情包、引用、合并转发与免重启快登"
+    display_name = "QQ (OneBot v11)"
+    description = "通过 Napuketto / External / Anchor (OneBot v11) 接入 QQ 群聊与私聊，支持表情包、引用、合并转发与扫码登录"
     capabilities = ChannelCapabilities(
         supports_dm=True,
         supports_group=True,
@@ -48,24 +48,33 @@ class QQOneBotChannelAdapter(ChannelAdapter):
     def health(self) -> dict[str, Any]:
         ob = self.config.app.onebot
         enabled = bool(ob.enabled)
-        connected = bool(getattr(self.qq_adapter, "connected", False))
+        connected = bool(
+            getattr(self.qq_adapter, "online", False)
+            or getattr(self.qq_adapter, "connected", False)
+        )
         self_id = str(getattr(self.qq_adapter, "self_id", "") or ob.account_id or "")
+        self_nick = str(getattr(self.qq_adapter, "self_nickname", "") or "")
+        last_err = str(getattr(self.qq_adapter, "last_error", "") or "")
+        eng_mode = str(getattr(ob, "engine_mode", "") or "anchor")
         if not enabled:
             st = ChannelStatus.DISABLED.value
             detail = "未启用"
         elif connected:
             st = ChannelStatus.RUNNING.value
-            detail = f"已连接 ({ob.connection_mode})"
+            detail = f"已连接 ({eng_mode} / {ob.connection_mode})"
         else:
             st = ChannelStatus.DEGRADED.value
-            detail = f"重连中 ({ob.connection_mode})"
+            detail = f"重连中 ({eng_mode} / {ob.connection_mode})"
         return {
             "status": st,
             "enabled": enabled,
             "online": connected,
             "account_masked": mask_account(self_id) if self_id else "",
+            "account_name": self_nick,
+            "engine_mode": eng_mode,
             "mode": ob.connection_mode,
             "detail": detail,
+            "last_error": "" if connected else last_err,
         }
 
     async def send_message(

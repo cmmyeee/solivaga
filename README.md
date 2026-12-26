@@ -36,10 +36,10 @@
 ### 方式一：直接下载 Windows 便携版（推荐，免配环境）
 
 1. 前往 [GitHub Releases](https://github.com/cmmyeee/solivaga/releases) 按需选择其一：
-   - **全能零依赖版** `soulflow-public-v1.2.12.zip`（约 121 MB）：内置桌面端、便携 Python、便携 Node.js 24、开源 QQ 协议端 Napuketto、离线梗词库与视频抽帧组件，空白电脑解压双击即用。
-   - **轻量纯协议版** `solivaga-lite-v1.2.12.zip`（约 40 MB）：仅含桌面端与便携 Python，适合先用网页聊天、或已经自己跑了 NapCat / Lagrange / LLOneBot 等外部 QQ 协议端的用户。
+   - **全能零依赖版** `soulflow-public-v1.2.16.zip`（约 121 MB）：内置桌面端、便携 Python、便携 Node.js 24、开源 QQ 协议端 Napuketto、离线梗词库与视频抽帧组件，空白电脑解压双击即用。
+   - **轻量纯协议版** `solivaga-lite-v1.2.16.zip`（约 40 MB）：仅含桌面端与便携 Python，适合先用网页聊天、或已经自己跑了 NapCat / Lagrange / LLOneBot 等外部 QQ 协议端的用户。
 2. 解压到有写权限的短路径（例如 `D:\Solivaga`），双击 `SoulFlow.exe`。
-3. 跟着弹出的「新人教程」填好大模型 API Key，先在 **01 对话现场** 试试网页直聊，满意后再去 **03 通道与扩展 → QQ 与风控** 填好白名单并接入 QQ。
+3. 跟着弹出的「新人教程」填好大模型 API Key，先在 **对话** 试试网页直聊，满意后再去 **平台与插件 → 平台与草稿 → QQ 连接与风控** 填好白名单并接入 QQ。
 
 ### 方式二：从源码运行（开发者）
 

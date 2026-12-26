@@ -300,10 +300,12 @@ export async function renderQQ(root) {
     </div>
   `;
 
-  // Helper to collect and save all visible settings cleanly
+  // Helper to collect and save all visible settings cleanly.
+  // Only changes active engine_mode when `overrideMode` is explicitly passed;
+  // viewing another engine tab and saving general/guard settings preserves `activeMode`.
   const saveAllSettings = async (overrideMode = null) => {
     const next = structuredClone(state.appCfg);
-    next.onebot.engine_mode = overrideMode || viewMode;
+    next.onebot.engine_mode = overrideMode || activeMode;
     next.onebot.enabled = $("qq-enabled").checked;
     next.onebot.connection_mode = $("qq-mode").value;
     next.onebot.ws_url = $("qq-ws-url").value.trim();
@@ -438,9 +440,8 @@ export async function renderQQ(root) {
   }
   if ($("npk-doctor-btn")) {
     $("npk-doctor-btn").onclick = async () => {
-      toast("正在运行 Napuketto 环境体检...");
+      toast("正在运行 Napuketto 环境体检（只读，不切换当前引擎）...");
       try {
-        await saveAllSettings("napuketto");
         state.qqDoctorResult = await engineApi("/doctor?mode=napuketto");
         renderQQ(root);
       } catch (e) {
@@ -451,6 +452,7 @@ export async function renderQQ(root) {
   if ($("npk-connect-btn")) {
     $("npk-connect-btn").onclick = async () => {
       try {
+        await saveAllSettings("napuketto");
         await engineApi("/connect", { method: "POST", body: JSON.stringify({ mode: "napuketto" }) });
         toast("已接入 Napuketto 开源协议端");
         setTimeout(() => renderQQ(root), 600);
@@ -479,8 +481,16 @@ export async function renderQQ(root) {
   }
   if ($("npk-stop-btn")) {
     $("npk-stop-btn").onclick = async () => {
-      await engineApi("/stop", { method: "POST", body: JSON.stringify({ mode: "napuketto" }) });
-      toast("已停止 Napuketto 进程");
+      try {
+        const res = await engineApi("/stop", { method: "POST", body: JSON.stringify({ mode: "napuketto" }) });
+        if (res && res.ok === false) {
+          toast("停止失败: " + (res.error || "进程仍在运行"), true);
+        } else {
+          toast("已停止 Napuketto 进程");
+        }
+      } catch (e) {
+        toast("停止失败: " + (e.message || e), true);
+      }
       setTimeout(() => renderQQ(root), 500);
     };
   }
@@ -556,8 +566,8 @@ export async function renderQQ(root) {
   };
   $("qq-save-all").onclick = async () => {
     try {
-      await saveAllSettings(viewMode);
-      toast("QQ 引擎与防风控配置已保存并应用");
+      await saveAllSettings(null);
+      toast("QQ 配置与防风控参数已保存");
       renderQQ(root);
     } catch (e) {
       toast("保存失败: " + (e.message || e), true);

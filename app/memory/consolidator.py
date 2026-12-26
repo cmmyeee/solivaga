@@ -163,22 +163,31 @@ def _batch_mode(chat_type: str, msgs: list[dict[str, Any]]) -> str:
     return "solo"
 
 
+_PID_LEAK_RE = re.compile(r"[（(]?\s*pid\s*=\s*p_[0-9a-f]{6,16}\s*[)）]?", re.IGNORECASE)
+
+
 def _is_other_bot_only_batch(
     msgs: list[dict[str, Any]],
     bot_pids: set[str],
     bot_names: set[str],
 ) -> bool:
-    """True when every message in the batch comes from other bots (zero humans, zero self)."""
+    """True when the batch contains no self messages and no substantive human text
+    (only other bots, possibly mixed with stickers/emojis or <5-char fillers like '不晚/太早了')."""
     if not msgs or (not bot_pids and not bot_names):
         return False
+    has_other_bot = False
     for m in msgs:
         if m.get("is_self"):
             return False
         pid = str(m.get("person_id") or "").strip()
         sname = str(m.get("sender_name") or "").strip()
-        if pid not in bot_pids and sname not in bot_names:
+        if pid in bot_pids or sname in bot_names:
+            has_other_bot = True
+            continue
+        body = _strip_pure_media_placeholders(_split_quote_prefix(m.get("content_text"))[2])
+        if body and not _is_low_signal_text(body) and len(body) >= 5:
             return False
-    return True
+    return has_other_bot
 
 
 def _detect_ghost_entities(
@@ -189,6 +198,7 @@ def _detect_ghost_entities(
     known_names: set[str],
     canon_names: dict[str, str],
     self_name: str,
+    present_aliases: dict[str, list[str]] | None = None,
 ) -> list[str]:
     """Zero-hardcoding anti-hallucination check: flag any known entity name (or self_name)
     injected into `summary` even though it neither spoke nor appeared in any source text."""
@@ -197,6 +207,7 @@ def _detect_ghost_entities(
         return []
     present_low: set[str] = set()
     corpus_parts: list[str] = []
+    aliases_map = present_aliases or {}
     for m in [*(ancestors or []), *(msgs or [])]:
         if m.get("is_self") and self_name:
             present_low.add(self_name.lower())
@@ -206,6 +217,10 @@ def _detect_ghost_entities(
             present_low.add(sname.lower())
         if pid and pid in canon_names and canon_names[pid]:
             present_low.add(str(canon_names[pid]).strip().lower())
+        if pid and pid in aliases_map:
+            for al in aliases_map[pid]:
+                if str(al or "").strip():
+                    present_low.add(str(al).strip().lower())
         corpus_parts.append(str(m.get("content_text") or ""))
     corpus_low = "\n".join(corpus_parts).lower()
 
@@ -488,6 +503,10 @@ class MemoryConsolidator(ThreadClusterMixin):
         msgs: list[dict[str, Any]] = list(cluster["msgs"])
         if not _is_meaningful_batch(msgs):
             return None
+        # 纯 bot 自言自语（如 web:main / 群聊里自主冒泡发出后无人回应）不再二次整编成 chat 记忆，
+        # 彻底消灭自主分享回声重复注水；原文仍完整保留在 raw_messages。
+        if msgs and all(bool(m.get("is_self")) for m in msgs) and str(stream_id or "") != "autonomy:self":
+            return None
         mode = _batch_mode(chat_type, msgs)
         if mode == "group" and _is_other_bot_only_batch(msgs, bot_pids, bot_names):
             return None
@@ -528,14 +547,23 @@ class MemoryConsolidator(ThreadClusterMixin):
         owner_names: list[str] = []
         known_entity_names: set[str] = set(bot_names)
         known_entity_names.update(v for v in canon_names.values() if v)
+        present_aliases: dict[str, list[str]] = {}
         try:
-            p_meta_rows = await self.db.fetchall("SELECT display_name, relationship FROM persons")
+            p_meta_rows = await self.db.fetchall("SELECT person_id, display_name, relationship, aliases_json FROM persons")
             for pr in p_meta_rows:
                 dn = str(pr.get("display_name") or "").strip()
+                pid_r = str(pr.get("person_id") or "").strip()
                 if len(dn) >= 2:
                     known_entity_names.add(dn)
                 if str(pr.get("relationship") or "") == "owner" and dn:
                     owner_names.append(dn)
+                if pid_r and pr.get("aliases_json"):
+                    try:
+                        als = json.loads(str(pr.get("aliases_json") or "[]"))
+                        if isinstance(als, list):
+                            present_aliases[pid_r] = [str(a).strip() for a in als if str(a or "").strip()]
+                    except Exception:
+                        pass
         except Exception:
             pass
 
@@ -558,6 +586,8 @@ class MemoryConsolidator(ThreadClusterMixin):
         last_err = ""
         ghost_retry_note = ""
         ancestors = list(cluster.get("ancestors") or [])
+        raw_ce = str(getattr(self.config.app.memory, "consolidator_reasoning_effort", "high") or "").strip().lower()
+        cons_effort: str | None = raw_ce if raw_ce in ("none", "low", "high", "max") else None
         for attempt in range(2):
             cur_user = user_prompt if not ghost_retry_note else f"{user_prompt}\n\n{ghost_retry_note}"
             try:
@@ -566,7 +596,7 @@ class MemoryConsolidator(ThreadClusterMixin):
                     [{"role": "system", "content": sys_prompt}, {"role": "user", "content": cur_user}],
                     temperature=0.1,
                     max_tokens=4096,
-                    reasoning_effort="low",
+                    reasoning_effort=cons_effort,
                 )
             except Exception as exc:
                 last_err = f"{type(exc).__name__}: {exc}"[:160]
@@ -578,8 +608,9 @@ class MemoryConsolidator(ThreadClusterMixin):
             if cand.get("skip") is True:
                 parsed = cand
                 break
-            cand_sum = re.sub(r"\s+", " ", str(cand.get("summary") or "")).strip()
+            cand_sum = _PID_LEAK_RE.sub("", re.sub(r"\s+", " ", str(cand.get("summary") or ""))).strip()
             if len(cand_sum) >= 8 and not (set(cand_sum) <= {".", "…", " "}):
+                cand["summary"] = cand_sum
                 ghosts = _detect_ghost_entities(
                     cand_sum,
                     msgs=msgs,
@@ -587,6 +618,7 @@ class MemoryConsolidator(ThreadClusterMixin):
                     known_names=known_entity_names,
                     canon_names=canon_names,
                     self_name=self_name,
+                    present_aliases=present_aliases,
                 )
                 if ghosts:
                     if attempt == 0:
@@ -606,13 +638,11 @@ class MemoryConsolidator(ThreadClusterMixin):
                     if raw_parts:
                         cand["summary"] = "；".join(raw_parts[:3])[:180]
                         cand["entities"] = [e for e in (cand.get("entities") or []) if str(e) not in ghosts]
-                        # 摘要回退了，同批结构化字段也得一起洗：只改 summary 会让
-                        # 幻觉人名照样经 facts / feedback_lesson 落库。
                         _scrub_ghost_fields(cand, ghosts)
                         parsed = cand
                         break
-                    last_err = f"摘要持续出现幽灵实体: {ghosts}"
-                    continue
+                    # 无可读纯文本时宁可跳过，也绝不把图片占位符拼成坏摘要
+                    return None
                 parsed = cand
                 break
             last_err = "整理模型返回空摘要"
@@ -621,7 +651,7 @@ class MemoryConsolidator(ThreadClusterMixin):
             raise ConsolidationError(self.last_extract_error)
         if parsed.get("skip") is True:
             return None
-        summary = re.sub(r"\s+", " ", str(parsed.get("summary") or "")).strip()
+        summary = _PID_LEAK_RE.sub("", re.sub(r"\s+", " ", str(parsed.get("summary") or ""))).strip()
         if mode != "group" and _FABRICATED_AUDIENCE_RE.search(summary):
             return None
         parsed["summary"] = summary
@@ -693,9 +723,15 @@ class MemoryConsolidator(ThreadClusterMixin):
                 # 当事人本段根本没说话：只能是转述，不许升格成 confirmed
                 conf = min(conf, 0.45)
                 banter = True
-            # P0-2 & P1-5：对齐线上 confidence 实测分布（confirmed taboo/bot_meta 均值 0.77，默认 0.75）：
-            # - taboo/bot_meta 仅在低置信(<0.72)或玩梗时要求二次印证，正常 0.75+ 直接 confirmed 不再 7 天后静默消失；
-            # - personality（主观性格推断）默认要求二次印证（除非极高置信 >=0.88）。
+            # 群聊防玩梗污染：公开群聊里单次/中置信推断的长期人物槽位（identity/preference/taboo/personality）
+            # 不靠“群里多刷两遍梗”就自动转正，而是落 tentative 等待主人 WebUI 一键确认；
+            # 私聊/主人直说（非群聊）或极高置信(>=0.90)明确自述仍正常直通 confirmed。
+            is_group_surface = bool(visibility.startswith("stream:") and ":group:" in visibility)
+            manual_gate = bool(
+                is_group_surface
+                and f_cat in ("identity", "preference", "taboo", "personality")
+                and (banter or is_third_party or conf < 0.90)
+            )
             need_corrob = (
                 (f_cat == "personality" and conf < 0.88)
                 or (f_cat in ("taboo", "bot_meta") and (banter or conf < 0.72))
@@ -714,6 +750,7 @@ class MemoryConsolidator(ThreadClusterMixin):
                 expires_at=exp_at,
                 now_ms=now,
                 require_corroboration=need_corrob,
+                require_manual_confirm=manual_gate,
             )
             if fid:
                 fact_ids.append(fid)
@@ -893,6 +930,7 @@ class MemoryConsolidator(ThreadClusterMixin):
                         is_banter=False,
                         now_ms=pers_now_ms,
                         require_corroboration=True,
+                        require_manual_confirm=(chat_type == "group"),
                     )
                     self._personality_review_at[pid_p] = pers_now_ms
                 except Exception:

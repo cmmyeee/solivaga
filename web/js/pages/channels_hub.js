@@ -5,7 +5,11 @@ import { state } from "../state.js";
 function statusBadge(health) {
   const st = String((health && health.status) || "disabled");
   if (st === "running") return `<span class="badge green">运行中</span>`;
-  if (st === "degraded") return `<span class="badge amber">待处理 / 退避</span>`;
+  if (st === "degraded") {
+    const detail = String((health && health.detail) || "");
+    if (detail.includes("重连")) return `<span class="badge amber">重连中</span>`;
+    return `<span class="badge amber">待处理 / 退避</span>`;
+  }
   if (st === "error") return `<span class="badge red">异常</span>`;
   if (st === "stopped") return `<span class="badge">已停止</span>`;
   return `<span class="badge">未启用</span>`;
@@ -41,8 +45,8 @@ export async function renderChannelsHub(root, ctx) {
     <section class="panel" style="margin-bottom:16px">
       <div class="panel-header">
         <div>
-          <h2>🌐 Solivaga 多平台通道总览</h2>
-          <small>统一单一自我主脑 + 四档信任域隔离（关系底色随人走，隐私事件按场合隔离）</small>
+          <h2>多平台通道总览</h2>
+          <small>统一管理所有聊天平台；私聊隐私与群聊场合自动隔离</small>
         </div>
         <button class="btn small" id="ch-hub-refresh">↻ 刷新状态</button>
       </div>
@@ -71,7 +75,7 @@ export async function renderChannelsHub(root, ctx) {
                 ${h.last_error ? `<small style="color:var(--red)">${esc(h.last_error)}</small>` : ""}
                 <div class="row" style="gap:4px;flex-wrap:wrap">${capPills(ch.capabilities)}</div>
                 <div class="row" style="gap:6px;margin-top:4px">
-                  ${pid === "qq" ? `<button class="btn xs tonal" data-ch-jump="qq">配置 QQ / Anchor</button>` : ""}
+                  ${pid === "qq" ? `<button class="btn xs tonal" data-ch-jump="qq">配置 QQ 通道</button>` : ""}
                   ${pid === "bilibili" ? `<button class="btn xs tonal" data-ch-jump="network">扫码登录 B 站</button><button class="btn xs" id="ch-bili-poll-quick">立即拉取</button>` : ""}
                 </div>
               </div>`;
@@ -110,7 +114,7 @@ export async function renderChannelsHub(root, ctx) {
           ${toggleSwitchHtml("bc-comments", biliCfg.comments_enabled !== false, "评论区 @我的 / 回复我的")}
           ${toggleSwitchHtml("bc-review", biliCfg.review_before_send !== false, "先入草稿审阅箱（推荐防风控）")}
           ${toggleSwitchHtml("bc-dm", biliCfg.dm_enabled !== false, "白名单私信")}
-          ${toggleSwitchHtml("bc-daystream", biliCfg.push_highlights_to_day_stream !== false, "公开见闻单向回流主脑")}
+          ${toggleSwitchHtml("bc-daystream", biliCfg.push_highlights_to_day_stream !== false, "把评论区有趣见闻同步给主脑")}
         </div>
         <div class="form-grid">
           <label class="field"><span>轮询间隔（秒，≥30）</span><input id="bc-poll-iv" type="number" min="30" max="600" value="${Number(biliCfg.poll_interval_sec ?? 90)}" /></label>

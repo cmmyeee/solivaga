@@ -1065,6 +1065,8 @@ class MemoryIndexer:
         w_recency: float = 0.10,
         topic_cap: int = 2,
         associative: bool = True,
+        allow_cross_group: bool = True,
+        require_and_hit: bool = False,
     ) -> list[MemoryUnit]:
         """三域硬过滤 + BM25(AND/OR 双路) + trigram 兜底 + 概念/情绪联想 + RRF + 归一化加权 + 题材配额。
 
@@ -1087,6 +1089,7 @@ class MemoryIndexer:
         and_q, or_q = build_fts_queries(eff_q)
 
         and_hit = False
+        and_hit_ids: set[str] = set()
 
         async def _acc_fts(match_sql: str, boost: float, *, precision: bool = False) -> None:
             nonlocal and_hit
@@ -1115,6 +1118,8 @@ class MemoryIndexer:
                 mid = str(r["memory_id"])
                 rows_by_id[mid] = r
                 rrf[mid] = rrf.get(mid, 0.0) + boost / (20.0 + rank)
+                if precision:
+                    and_hit_ids.add(mid)
 
         await _acc_fts(and_q, 2.0, precision=True)
         await _acc_fts(or_q, 1.0)
@@ -1200,6 +1205,8 @@ class MemoryIndexer:
         for mid, base in rrf.items():
             b = float(base)
             is_assoc_only = mid in assoc_only_ids
+            if require_and_hit and mid not in and_hit_ids:
+                continue
             if min_rrf_score > 0 and b < float(min_rrf_score):
                 if not (
                     is_assoc_only
@@ -1213,12 +1220,22 @@ class MemoryIndexer:
             row_stream = str(r.get("stream_id") or "")
             if chat_type in ("group", "private") and cur_stream and row_stream and row_stream != cur_stream:
                 if str(r.get("visibility") or "") != "global":
+                    if not allow_cross_group:
+                        continue
                     if is_assoc_only:
                         # 跨流陌生群（别的群/别的私聊）的纯联想一律不放宽：
                         # 宁可少召回一条，也绝不靠"概念相近"跨过社交边界。
                         continue
-                    if min_rrf_score > 0 and b < float(min_rrf_score) * 1.45:
-                        continue
+                    if min_rrf_score > 0:
+                        # 被动自动召回（非显式 memory_search）跨群须精确命中且满足更高相关度，
+                        # 防止“什么意思/hyw”之类泛词把别的群陈年斗嘴硬灌进当前群。
+                        if mid not in and_hit_ids:
+                            continue
+                        if b < float(min_rrf_score) * 1.65:
+                            continue
+                        age_d = max(0.0, (now - int(r.get("event_ts") or now)) / 86_400_000.0)
+                        if chat_type == "group" and age_d > 14.0 and float(r.get("importance") or 0.5) < 0.70:
+                            continue
             cands.append((b, r))
         if not cands:
             return []

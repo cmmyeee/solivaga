@@ -51,12 +51,25 @@ export async function renderBrain(root, ctx) {
       })
       .join("");
 
+    const memCfg = cfg.memory || {};
+    const visCfg = (cfg.plugins || {}).vision || {};
+    const effortOptions = (cur, defaultLabel, recVal = "") =>
+      [
+        ["", defaultLabel],
+        ["none", "关闭 (none)"],
+        ["low", "低 (low)"],
+        ["high", recVal === "high" ? "高 (high · 推荐)" : "高 (high)"],
+        ["max", "最大 (max)"],
+      ]
+        .map(([v, lbl]) => `<option value="${v}" ${cur === v ? "selected" : ""}>${lbl}</option>`)
+        .join("");
+
     body.innerHTML = `
       <div class="grid-2">
         <div class="panel">
           <div class="panel-header">
-            <h2>脑区模型分工（单脑 Planner 直出）</h2>
-            <button class="btn small primary" id="btn-save-roles">保存脑区绑定</button>
+            <h2>模型分工</h2>
+            <button class="btn small primary" id="btn-save-roles">保存</button>
           </div>
           <div class="panel-body">
             ${ROLE_META.map(
@@ -79,8 +92,8 @@ export async function renderBrain(root, ctx) {
 
         <div class="panel">
           <div class="panel-header">
-            <h2>HeartFlow 调度与防插队规则</h2>
-            <button class="btn small primary" id="btn-save-hf">保存心流参数</button>
+            <h2>回复节奏与防打断</h2>
+            <button class="btn small primary" id="btn-save-hf">保存</button>
           </div>
           <div class="panel-body">
             <div class="setting-row">
@@ -93,19 +106,43 @@ export async function renderBrain(root, ctx) {
               <label class="field"><span>刚说完专注跟聊窗 (秒)</span><input id="hf-followup" type="number" value="${hf.focus_followup_sec ?? 40}" /></label>
               <label class="field"><span>追问回复冷却 (秒)</span><input id="hf-followup-gap" type="number" min="0" step="1" value="${hf.followup_min_gap_sec ?? 15}" title="仅限制普通 followup：接话回复后多少秒内不再连续接话；@ 和叫名字不受限" /></label>
               <label class="field"><span>Planner 单轮工具上限</span><input id="hf-max-steps" type="number" value="${hf.max_planner_tool_steps ?? 8}" /></label>
-              <label class="field" style="grid-column:1/-1"><span>主脑对话思考强度 (reasoning_effort · 留空完全跟随模型网关配置，不再暗中降档)</span>
-                <select id="hf-planner-effort">
-                  <option value="" ${!(hf.planner_reasoning_effort) ? "selected" : ""}>跟随主脑模型配置默认（推荐）</option>
-                  <option value="none" ${hf.planner_reasoning_effort === "none" ? "selected" : ""}>关闭 (none)</option>
-                  <option value="low" ${hf.planner_reasoning_effort === "low" ? "selected" : ""}>低 (low)</option>
-                  <option value="high" ${hf.planner_reasoning_effort === "high" ? "selected" : ""}>高 (high)</option>
-                  <option value="max" ${hf.planner_reasoning_effort === "max" ? "selected" : ""}>最大 (max)</option>
-                </select>
-              </label>
             </div>
           </div>
         </div>
       </div>
+
+      <section class="panel" style="margin-top:14px">
+        <div class="panel-header">
+          <div>
+            <h2>各场景思考强度</h2>
+            <small>所有聊天和后台任务的思考深度都在这里统一设置，留空即跟随模型默认</small>
+          </div>
+          <button class="btn small primary" id="btn-save-efforts">保存</button>
+        </div>
+        <div class="panel-body">
+          <div class="form-grid">
+            <label class="field"><span>主脑对话 (planner)</span>
+              <select id="eff-planner">${effortOptions(String(hf.planner_reasoning_effort || ""), "跟随主脑模型默认（推荐）")}</select>
+            </label>
+            <label class="field"><span>后台记忆整编 (consolidator)</span>
+              <select id="eff-consolidator">${effortOptions(String(memCfg.consolidator_reasoning_effort ?? "high"), "跟随整编模型默认", "high")}</select>
+            </label>
+            <label class="field"><span>视觉看图理解 (vision)</span>
+              <select id="eff-vision">${effortOptions(String(visCfg.reasoning_effort ?? "high"), "跟随视觉模型默认", "high")}</select>
+            </label>
+            <label class="field"><span>自主探索 / 反刍 (explore)</span>
+              <select id="eff-explore">${effortOptions(String(autoCfg.explore_reasoning_effort || ""), "跟随主脑模型默认（推荐）")}</select>
+            </label>
+            <label class="field"><span>睡眠期 SELF.md 整合 (sleep)</span>
+              <select id="eff-sleep">${effortOptions(String(autoCfg.sleep_reasoning_effort ?? "high"), "跟随模型默认", "high")}</select>
+            </label>
+            <div class="setting-row" style="align-self:end;margin:0;padding:6px 0">
+              <div><strong>工具返回直塞原图</strong><div><small>vision_read 等工具直接附带原图给主脑直看</small></div></div>
+              ${toggleSwitchHtml("eff-vis-mm", visCfg.multimodal_tool_output !== false)}
+            </div>
+          </div>
+        </div>
+      </section>
     `;
 
     $("btn-save-roles").onclick = async () => {
@@ -136,10 +173,26 @@ export async function renderBrain(root, ctx) {
       next.heartflow.focus_followup_sec = Math.max(0, _num("hf-followup", 0));
       next.heartflow.followup_min_gap_sec = Math.max(0, Math.round(_num("hf-followup-gap", 15)));
       next.heartflow.max_planner_tool_steps = _num("hf-max-steps", 8);
-      if ($("hf-planner-effort")) next.heartflow.planner_reasoning_effort = String($("hf-planner-effort").value || "").trim();
       const res = await api("/api/config/app", { method: "PUT", body: JSON.stringify(next) });
       if (res?.config) state.appCfg = res.config;
       toast("心流参数已保存");
+    };
+    $("btn-save-efforts").onclick = async () => {
+      const next = structuredClone(state.appCfg);
+      if (!next.heartflow) next.heartflow = {};
+      if (!next.memory) next.memory = {};
+      if (!next.autonomy) next.autonomy = {};
+      if (!next.plugins) next.plugins = {};
+      if (!next.plugins.vision) next.plugins.vision = {};
+      next.heartflow.planner_reasoning_effort = String($("eff-planner")?.value ?? "").trim();
+      next.memory.consolidator_reasoning_effort = String($("eff-consolidator")?.value ?? "high").trim();
+      next.plugins.vision.reasoning_effort = String($("eff-vision")?.value ?? "high").trim();
+      next.plugins.vision.multimodal_tool_output = Boolean($("eff-vis-mm")?.checked);
+      next.autonomy.explore_reasoning_effort = String($("eff-explore")?.value ?? "").trim();
+      next.autonomy.sleep_reasoning_effort = String($("eff-sleep")?.value ?? "high").trim();
+      const res = await api("/api/config/app", { method: "PUT", body: JSON.stringify(next) });
+      if (res?.config) state.appCfg = res.config;
+      toast("各场景思考强度已保存");
     };
   } else if (state.brainTab === "models") {
     body.innerHTML = `
@@ -444,51 +497,34 @@ export async function renderBrain(root, ctx) {
       <div class="grid-2">
         <div class="panel">
           <div class="panel-header">
-            <div><h2>自主意识、证据复盘与作息</h2><small>直聊到来时自动抢占让路；证据复盘只基于真实人类追问记录</small></div>
+            <div><h2>自主活动与作息</h2><small>冷场时机器人可以自己逛 B 站、查信息或复盘最近对话；有人聊天时会立刻让路</small></div>
             <button class="btn small primary" id="btn-save-auto">保存</button>
           </div>
           <div class="panel-body">
             <div class="setting-row">
-              <div><strong>启用自主意识循环</strong><div><small>按随机抖动间隔自主逛 B 站、查信息或执行证据复盘</small></div></div>
+              <div><strong>启用后台自主活动</strong><div><small>闲暇时按随机间隔自主探索或复盘</small></div></div>
               ${toggleSwitchHtml("auto-enabled", Boolean(autoCfg.enabled !== false))}
             </div>
             <div class="setting-row">
-              <div><strong>允许向 QQ 主动冒泡</strong><div><small>建议关闭，避免冷场时打扰群友</small></div></div>
+              <div><strong>允许向 QQ 群主动冒泡</strong><div><small>建议关闭，避免冷场时突然打扰群友</small></div></div>
               ${toggleSwitchHtml("auto-qq", Boolean(autoCfg.allow_qq_proactive))}
             </div>
             <div class="setting-row">
-              <div><strong>休息时段静默探索</strong><div><small>静默时段只浏览/复盘，不向 QQ 主动发消息</small></div></div>
+              <div><strong>夜间安静时段不主动发消息</strong><div><small>休息时段只看内容和复盘，不往 QQ 主动发话</small></div></div>
               ${toggleSwitchHtml("auto-quiet", Boolean(autoCfg.respect_quiet_hours !== false))}
             </div>
             <div class="form-grid" style="margin-top:10px">
-              <label class="field"><span>醒来平均间隔 (秒)</span><input id="auto-interval" type="number" value="${autoCfg.proactive_interval_sec ?? 420}" /></label>
-              <label class="field"><span>探索权重 (explore)</span><input id="auto-exp-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.explore_prob ?? 0.5}" /></label>
-              <label class="field"><span>证据复盘权重 (self_evolve)</span><input id="auto-evo-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.self_evolution_prob ?? 0.35}" /></label>
-              <label class="field"><span>主动搭话倾向 (proactive)</span><input id="auto-chat-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.proactive_chat_prob ?? 0.45}" /></label>
-              <label class="field"><span>自主探索 / 反刍思考强度</span>
-                <select id="auto-explore-effort">
-                  <option value="" ${!(autoCfg.explore_reasoning_effort) ? "selected" : ""}>跟随主脑模型默认（推荐）</option>
-                  <option value="none" ${autoCfg.explore_reasoning_effort === "none" ? "selected" : ""}>关闭 (none)</option>
-                  <option value="low" ${autoCfg.explore_reasoning_effort === "low" ? "selected" : ""}>低 (low)</option>
-                  <option value="high" ${autoCfg.explore_reasoning_effort === "high" ? "selected" : ""}>高 (high)</option>
-                  <option value="max" ${autoCfg.explore_reasoning_effort === "max" ? "selected" : ""}>最大 (max)</option>
-                </select>
-              </label>
-              <label class="field"><span>睡眠期 SELF.md 整合思考强度</span>
-                <select id="auto-sleep-effort">
-                  <option value="" ${autoCfg.sleep_reasoning_effort === "" ? "selected" : ""}>跟随模型默认</option>
-                  <option value="none" ${autoCfg.sleep_reasoning_effort === "none" ? "selected" : ""}>关闭 (none)</option>
-                  <option value="low" ${autoCfg.sleep_reasoning_effort === "low" ? "selected" : ""}>低 (low)</option>
-                  <option value="high" ${(autoCfg.sleep_reasoning_effort ?? "high") === "high" ? "selected" : ""}>高 (high · 推荐)</option>
-                  <option value="max" ${autoCfg.sleep_reasoning_effort === "max" ? "selected" : ""}>最大 (max)</option>
-                </select>
-              </label>
+              <label class="field"><span>平均活动间隔 (秒)</span><input id="auto-interval" type="number" value="${autoCfg.proactive_interval_sec ?? 420}" /></label>
+              <label class="field"><span>自主浏览倾向 (0~1)</span><input id="auto-exp-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.explore_prob ?? 0.5}" /></label>
+              <label class="field"><span>复盘反思倾向 (0~1)</span><input id="auto-evo-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.self_evolution_prob ?? 0.35}" /></label>
+              <label class="field"><span>主动搭话倾向 (0~1)</span><input id="auto-chat-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.proactive_chat_prob ?? 0.45}" /></label>
             </div>
+            <small class="muted" style="display:block;margin-top:8px">各场景思考强度已统一放到「模型与设置 → 模型与回复 → 模型分工与节奏」。</small>
             <div class="row" style="margin-top:14px">
-              <button class="btn small" id="auto-run-explore">立即探索</button>
-              <button class="btn small" id="auto-run-incubate">离线余温反刍</button>
-              <button class="btn small primary" id="auto-run-reflect">立即证据复盘</button>
-              <button class="btn small" id="auto-run-auto">随机醒来一次</button>
+              <button class="btn small" id="auto-run-explore">立即逛逛</button>
+              <button class="btn small" id="auto-run-incubate">整理想法</button>
+              <button class="btn small primary" id="auto-run-reflect">复盘最近对话</button>
+              <button class="btn small" id="auto-run-auto">随机活动一次</button>
             </div>
             ${
               lastRes
@@ -504,7 +540,7 @@ export async function renderBrain(root, ctx) {
 
         <div class="panel">
           <div class="panel-header">
-            <div><h2>开放环与小念头 (Intentions)</h2><small>按 target_stream_id 严格隔离私聊与群聊，避免跨窗串味</small></div>
+            <div><h2>待办想法</h2><small>机器人记下来以后想查或想跟进的事，私聊和群聊彼此隔离</small></div>
           </div>
           <div class="panel-body">
             <div class="stack" style="margin-bottom:10px">
@@ -567,12 +603,10 @@ export async function renderBrain(root, ctx) {
         explore_prob: Math.max(0, Math.min(1, _num("auto-exp-prob", 0))),
         self_evolution_prob: Math.max(0, Math.min(1, _num("auto-evo-prob", 0))),
         proactive_chat_prob: Math.max(0, Math.min(1, _num("auto-chat-prob", 0))),
-        explore_reasoning_effort: String($("auto-explore-effort")?.value || "").trim(),
-        sleep_reasoning_effort: String($("auto-sleep-effort")?.value ?? "high").trim(),
       };
       const res = await api("/api/config/app", { method: "PUT", body: JSON.stringify(next) });
       if (res?.config) state.appCfg = res.config;
-      toast("自主与复盘参数已保存");
+      toast("自主探索参数已保存");
     };
     const triggerMode = async (mode, label) => {
       toast(`正在触发${label}...`);

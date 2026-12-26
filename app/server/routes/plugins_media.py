@@ -17,8 +17,16 @@ from pydantic import BaseModel
 from app.adapters.web_chat import WebChatAdapter
 from app.config import AppConfig, MCPServerConfig, ModelsConfig, _atomic_write_text, mask_account
 from app.memory.vault import VaultSecurityError
+from app.plugins.surf_tools import resolve_deepseek_search_creds
 from app.schemas import UnifiedMessageEvent
 from app.server.auth import TOKEN_COOKIE, ConsoleAuth, install_access_log_redaction, origin_allowed
+
+
+def _has_deepseek_image_search(config: Any) -> bool:
+    try:
+        return resolve_deepseek_search_creds(config) is not None
+    except Exception:
+        return False
 
 if TYPE_CHECKING:
     from app.runtime import SoulFlowRuntime
@@ -64,7 +72,7 @@ def register_plugins_routes(ctx: RouterContext) -> None:
                 {
                     "id": "vision",
                     "name": "聊天图片理解与高精度再读",
-                    "description": "首轮廉价描述收到即读；截图里的数值/报错/聊天记录看不清时，可主动 vision_read 放大、按区域或逐字 OCR；认出的角色能用 visual_entity_learn 记进图鉴，下次直接叫名字。",
+                    "description": "首轮廉价描述收到即读；截图里的数值/报错/聊天记录看不清时，可主动 vision_read 放大、按区域或逐字 OCR；不认识角色/出处时可配合 DeepSeek 官方搜图 (image_search) 以图搜图。",
                     "enabled": runtime.config.app.plugins.vision.enabled,
                     "can_toggle": True,
                     "cache": runtime.image_cache.status(),
@@ -81,10 +89,14 @@ def register_plugins_routes(ctx: RouterContext) -> None:
                 },
                 {
                     "id": "surf",
-                    "name": "联网搜索与安全读网页",
-                    "description": "DeepSeek / Bing / Brave / 搜狗 / 360 多引擎联网检索，以及带 SSRF、短链、大文件与可执行链接防火墙的网页正文阅读。",
+                    "name": "联网搜索、官方搜图与安全读网页",
+                    "description": "DeepSeek / Bing / Brave / 搜狗 / 360 多引擎联网检索，支持 DeepSeek 官方以图搜图/以文搜图 (image_search) 与带安全防火墙的网页正文阅读。",
                     "enabled": runtime.config.app.plugins.surf.enabled,
                     "can_toggle": True,
+                    "image_search_ready": bool(
+                        runtime.config.app.plugins.surf.enabled
+                        and _has_deepseek_image_search(runtime.config)
+                    ),
                     "tools": grouped.get("surf", []),
                 },
                 {

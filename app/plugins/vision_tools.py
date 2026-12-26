@@ -560,14 +560,6 @@ class VisionReader:
         ):
             attach_fast = _pack_attach_images()
             if attach_fast:
-                matched_fast = ""
-                if self.entities is not None:
-                    try:
-                        hit = self.entities.lookup_by_hash(raw)
-                        if hit and hit.get("name"):
-                            matched_fast = str(hit["name"])
-                    except Exception:
-                        matched_fast = ""
                 anim_note = (
                     format_anim_attachment_note(
                         getattr(rec, "media_kind", "gif"),
@@ -588,7 +580,6 @@ class VisionReader:
                     "detail": detail,
                     "is_animated": is_anim,
                     "n_frames": total_frames,
-                    "matched_entity": matched_fast or None,
                     "text": base_txt,
                     "_attach_images": attach_fast,
                     "elapsed_ms": int((time.time() - t0) * 1000),
@@ -622,21 +613,6 @@ class VisionReader:
         import base64
 
         b64 = base64.b64encode(prepared).decode("ascii")
-        matched_entity_name = ""
-        cheatsheet_block = ""
-        if self.entities is not None:
-            try:
-                hit = self.entities.lookup_by_hash(raw)
-                if hit and hit.get("name"):
-                    matched_entity_name = str(hit["name"])
-            except Exception:
-                matched_entity_name = ""
-            try:
-                cs = str(self.entities.render_cheatsheet(limit=16) or "").strip()
-                if cs:
-                    cheatsheet_block = f"【已知角色与变种速查（优先比对是否为以下角色或其P图魔改变种）】\n{cs}\n\n"
-            except Exception:
-                cheatsheet_block = ""
         from app.brain.prompt_overrides import safe_render
         from app.llm.router import llm_stage
 
@@ -649,15 +625,14 @@ class VisionReader:
         else:
             anim_hint = f"（这是一张共 {total_frames} 帧的 GIF 动图，已按时间顺序均匀抽样为 #1..#6 关键帧拼图）" if is_anim else ""
             region_hint = f"（只看用户圈定的区域：{region}）" if region else ""
-            hash_hint = f"（本地图鉴指纹高度匹配：{matched_entity_name}，请先核实确认）" if matched_entity_name else ""
             scene_tpl = (
                 self.config.get_prompt("vision_detail_scene", _SCENE_PROMPT)
                 if hasattr(self.config, "get_prompt")
                 else _SCENE_PROMPT
             )
-            prompt = cheatsheet_block + safe_render(
+            prompt = safe_render(
                 scene_tpl,
-                region_hint=f"{anim_hint}{region_hint}{hash_hint}",
+                region_hint=f"{anim_hint}{region_hint}",
                 focus=(focus or ("动图从 #1 到 #6 的连续动作、神态变化与文字" if is_anim else "图中所有关键信息，尤其是角色身份、文字与数字")),
                 max_chars=max(200, int(cfg.detail_max_chars)),
             )
@@ -716,7 +691,6 @@ class VisionReader:
             "detail": detail,
             "is_animated": is_anim,
             "n_frames": total_frames,
-            "matched_entity": matched_entity_name or None,
             "text": text,
             "elapsed_ms": int((time.time() - t0) * 1000),
         }
@@ -735,48 +709,6 @@ def register_vision_tools(
     entities: Any = None,
 ) -> VisionReader:
     reader = VisionReader(config, cache, router, entities=entities)
-
-    if entities is not None:
-
-        async def handle_entity_learn(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-            name = str(args.get("name") or "").strip()
-            image_id = str(args.get("image_id") or "").strip()
-            image_bytes = None
-            if image_id and cache is not None:
-                got = cache.get(image_id)
-                if got is not None and reader._visible_to(ctx, got[0]):
-                    image_bytes = got[1]
-                elif got is not None:
-                    return {"ok": False, "error": "隐私保护：该图片不在当前窗口可见范围内，禁止写入全局图鉴。"}
-            return entities.learn(
-                name,
-                appearance=str(args.get("appearance") or ""),
-                meme=str(args.get("meme") or ""),
-                search_query=str(args.get("search_query") or ""),
-                image_bytes=image_bytes,
-            )
-
-        registry.register(
-            ToolSpec(
-                name="visual_entity_learn",
-                description="将认出的角色记入视觉图鉴（外貌/梗点/搜索词，可选 image_id）。",
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "name": {"type": "string"},
-                        "appearance": {"type": "string"},
-                        "meme": {"type": "string"},
-                        "search_query": {"type": "string"},
-                        "image_id": {"type": "string"},
-                    },
-                    "required": ["name"],
-                },
-                handler=handle_entity_learn,
-                category="vision",
-                is_enabled=lambda: bool(config.app.plugins.vision.enabled),
-                deferred=True,
-            )
-        )
 
     def _enabled() -> bool:
         return bool(config.app.plugins.vision.enabled)

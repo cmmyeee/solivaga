@@ -48,31 +48,31 @@ export async function renderPersona(root, ctx, opts = {}) {
     ? `<div class="row-between" style="margin-bottom:10px">
         <span style="padding:2px 0;font-size:12px;color:var(--muted)">
           ${state.personaTab === "self_model"
-            ? `SELF.md v${Number(sm.version || 0)} · ${Number(sm.char_count || 0)}/${Number(sm.char_budget || 400)} 字`
+            ? `自我认知 (SELF.md) · v${Number(sm.version || 0)} · ${Number(sm.char_count || 0)}/${Number(sm.char_budget || 400)} 字`
             : state.personaTab === "voice"
-              ? `常驻对话示范 · 自定义 ${customDemos.length} 组`
-              : `核心主干 persona.md${bornDays ? ` · 上线第 ${bornDays} 天` : ""}`}
+              ? `说话风格与示例 · 自定义 ${customDemos.length} 组`
+              : `基础人设 (persona.md)${bornDays ? ` · 已运行第 ${bornDays} 天` : ""}`}
         </span>
         <div class="row">
-          <button class="btn small" id="btn-persona-branding">外观形象</button>
-          <button class="btn small tonal" id="btn-goto-prompts-studio">系统提示词 →</button>
+          <button class="btn small" id="btn-persona-branding">外观与头像</button>
+          <button class="btn small" id="btn-goto-prompts-studio">系统提示词 →</button>
         </div>
       </div>
       <div id="persona-body"></div>`
     : `<div class="page-heading">
         <div>
-          <h1>活体自我模型、核心主干与示范</h1>
-          <p>管理 <code>SELF.md</code>、<code>persona.md</code> 与对话示范。</p>
+          <h1>人设与自我认知</h1>
+          <p>管理基础人设、自我认知和说话风格。</p>
         </div>
         <div class="row">
-          <button class="btn small" id="btn-persona-branding">外观形象</button>
-          <button class="btn small tonal" id="btn-goto-prompts-studio">系统提示词</button>
+          <button class="btn small" id="btn-persona-branding">外观与头像</button>
+          <button class="btn small" id="btn-goto-prompts-studio">系统提示词</button>
         </div>
       </div>
       <div class="subtabs">
-        <button class="subtab ${state.personaTab === "self_model" ? "active" : ""}" data-ptab="self_model">活体自我 SELF.md <span class="tab-num">v${Number(sm.version || 0)}</span></button>
-        <button class="subtab ${state.personaTab === "identity" ? "active" : ""}" data-ptab="identity">核心主干与时间线</button>
-        <button class="subtab ${state.personaTab === "voice" ? "active" : ""}" data-ptab="voice">常驻对话示范 <span class="tab-num">${customDemos.length}</span></button>
+        <button class="subtab ${state.personaTab === "identity" ? "active" : ""}" data-ptab="identity">基础人设</button>
+        <button class="subtab ${state.personaTab === "self_model" ? "active" : ""}" data-ptab="self_model">自我认知 <span class="tab-num">v${Number(sm.version || 0)}</span></button>
+        <button class="subtab ${state.personaTab === "voice" ? "active" : ""}" data-ptab="voice">说话风格 <span class="tab-num">${customDemos.length}</span></button>
       </div>
       <div id="persona-body"></div>`;
 
@@ -102,45 +102,44 @@ export async function renderPersona(root, ctx, opts = {}) {
         <div class="row-between" style="gap:12px">
           <div style="flex:1;min-width:220px">
             <div class="row" style="gap:8px;margin-bottom:5px">
-              <strong>🪞 活体自我模型 (data/memory/self/SELF.md)</strong>
+              <strong>自我认知档案 (SELF.md)</strong>
               <span class="badge accent">v${Number(sm.version || 0)}</span>
-              <span class="badge ${charCnt > charBudget ? "amber" : "green"}">${charCnt} / ${charBudget} 字 (${pct}%)</span>
-              ${sm.last_compile_source ? `<span class="badge">来源: ${esc(sm.last_compile_source)}</span>` : ""}
-              ${sm.last_compiled_at ? `<small>上次编译：${fmtDateTime(sm.last_compiled_at)}</small>` : ""}
+              <span class="badge ${charCnt > charBudget ? "amber" : "green"}">${charCnt} / ${charBudget} 字</span>
+              ${sm.last_compiled_at ? `<small>上次更新：${fmtDateTime(sm.last_compiled_at)}</small>` : ""}
             </div>
-            <div class="metric-bar" style="max-width:380px"><i style="width:${pct}%"></i></div>
+            <div class="metric-bar" style="max-width:340px"><i style="width:${pct}%"></i></div>
           </div>
           <div class="row">
-            <button class="btn small" id="sm-resync-btn" title="从现有记忆确定性重合成（不调模型）">🔄 确定性重合成</button>
-            <button class="btn small primary" id="sm-sleep-btn" title="立即运行睡眠期 Reflector + ACE Delta Curator 整合最新对话与草稿">🌙 立即睡眠整合</button>
+            <button class="btn small" id="sm-resync-btn" title="根据右侧认知条目直接重新拼出全文，不消耗模型额度">按条目重新生成</button>
+            <button class="btn small primary" id="sm-sleep-btn" title="让模型结合最近聊天和临时笔记，总结更新自我认知">立即复盘整理</button>
           </div>
         </div>
 
         <div class="item-box" style="flex-wrap:wrap;background:var(--surface-2);margin-top:2px">
           <div class="row" style="gap:10px;flex-wrap:wrap;flex:1">
-            ${toggleSwitchHtml("sm-sched-en", Boolean(sched.enabled), "⏰ 定时自动整合")}
+            ${toggleSwitchHtml("sm-sched-en", Boolean(sched.enabled), "定时自动复盘整理")}
             <select id="sm-sched-mode" style="padding:5px 9px;font-size:12px">
-              <option value="interval" ${!isDaily ? "selected" : ""}>按间隔自动整合</option>
-              <option value="daily_time" ${isDaily ? "selected" : ""}>每天固定时间整合</option>
+              <option value="interval" ${!isDaily ? "selected" : ""}>按间隔自动整理</option>
+              <option value="daily_time" ${isDaily ? "selected" : ""}>每天固定时间整理</option>
             </select>
             <span id="sm-sched-interval-wrap" class="row ${isDaily ? "hidden" : ""}" style="gap:5px">
               <small>每</small>
               <input id="sm-sched-hours" type="number" step="0.5" min="0.5" max="168" value="${esc(String(sched.interval_hours ?? 6))}" style="width:74px;padding:5px 8px;font-size:12px" />
-              <small>小时整合一次</small>
+              <small>小时一次</small>
             </span>
             <span id="sm-sched-time-wrap" class="row ${isDaily ? "" : "hidden"}" style="gap:5px">
               <small>每天</small>
               <input id="sm-sched-time" type="time" value="${esc(sched.daily_time || "03:30")}" style="padding:4px 8px;font-size:12px" />
-              <small>自动整合（闲时执行，不抢聊天）</small>
+              <small>自动整理</small>
             </span>
           </div>
-          <button class="btn small primary" id="sm-sched-save">💾 保存定时</button>
+          <button class="btn small primary" id="sm-sched-save">保存定时</button>
         </div>
 
         ${
           lastSleep
             ? `<div class="alert-box info" style="margin-bottom:0">
-                <div><strong>最近一次睡眠整合</strong> · <span class="badge accent">${esc(lastSleep.decision || "ok")}</span>${lastSleep.version ? ` · v${lastSleep.version}` : ""}${lastSleep.reviewed ? ` · 复盘 ${lastSleep.reviewed} 轮` : ""}${(lastSleep.applied || []).length ? ` · Delta ${(lastSleep.applied || []).length} 项` : ""}${(lastSleep.retired_notes || []).length ? ` · 吸收归档 ${(lastSleep.retired_notes || []).length} 条短期草稿` : ""}</div>
+                <div><strong>最近一次复盘</strong> · <span class="badge accent">${esc(lastSleep.decision || "完成")}</span>${lastSleep.version ? ` · v${lastSleep.version}` : ""}${lastSleep.reviewed ? ` · 回顾 ${lastSleep.reviewed} 轮对话` : ""}${(lastSleep.retired_notes || []).length ? ` · 吸收 ${(lastSleep.retired_notes || []).length} 条临时笔记` : ""}</div>
                 ${lastSleep.thought ? `<div style="margin-top:4px"><small>${renderInlineMarkdown(String(lastSleep.thought).slice(0, 320))}</small></div>` : ""}
                 ${lastSleep.reason && !lastSleep.thought ? `<div><small>${esc(lastSleep.reason)}</small></div>` : ""}
               </div>`
@@ -151,27 +150,27 @@ export async function renderPersona(root, ctx, opts = {}) {
       <div class="grid-2">
         <div class="panel">
           <div class="panel-header">
-            <div><h2>📖 喂给主脑的成稿 (SELF.md)</h2><small>整块注入静态系统前缀，白天聊天 0 缓存损耗</small></div>
+            <div><h2>当前生效的自我认知</h2><small>每次聊天都会带上这段内容，可直接手写修改或锁定章节</small></div>
             <div class="row">
-              <button class="btn small" id="sm-preview-toggle">${state.selfModelPreview ? "✏️ 编辑成稿" : "📖 Markdown 预览"}</button>
-              <button class="btn small primary" id="sm-save-md">💾 保存成稿</button>
+              <button class="btn small" id="sm-preview-toggle">${state.selfModelPreview ? "编辑全文" : "预览"}</button>
+              <button class="btn small primary" id="sm-save-md">保存</button>
             </div>
           </div>
           <div class="panel-body stack">
             ${
               state.selfModelPreview
                 ? `<div class="md-preview-box md-prose" style="min-height:360px">${
-                    sm.markdown ? renderMarkdown(sm.markdown) : `<p class="muted">当前 SELF.md 还是空的：点击上方「确定性重合成」或「立即睡眠整合」即可自动生成，也可直接点「编辑成稿」手写。</p>`
+                    sm.markdown ? renderMarkdown(sm.markdown) : `<p class="muted">当前还没有内容：点上方「立即复盘整理」自动生成，或点「编辑全文」直接填写。</p>`
                   }</div><textarea id="sm-md-ta" class="hidden">${esc(sm.markdown || "")}</textarea>`
                 : `<textarea id="sm-md-ta" class="code" style="width:100%;min-height:360px">${esc(sm.markdown || "")}</textarea>`
             }
             <div>
-              <small style="display:block;margin-bottom:6px">章节保护锁（锁定后自动整合与模型自编辑不会改写该章节）：</small>
+              <small style="display:block;margin-bottom:6px">章节保护锁（锁定后自动整理不会改写该部分）：</small>
               <div class="row">
                 ${secs
                   .map(
                     (s) => `<button type="button" class="btn xs ${s.locked ? "warn" : ""}" data-sm-lock="${esc(s.id)}" data-sm-locked="${s.locked ? "1" : "0"}" title="${esc(s.hint)}">
-                      ${s.locked ? "🔒" : "🔓"} ${esc(s.title)} (${s.belief_count})
+                      ${s.locked ? "已锁" : "未锁"} · ${esc(s.title)} (${s.belief_count})
                     </button>`,
                   )
                   .join("")}
@@ -183,18 +182,18 @@ export async function renderPersona(root, ctx, opts = {}) {
         <div class="stack">
           <div class="panel" style="margin-bottom:0">
             <div class="panel-header">
-              <div><h2>🧩 ACE 证据支撑信念 (${beliefs.length}/8)</h2><small>增量代谢 · 仅演化关注与立场，禁写说话规矩（上限 8 条）</small></div>
+              <div><h2>核心认知条目 (${beliefs.length}/8)</h2><small>机器人沉淀下来的稳定关注点与立场，最多保留 8 条</small></div>
             </div>
             <div class="panel-body stack">
               <div class="row">
                 <select id="sm-add-sec" style="max-width:165px">
                   ${secs.map((s) => `<option value="${esc(s.id)}">${esc(s.title)}</option>`).join("")}
                 </select>
-                <input id="sm-add-stmt" style="flex:1" placeholder="新增一条自我认识 / 习惯 / 体会..." />
+                <input id="sm-add-stmt" style="flex:1" placeholder="新增一条自我认识或关注点..." />
               </div>
               <div class="row">
                 <input id="sm-add-trig" style="flex:1" placeholder="起因或依据（可选）" />
-                <button class="btn small primary" id="sm-add-belief-btn">+ 添加并重编</button>
+                <button class="btn small primary" id="sm-add-belief-btn">添加</button>
               </div>
               <div class="list-stack" style="max-height:260px">
                 ${
@@ -202,13 +201,11 @@ export async function renderPersona(root, ctx, opts = {}) {
                     ? beliefs
                         .map((b) => {
                           const sb = SEC_BADGE[b.section] || { label: b.section, cls: "" };
-                          const evCnt = (b.evidence_ids || []).length;
                           return `<div class="item-box">
                             <div style="flex:1;min-width:0">
                               <div class="row" style="gap:5px;margin-bottom:3px">
                                 <span class="badge ${sb.cls}">${esc(sb.label)}</span>
-                                <span class="badge green">印证 ${Number(b.confirmed_count || 1)} 次</span>
-                                ${evCnt ? `<span class="badge gold">证据 ${evCnt} 条</span>` : ""}
+                                <small>印证 ${Number(b.confirmed_count || 1)} 次</small>
                               </div>
                               <div style="font-size:13px">${esc(b.statement)}</div>
                               ${b.trigger ? `<small>起因：${esc(b.trigger)}</small>` : ""}
@@ -217,7 +214,7 @@ export async function renderPersona(root, ctx, opts = {}) {
                           </div>`;
                         })
                         .join("")
-                    : `<div class="empty-state">暂无支撑信念，点上方「确定性重合成」或「立即睡眠整合」自动生成。</div>`
+                    : `<div class="empty-state">暂无认知条目，可手动添加或点上方「立即复盘整理」生成</div>`
                 }
               </div>
             </div>
@@ -225,7 +222,7 @@ export async function renderPersona(root, ctx, opts = {}) {
 
           <div class="panel" style="margin-bottom:0">
             <div class="panel-header">
-              <div><h2>⏪ SELF.md 版本快照（自动生效 · 随时回滚）</h2><small>最近 ${snaps.length} 个版本</small></div>
+              <div><h2>历史版本 (${snaps.length})</h2><small>改坏了可随时一键回滚</small></div>
             </div>
             <div class="panel-body">
               <div class="list-stack" style="max-height:175px">
@@ -351,33 +348,33 @@ export async function renderPersona(root, ctx, opts = {}) {
       <div class="grid-2">
         <div class="panel">
           <div class="panel-header">
-            <div><h2>🔒 核心人格主干 (config/persona.md)</h2><small>不可变宪法底盘：决定本质性格、口吻与底线分寸</small></div>
+            <div><h2>基础人设 (persona.md)</h2><small>固定底色：决定名字、性格、口吻和底线，机器人自己不能修改</small></div>
             <div class="row">
-              <button class="btn small" id="persona-preview-toggle">${state.personaPreview ? "✏️ 编辑原文" : "📖 Markdown 预览"}</button>
-              <button class="btn small primary" id="btn-save-persona">💾 保存核心人格</button>
+              <button class="btn small" id="persona-preview-toggle">${state.personaPreview ? "编辑全文" : "预览"}</button>
+              <button class="btn small primary" id="btn-save-persona">保存人设</button>
             </div>
           </div>
           <div class="panel-body">
             <div class="form-grid" style="margin-bottom:12px">
               <label class="field">
-                <span>自我称呼 (persona.name)</span>
-                <input id="persona-name" value="${esc(botName)}" placeholder="输入自定义角色名" />
+                <span>角色名字</span>
+                <input id="persona-name" value="${esc(botName)}" placeholder="输入机器人名字" />
               </label>
               <label class="field">
-                <span>主人称呼 (owner_name)</span>
+                <span>对你的称呼</span>
                 <input id="persona-owner" value="${esc(ownerName)}" placeholder="例如：主人 / 你的昵称" />
               </label>
               <label class="field">
-                <span>诞生日期${bornDays ? ` · 已在线第 ${bornDays} 天` : ""}</span>
-                <input id="persona-born" value="${esc(bornRaw)}" placeholder="YYYY-MM-DD（留空自动取首启日）" />
+                <span>上线日期${bornDays ? ` · 第 ${bornDays} 天` : ""}</span>
+                <input id="persona-born" value="${esc(bornRaw)}" placeholder="YYYY-MM-DD（留空自动填首次启动日）" />
               </label>
               <label class="field">
-                <span>机器人别名（逗号分隔，群里喊昵称也能唤醒）</span>
+                <span>常用昵称（逗号分隔，群里喊这些名字也会回应）</span>
                 <input id="persona-aliases" value="${esc(botAliases.join(", "))}" placeholder="例如：小星, 星星" />
               </label>
               <label class="field" style="grid-column:1/-1">
-                <span>群内其他机器人称呼（逗号分隔，防止把别的 Bot 的事记错到自己或真人头上）</span>
-                <input id="persona-other-bots" value="${esc(otherBotAliases.join(", "))}" placeholder="例如：小助手, 某机器人名（没有可留空）" />
+                <span>群里其他机器人名字（逗号分隔，避免把别的机器人的话记错到真人头上）</span>
+                <input id="persona-other-bots" value="${esc(otherBotAliases.join(", "))}" placeholder="没有可留空" />
               </label>
             </div>
             ${
@@ -390,16 +387,15 @@ export async function renderPersona(root, ctx, opts = {}) {
 
         <div class="panel">
           <div class="panel-header">
-            <div><h2>🕯 单一自我成长时间线 (self/timeline.md)</h2><small>换底层模型自动记一行 · 静态区带出生+最近3条</small></div>
-            <button class="btn small primary" id="timeline-save-btn">💾 保存时间线</button>
+            <div><h2>成长纪念记录 (timeline.md)</h2><small>切换模型或重要日子会自动记一行，可自由增删</small></div>
+            <button class="btn small primary" id="timeline-save-btn">保存</button>
           </div>
           <div class="panel-body stack">
             <div class="row">
-              <input id="timeline-add-input" placeholder="追加一条成长里程碑（例如：重要记忆节点 / 换脑纪念）..." style="flex:1" />
-              <button class="btn small tonal" id="timeline-add-btn">+ 追加</button>
+              <input id="timeline-add-input" placeholder="补充一条纪念事件..." style="flex:1" />
+              <button class="btn small" id="timeline-add-btn">追加</button>
             </div>
             <textarea id="timeline-text" class="code" style="width:100%;min-height:360px">${esc(p.timeline || "")}</textarea>
-            <small>主人可随时编辑全文；该文件位于 <code>data/memory/self/timeline.md</code>。</small>
           </div>
         </div>
       </div>
@@ -448,18 +444,18 @@ export async function renderPersona(root, ctx, opts = {}) {
       <div class="panel" style="margin-bottom:16px">
         <div class="panel-header">
           <div>
-            <h2>🎨 静态 &lt;speaking_style&gt; 说话标尺（planner_rules） <span class="badge green" style="margin-left:6px">当前生效</span></h2>
-            <small>位于「大脑与提示词 → 提示词工作室」的 <code>① 主脑 Planner · 说话标尺 (planner_rules)</code>；只写正面说话标尺，不再有代码层近 5 句重复梗/字数猜测。</small>
+            <h2>说话规则与语气 (planner_rules) <span class="badge green" style="margin-left:6px">生效中</span></h2>
+            <small>决定机器人聊天的语气、分寸和回复原则，可在「模型与设置 → 系统提示词」中自由修改。</small>
           </div>
           <div class="row">
-            <button class="btn small primary" id="btn-edit-speaking-style">✏️ 去编辑节奏色板</button>
+            <button class="btn small primary" id="btn-edit-speaking-style">去编辑说话规则</button>
           </div>
         </div>
         <div class="panel-body">
           ${
             rulesText
-              ? `<pre class="code" style="white-space:pre-wrap;margin:0;max-height:240px;overflow:auto;padding:10px 12px;border-radius:10px;background:var(--surface-2)">${esc(rulesText)}</pre>`
-              : `<div class="empty-state" style="padding:12px">未读取到 planner_rules，点右上角前往「大脑与提示词 → 提示词工作室」查看。</div>`
+              ? `<pre class="code" style="white-space:pre-wrap;margin:0;max-height:240px;overflow:auto;padding:10px 12px;border-radius:6px;background:var(--well-bg)">${esc(rulesText)}</pre>`
+              : `<div class="empty-state" style="padding:12px">未读取到规则内容，点右上角前往「模型与设置 → 系统提示词」查看。</div>`
           }
         </div>
       </div>
@@ -467,22 +463,22 @@ export async function renderPersona(root, ctx, opts = {}) {
       <div class="panel">
         <div class="panel-header">
           <div>
-            <h2>🎛 静态场景示范 (dialogue_demos.json · ${customDemos.length}条)
-              <span class="badge ${demosOn ? "green" : ""}" style="margin-left:6px">${demosOn ? "已开启注入" : "默认关闭"}</span>
+            <h2>对话示例 (${customDemos.length} 条)
+              <span class="badge ${demosOn ? "green" : ""}" style="margin-left:6px">${demosOn ? "已开启" : "默认关闭"}</span>
             </h2>
             <small>${
               demosOn
-                ? "当前已开启静态示范注入（前 8 条置入 <examples>）。如觉得句式模板化，可关闭右侧开关。"
-                : "默认关闭静态 Q→A 注入以避免模型克隆固定两段式句型；下方存档仍可保留编辑，或按需手动开启。"
+                ? "已开启：聊天时会把前 8 组问答作为语气参考。如果觉得回复变得像背模板，可随时关闭。"
+                : "默认关闭，避免机器人模仿固定句型；如需强行规定某些场景怎么答，可手动开启。"
             }</small>
           </div>
           <div class="row">
-            <label class="row" style="gap:6px;cursor:pointer" title="控制是否把前 8 条 dialogue_demos 注入系统提示词 <examples>">
-              <small>启用静态示范</small>
+            <label class="row" style="gap:6px;cursor:pointer">
+              <small>启用示例</small>
               <label class="switch"><input type="checkbox" id="toggle-dialogue-demos" ${demosOn ? "checked" : ""} /><span class="switch-track"></span></label>
             </label>
             <button class="btn small" id="demo-mode-btn">${state.personaDemoView === "cards" ? "编辑 JSON" : "卡片预览"}</button>
-            <button class="btn small primary" id="demo-save-btn">保存示范</button>
+            <button class="btn small primary" id="demo-save-btn">保存</button>
           </div>
         </div>
         <div class="panel-body">

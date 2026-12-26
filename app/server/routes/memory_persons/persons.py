@@ -133,6 +133,13 @@ def register_persons_routes(ctx: RouterContext) -> None:
             safe_items.append(d)
         return {"items": safe_items}
 
+    @app.post("/api/persons/facts/{fact_id}/confirm")
+    async def confirm_person_fact(fact_id: str) -> dict[str, Any]:
+        res = await runtime.persons.confirm_fact(fact_id)
+        if not res:
+            raise HTTPException(status_code=404, detail="人物槽位事实不存在")
+        return {"ok": True, "fact": res}
+
     @app.delete("/api/persons/facts/{fact_id}")
     async def forget_person_fact(fact_id: str) -> dict[str, Any]:
         ok = await runtime.persons.forget_fact(fact_id, reason="owner_webui")

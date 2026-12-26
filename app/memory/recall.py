@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 from app.config import ConfigManager
+from app.db.sqlite import to_search_tokens
 from app.schemas import HotEpisode, MemoryPointer, MemoryUnit, PersonRecord
 from .indexer import MemoryIndexer, strip_chat_noise_tags
 from .person_store import PersonStore
@@ -39,15 +40,23 @@ class RecallBundle:
     person_rel_hints: dict[str, str] = field(default_factory=dict)       # 按 (person, stream) 隔离的近期关系态提示
 
 
-def rewrite_cross_thread_query(focus_text: str, recent_window_msgs: list[dict[str, Any]] | None) -> str:
-    """当焦点句含代词回指时，只从邻近 3~5 条消息借名词实体补全检索词。
+_CORE_CHARS_RE = re.compile(r"[a-zA-Z0-9\u4e00-\u9fff]+")
 
-    `他刚才说那家店周几关门来着？` 这种句子单独拿去检索是零命中：既没有店名也没有人名。
-    补全必须由邻近真实发言提供，绝不靠 `len > 10` 之类的长度阈值来判断——那样会把
-    `他刚才说那家店…` 里的实体一起丢掉。
+
+def rewrite_cross_thread_query(focus_text: str, recent_window_msgs: list[dict[str, Any]] | None) -> str:
+    """当焦点句含代词回指或仅为极短语境回应（<=5 核心字符，如单发缩写/反问）时，
+    从邻近 3~5 条消息借名词实体补全检索词。
+
+    1) `他刚才说那家店周几关门来着？` 这种回指句单独拿去检索是零命中，需要邻近实词补全；
+    2) `hyw` / `记叉什么` / `听不懂` 这种超短回应脱离当前话头单独搜索，会把陈年无关旧账全拽出来，
+       借入眼前对话主题词后，检索聚焦在当前话题，避免跨月硬套旧梗。
     """
     text = strip_chat_noise_tags(focus_text)
-    if not text or not _PRONOUN_CUE_RE.search(text):
+    if not text:
+        return text
+    core_len = sum(len(x) for x in _CORE_CHARS_RE.findall(text))
+    is_short_reaction = 1 <= core_len <= 5
+    if not _PRONOUN_CUE_RE.search(text) and not is_short_reaction:
         return text
     borrowed: list[str] = []
     for m in (recent_window_msgs or [])[-5:]:
@@ -65,7 +74,8 @@ def rewrite_cross_thread_query(focus_text: str, recent_window_msgs: list[dict[st
                     borrowed.append(run)
     if not borrowed:
         return text
-    return f"{text} {' '.join(borrowed[:6])}".strip()
+    cap = 4 if is_short_reaction and not _PRONOUN_CUE_RE.search(text) else 6
+    return f"{text} {' '.join(borrowed[:cap])}".strip()
 
 
 class MemoryRecall:
@@ -102,6 +112,7 @@ class MemoryRecall:
         recent_window_msgs: list[dict[str, Any]] | None = None,
         stream_id: str = "",
         peer_pid: str = "",
+        is_hot_delta: bool = False,
     ) -> RecallBundle:
         person_records: list[PersonRecord] = []
         person_facts_map: dict[str, list[str]] = {}
@@ -138,6 +149,7 @@ class MemoryRecall:
             is_owner_context=is_owner_context,
             person_records=person_records,
             notes_out=notes_out,
+            is_hot_delta=is_hot_delta,
         )
 
     async def _gather_v2(
@@ -154,6 +166,7 @@ class MemoryRecall:
         is_owner_context: bool,
         person_records: list[PersonRecord],
         notes_out: list[dict[str, Any]],
+        is_hot_delta: bool = False,
     ) -> RecallBundle:
         cfg = self.config.app.memory
         # 严格隐私模式 = 配置开关本身（与 chat_type 无关）：私聊也要靠它决定能否回忆公开群
@@ -231,13 +244,16 @@ class MemoryRecall:
                     bot_rules[pid] = meta
 
         eff_query = rewrite_cross_thread_query(focus_text or query_text, recent_window_msgs)
-        # 注入上限交给配置（默认 5，硬上限 8），不再写死 3 条
-        limit = max(1, min(8, int(getattr(cfg, "max_v2_recall", 5) or 5)))
+        # 注入上限交给配置（默认 5，硬上限 8），不再写死 3 条；
+        # 热增量轮（连聊中途）严控被动记忆推送，避免 2 分钟滚出十几条无关跨群旧账污染热窗口：
+        # 仅保留同流高精度精确命中（最多 2 条），跨群/远期旧事交给主脑按需调 memory_search 拉取。
+        base_limit = max(1, min(8, int(getattr(cfg, "max_v2_recall", 5) or 5)))
+        limit = min(2, base_limit) if is_hot_delta else base_limit
 
         memories: list[MemoryUnit] = []
         seen: set[str] = set()
         recent: list[MemoryUnit] = []
-        if not is_public_square:
+        if not is_public_square and not is_hot_delta:
             try:
                 # 无条件近期事件严格限制在最近 6 小时内、最多 2 条；绝不把几天前无关旧梗当成近期事件硬塞
                 recent = await self.indexer.list_recent_memories(
@@ -265,7 +281,7 @@ class MemoryRecall:
                 strict_group=strict_group,
                 focus_pids=[] if is_public_square else ordered_pids[:4],
                 limit=limit,
-                min_rrf_score=0.045,
+                min_rrf_score=0.095 if is_hot_delta else 0.045,
                 allow_single_char=False,
                 strip_tags=True,
                 w_relevance=float(getattr(cfg, "rank_w_relevance", 0.50) or 0.50),
@@ -273,6 +289,9 @@ class MemoryRecall:
                 w_strength=float(getattr(cfg, "rank_w_strength", 0.15) or 0.15),
                 w_recency=float(getattr(cfg, "rank_w_recency", 0.10) or 0.10),
                 topic_cap=int(getattr(cfg, "recall_topic_cap", 2) or 2),
+                associative=not is_hot_delta,
+                allow_cross_group=not is_hot_delta,
+                require_and_hit=is_hot_delta,
             )
         except Exception:
             hits = []
@@ -300,17 +319,19 @@ class MemoryRecall:
             if len(picked_memories) >= limit:
                 break
 
-        # Evidence-First Recall：用一次批量 SQLite 查询把命中记忆的 1~2 句原始原话带给主脑，
-        # 让整编器只做检索索引，判断事实与人物关系以原话铁证为准。
+        # Raw-First Evidence Recall：用一次批量 SQLite 查询把命中记忆里最贴合当前 query 的
+        # 连续 3~4 句原始对话片段带给主脑（主脑直接读原话上下文，整编摘要只退居短索引，彻底切断二手改写失真）。
         memory_evidence: dict[str, list[dict[str, str]]] = {}
         wanted_mids: list[str] = []
         for m in picked_memories:
-            for mid in (getattr(m, "source_msg_ids", None) or [])[:3]:
+            for mid in (getattr(m, "source_msg_ids", None) or [])[:40]:
                 ms = str(mid or "").strip()
                 if ms and ms not in wanted_mids:
                     wanted_mids.append(ms)
         if wanted_mids and getattr(self.indexer, "db", None) is not None:
             try:
+                raw_q_toks = [t for t in to_search_tokens(eff_query).split() if t]
+                q_toks = {t for t in raw_q_toks if len(t) >= 2} or set(raw_q_toks)
                 ph = ",".join("?" for _ in wanted_mids)
                 raw_rows = await self.indexer.db.fetchall(
                     f"SELECT msg_id, sender_name, person_id, is_self, content_text FROM raw_messages WHERE msg_id IN ({ph})",
@@ -318,20 +339,45 @@ class MemoryRecall:
                 )
                 by_mid = {str(r["msg_id"]): r for r in raw_rows if r.get("msg_id")}
                 for m in picked_memories:
-                    snippets: list[dict[str, str]] = []
-                    for mid in (getattr(m, "source_msg_ids", None) or []):
+                    # 保留消息原始时序列表：(idx, overlap, is_human, len_sig, item)
+                    # 纯图片/动画表情占位消息跳过，绝不占用 4 句宝贵原话名额
+                    ordered: list[tuple[int, int, int, int, dict[str, str]]] = []
+                    for mid in (getattr(m, "source_msg_ids", None) or [])[:40]:
                         rr = by_mid.get(str(mid or ""))
                         if not rr:
                             continue
-                        txt = re.sub(r"\s+", " ", str(rr.get("content_text") or "")).strip()
-                        if not txt or txt.startswith("[已撤回]"):
+                        raw_txt = re.sub(r"\s+", " ", str(rr.get("content_text") or "")).strip()
+                        if not raw_txt or raw_txt.startswith("[已撤回]"):
+                            continue
+                        clean_txt = strip_chat_noise_tags(raw_txt)
+                        if not clean_txt:
                             continue
                         who = "我" if rr.get("is_self") else str(rr.get("sender_name") or rr.get("person_id") or "群友")
-                        snippets.append({"who": who[:20], "text": txt[:88]})
-                        if len(snippets) >= 2:
-                            break
-                    if snippets:
-                        memory_evidence[m.memory_id] = snippets
+                        overlap = 0
+                        if q_toks:
+                            m_toks = set(to_search_tokens(clean_txt).split())
+                            overlap = len(q_toks & m_toks)
+                        ordered.append((
+                            len(ordered),
+                            overlap,
+                            0 if rr.get("is_self") else 1,
+                            min(len(clean_txt), 40),
+                            {"who": who[:20], "text": clean_txt[:110]},
+                        ))
+                    if not ordered:
+                        continue
+                    win_size = 4
+                    if len(ordered) <= win_size:
+                        chosen = ordered
+                    elif any(c[1] > 0 for c in ordered):
+                        pivot = max(ordered, key=lambda c: (c[1], c[2], c[3], -c[0]))[0]
+                        start = max(0, pivot - 1)
+                        end = min(len(ordered), start + win_size)
+                        start = max(0, end - win_size)
+                        chosen = ordered[start:end]
+                    else:
+                        chosen = ordered[-min(3, len(ordered)) :]
+                    memory_evidence[m.memory_id] = [c[4] for c in chosen]
             except Exception:
                 memory_evidence = {}
 

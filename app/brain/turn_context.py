@@ -49,6 +49,7 @@ class TurnContextMixin:
         self, stream_id: str, *, stream: Any, trace_id: str, trigger_type: str,
         direct_sender_uid: str, direct_person_id: str, direct_is_owner: bool,
         focus_msg_id: str, sensor_summary: str,
+        recall_meta_out: dict[str, Any] | None = None,
         ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[Any], ToolContext, Any, str]:
         is_public_thread = stream.chat_type == "public_thread"
         compacted_diaries: list[dict[str, Any]] = []
@@ -125,17 +126,35 @@ class TurnContextMixin:
         effective_peer = direct_person_id
         if not effective_peer and stream.chat_type == "private" and focus_pids:
             effective_peer = focus_pids[0]
-        recall_bundle = await self.recall.gather(
-            chat_type=stream.chat_type,
-            participant_ids=participant_ids,
-            query_text=query_text,
-            is_owner_context=direct_is_owner or (stream.platform == "web"),
-            focus_text=focus_text,
-            focus_pids=focus_pids,
-            recent_window_msgs=recent[-8:],
-            stream_id=stream.stream_id,
-            peer_pid=effective_peer,
+        # 提前探查当前是否处于活跃热窗口增量轮：连聊中途不自动跨群灌新记忆，防止热窗滚雪球
+        recent_mids_for_peek = [str(m.get("msg_id") or "") for m in recent if m.get("msg_id")]
+        is_hot_delta_recall = bool(
+            not is_public_thread
+            and getattr(self, "hot_sessions", None) is not None
+            and hasattr(self.hot_sessions, "will_continue_hot")
+            and self.hot_sessions.will_continue_hot(
+                stream_id,
+                chat_type=stream.chat_type,
+                recent_msg_ids=recent_mids_for_peek,
+            )
         )
+        recall_kwargs: dict[str, Any] = {
+            "chat_type": stream.chat_type,
+            "participant_ids": participant_ids,
+            "query_text": query_text,
+            "is_owner_context": direct_is_owner or (stream.platform == "web"),
+            "focus_text": focus_text,
+            "focus_pids": focus_pids,
+            "recent_window_msgs": recent[-8:],
+            "stream_id": stream.stream_id,
+            "peer_pid": effective_peer,
+        }
+        if is_hot_delta_recall:
+            recall_kwargs["is_hot_delta"] = True
+        if recall_meta_out is not None:
+            recall_meta_out["is_hot_delta_recall"] = is_hot_delta_recall
+            recall_meta_out["full_recall_kwargs"] = {k: v for k, v in recall_kwargs.items() if k != "is_hot_delta"}
+        recall_bundle = await self.recall.gather(**recall_kwargs)
         focus_is_adjacent = False
         if focus_msg_id and recent:
             _f_idx = next(
@@ -349,10 +368,12 @@ class TurnContextMixin:
             else None
         )
 
+        recall_meta: dict[str, Any] = {}
         compacted_diaries, recent, other_streams, ctx, recall_bundle, query_text = await self._gather_turn_recall(
             stream_id, stream=stream, trace_id=trace_id, trigger_type=trigger_type,
             direct_sender_uid=direct_sender_uid, direct_person_id=direct_person_id,
             direct_is_owner=direct_is_owner, focus_msg_id=focus_msg_id, sensor_summary=sensor_summary,
+            recall_meta_out=recall_meta,
         )
         from app.memory.scopes import resolve_trust_tier
 
@@ -385,6 +406,17 @@ class TurnContextMixin:
             )
         else:
             hot_sess, hot_handover = None, ""
+
+        async def _ensure_full_recall_for_cold_start() -> None:
+            nonlocal recall_bundle
+            if recall_meta.get("is_hot_delta_recall") and recall_meta.get("full_recall_kwargs"):
+                recall_bundle = await self.recall.gather(**recall_meta["full_recall_kwargs"])
+                recall_meta["is_hot_delta_recall"] = False
+                ctx.injected_memory_ids = list(recall_bundle.recalled_refs)
+                ctx.injected_self_note_ids = [str(n.get("note_id") or "") for n in recall_bundle.self_notes]
+
+        if hot_sess is None and recall_meta.get("is_hot_delta_recall"):
+            await _ensure_full_recall_for_cold_start()
 
         def _build_msgs(active_sess: Any, handover_txt: str) -> list[dict[str, Any]]:
             planner_focus_out.clear()
@@ -451,6 +483,7 @@ class TurnContextMixin:
         ):
             self.hot_sessions.invalidate(stream_id, reason="system_or_cursor_changed")
             hot_sess = None
+            await _ensure_full_recall_for_cold_start()
             planner_msgs = _build_msgs(None, "")
 
         planner_user_msg = planner_msgs[-1]

@@ -90,9 +90,10 @@ class PersonFactsMixin:
         expires_at: int | None = None,
         now_ms: int | None = None,
         require_corroboration: bool = False,
+        require_manual_confirm: bool = False,
     ) -> str | None:
-        """写一条分槽事实：玩梗/低置信只落 tentative；开启 require_corroboration 时，
-        主观性格/禁忌/bot_meta 首次落 tentative，跨线程第 2 次印证后自动晋升 confirmed。"""
+        """写一条分槽事实：玩梗/低置信只落 tentative；开启 require_manual_confirm 时（如群聊中置信推断），
+        不靠群内反复玩梗自动转正，等待主人 WebUI 一键确认；开启 require_corroboration 时跨线程第 2 次印证晋升。"""
         now = int(now_ms or time.time() * 1000)
         pid = str(person_id or "").strip()
         cat = str(category or "").strip().lower()
@@ -159,6 +160,11 @@ class PersonFactsMixin:
             existing_tent = next((r for r in existing_rows if str(r.get("status")) == "tentative"), None)
 
             promoted_evidence = 1
+            if require_manual_confirm and existing_conf is None:
+                return await self._insert_tentative(
+                    pid, cat, slot, body, vis, source_stream, addr, conf, banter,
+                    source_msg_ids, exp_at, now,
+                )
             if require_corroboration and is_confirmed_candidate and conf < 0.90 and existing_conf is None:
                 if existing_tent is None:
                     return await self._insert_tentative(
@@ -268,6 +274,56 @@ class PersonFactsMixin:
                 ),
             )
             return fid
+
+    async def confirm_fact(self, fact_id: str, *, now_ms: int | None = None) -> dict[str, Any] | None:
+        """主人手工确认一条 tentative 槽位事实，将其正式晋升为 confirmed 并软失效同槽位旧值。
+        已失效/已遗忘（superseded）的旧记录拒绝复活，返回 None。"""
+        fid = str(fact_id or "").strip()
+        if not fid:
+            return None
+        now = int(now_ms or time.time() * 1000)
+        async with self.db.transaction():
+            row = await self.db.fetchone(
+                "SELECT * FROM person_facts WHERE fact_id = ? AND legacy = 0",
+                (fid,),
+            )
+            if not row:
+                return None
+            cur_st = str(row.get("status") or "")
+            if cur_st == "confirmed":
+                return dict(row)
+            if cur_st != "tentative":
+                return None
+            pid = str(row["person_id"])
+            cat = str(row["category"])
+            slot = str(row["slot_key"])
+            vis = str(row["visibility"])
+            unified_identity = (
+                cat == "identity" and not vis.startswith("private:") and vis != "owner_only"
+            )
+            if unified_identity:
+                vis = "global"
+                await self.db.execute(
+                    "UPDATE person_facts SET status = 'superseded', superseded_by = ?, updated_at = ? "
+                    "WHERE person_id = ? AND category = ? AND slot_key = ? "
+                    "AND visibility NOT LIKE 'private:%' AND visibility != 'owner_only' "
+                    "AND status = 'confirmed' AND fact_id != ? AND legacy = 0",
+                    (fid, now, pid, cat, slot, fid),
+                )
+            else:
+                await self.db.execute(
+                    "UPDATE person_facts SET status = 'superseded', superseded_by = ?, updated_at = ? "
+                    "WHERE person_id = ? AND category = ? AND slot_key = ? AND visibility = ? "
+                    "AND status = 'confirmed' AND fact_id != ? AND legacy = 0",
+                    (fid, now, pid, cat, slot, vis, fid),
+                )
+            await self.db.execute(
+                "UPDATE person_facts SET status = 'confirmed', visibility = ?, is_banter = 0, "
+                "confidence = MAX(confidence, 0.90), updated_at = ? WHERE fact_id = ?",
+                (vis, now, fid),
+            )
+            updated = await self.db.fetchone("SELECT * FROM person_facts WHERE fact_id = ?", (fid,))
+            return dict(updated) if updated else None
 
     async def forget_fact(self, fact_id: str, *, reason: str = "forgotten:manual", now_ms: int | None = None) -> bool:
         """软遗忘单条人物槽位事实（符合 status CHECK 约束，立即退出所有召回）。"""

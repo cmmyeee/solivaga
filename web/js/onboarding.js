@@ -108,7 +108,7 @@ async function fetchSetupSnapshot() {
   const hasPlaceholderPriv = privList.some((x) => /请先|填写|placeholder/i.test(String(x || "")));
   const hasOwners = Array.isArray(ob.owner_ids) && ob.owner_ids.length > 0;
 
-  let qqState = { level: "info", badge: "未启用", detail: "可先在「01 对话现场」网页直聊验证" };
+  let qqState = { level: "info", badge: "未启用", detail: "可先在「对话」页直接网页聊天测试" };
   if (obStat.online) {
     qqState = {
       level: "ok",
@@ -141,12 +141,12 @@ async function fetchSetupSnapshot() {
 }
 
 const STEPS = [
-  { id: "welcome", code: "01", short: "总览体检", title: "欢迎使用 Solivaga // 新手快速上手" },
-  { id: "models", code: "02", short: "大脑模型", title: "第一步：配置大脑 API Key 与脑区路由" },
-  { id: "persona", code: "03", short: "塑造角色", title: "第二步：定制人设、称呼别名与活体自我" },
-  { id: "tuning", code: "04", short: "调教参数", title: "第三步：调整说话风格、心流节奏与隐私" },
-  { id: "channels", code: "05", short: "QQ 与扩展", title: "第四步：安全接入 QQ、多平台与 MCP 工具" },
-  { id: "ops", code: "06", short: "观测更新", title: "第五步：排错透视、快捷键与无损热更新" },
+  { id: "welcome", code: "01", short: "快速体检", title: "欢迎使用 Solivaga · 新手上手指南" },
+  { id: "models", code: "02", short: "模型配置", title: "第一步：填写模型 API Key 与分工" },
+  { id: "persona", code: "03", short: "定制人设", title: "第二步：设置名字、人设与自我认知" },
+  { id: "tuning", code: "04", short: "回复手感", title: "第三步：调整说话风格、节奏与隐私" },
+  { id: "channels", code: "05", short: "QQ 与扩展", title: "第四步：接入 QQ、B 站与工具插件" },
+  { id: "ops", code: "06", short: "日志与更新", title: "第五步：查看调用记录与安全更新" },
 ];
 
 function renderStepBody(stepIdx, snap) {
@@ -195,14 +195,14 @@ function renderStepBody(stepIdx, snap) {
         </div>
       </div>
 
-      <div class="ob-section-title">左侧 6 大工作台速查地图</div>
+      <div class="ob-section-title">左侧 6 个页面分工</div>
       <div class="ob-map-grid">
-        <div class="ob-map-item"><span class="ak-mono-code">00</span><div><strong>指挥中枢</strong><small>全局健康态、待审提案、一键暂停/整理记忆</small></div></div>
-        <div class="ob-map-item"><span class="ak-mono-code">01</span><div><strong>对话现场</strong><small>零风控网页直聊验货、查看各群聊实时流</small></div></div>
-        <div class="ob-map-item"><span class="ak-mono-code">02</span><div><strong>角色与记忆</strong><small>写人设、管 SELF.md、审阅 PR 成长提案与人物印象</small></div></div>
-        <div class="ob-map-item"><span class="ak-mono-code">03</span><div><strong>通道与扩展</strong><small>QQ 协议端与白名单、B站草稿箱、MCP 外部工具</small></div></div>
-        <div class="ob-map-item"><span class="ak-mono-code">04</span><div><strong>核心配置</strong><small>模型 API Key、脑区路由、提示词工作室、心流与参数</small></div></div>
-        <div class="ob-map-item"><span class="ak-mono-code">05</span><div><strong>观测与日志</strong><small>逐轮透视 LLM Prompt/思考链/工具调用与排错日志</small></div></div>
+        <div class="ob-map-item"><div><strong>总览</strong><small>当前状态、待办提醒、活跃会话快捷入口</small></div></div>
+        <div class="ob-map-item"><div><strong>对话</strong><small>网页直接聊天测试、查看各个群聊消息</small></div></div>
+        <div class="ob-map-item"><div><strong>人设与记忆</strong><small>看聊天记忆、管认识的人、改人设和审阅成长</small></div></div>
+        <div class="ob-map-item"><div><strong>平台与插件</strong><small>QQ 扫码与白名单、B 站草稿箱、联网和插件</small></div></div>
+        <div class="ob-map-item"><div><strong>模型与设置</strong><small>填 API Key、调思考强度、改系统提示词</small></div></div>
+        <div class="ob-map-item"><div><strong>运行日志</strong><small>看每次模型收发详情、思考过程和排错日志</small></div></div>
       </div>
     `;
   }
@@ -217,7 +217,7 @@ function renderStepBody(stepIdx, snap) {
         <div class="ob-info-card">
           <div class="ob-card-kicker">STEP 2.1 · 填入服务商与 Key</div>
           <h4>模型网关管理</h4>
-          <p>在 <code>04 核心配置 → 模型与路由 → 模型网关管理</code> 点击已有的 <code>main-deepseek</code> 点「编辑」，填入你的 <b>API Key</b> 并保存；也可以用顶部模板新增其他模型。</p>
+          <p>在 <code>模型与设置 → 模型与回复 → 模型服务商 (API Key)</code> 点「编辑」填入你的 <b>API Key</b> 并保存，也可以用上方模板新增其他模型。</p>
           <button type="button" class="btn small primary" data-ob-jump="brain:models">前往模型网关管理 →</button>
         </div>
 
@@ -248,9 +248,9 @@ function renderStepBody(stepIdx, snap) {
 
       <div class="ob-card-grid">
         <div class="ob-info-card">
-          <div class="ob-card-kicker">宪法底盘 · 核心主干</div>
-          <h4>persona.md 与身份称呼</h4>
-          <p>在 <code>02 角色与记忆 → 人设与自我 → 核心主干</code> 中可随时修改：</p>
+          <div class="ob-card-kicker">固定底色 · 基础人设</div>
+          <h4>persona.md 与称呼设置</h4>
+          <p>在 <code>人设与记忆 → 人设与自我 → 基础人设</code> 中可随时修改：</p>
           <ul class="ob-list">
             <li><b>自我称呼 / 机器人别名</b>：比如叫「小星」、别名填「星星」，群友喊昵称也能唤醒。</li>
             <li><b>主人称呼</b>：决定它在自我认知里怎么称呼你。</li>
@@ -266,7 +266,7 @@ function renderStepBody(stepIdx, snap) {
           <ul class="ob-list">
             <li><b>SELF.md</b>：记录它在互动中形成的近期关注与自我体会，支持章节加锁与历史版本一键回滚。</li>
             <li><b>PR 成长提案箱（默认开启）</b>：模型提出自我信念更新或 <code>SKILL.md</code> 软技能时，<b>不会直接生效</b>，而是经过多日多证据门槛与 Critic 审校后，等你一键批准或驳回。</li>
-            <li><b>外观与形象</b>：可上传专属头像、封面壁纸并切换 PRTS 主题强调色。</li>
+            <li><b>外观与形象</b>：可上传专属头像、封面壁纸并切换主题强调色。</li>
           </ul>
           <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
             <button type="button" class="btn small tonal" data-ob-jump="memory:growth">查看成长提案与技能 →</button>
@@ -285,9 +285,9 @@ function renderStepBody(stepIdx, snap) {
 
       <div class="ob-param-grid">
         <div class="ob-info-card">
-          <div class="ob-card-kicker">说话标尺 · 语气手感</div>
-          <h4>提示词工作室</h4>
-          <p>在 <code>04 核心配置 → 提示词工作室</code> 重点看 <b>① 主脑 Planner (planner_rules)</b>。支持查看默认差异与随时「恢复默认」，放心调不怕改坏。</p>
+          <div class="ob-card-kicker">说话规则 · 语气手感</div>
+          <h4>系统提示词</h4>
+          <p>在 <code>模型与设置 → 系统提示词</code> 重点看 <b>planner_rules</b>。支持对比默认版本并随时一键恢复。</p>
           <button type="button" class="btn xs tonal" data-ob-jump="brain:prompts">打开提示词工作室 →</button>
         </div>
 
@@ -326,7 +326,7 @@ function renderStepBody(stepIdx, snap) {
   if (stepIdx === 4) {
     return `
       <div class="ob-lead">
-        建议先在 <strong>01 对话现场</strong> 用网页直聊测试人设与模型；效果满意后，再按下面的安全步骤接入 QQ 或扩展能力。
+        建议先在 <strong>对话</strong> 页用网页聊天测试人设与模型；满意后再按下面步骤接入 QQ 或插件。
       </div>
 
       <div class="ob-callout warn">
@@ -342,7 +342,7 @@ function renderStepBody(stepIdx, snap) {
         <div class="ob-info-card">
           <div class="ob-card-kicker">QQ 协议端 · 反风控护栏</div>
           <h4>开源托管 Napuketto / 自备 OneBot v11</h4>
-          <p>在 <code>03 通道与扩展 → QQ 与风控</code> 可自由切换 <b>Napuketto (MIT 开源托管)</b> 或 <b>外部自备 OneBot v11</b>（兼容 NapCat / Lagrange / LLOneBot）；右侧可配置<b>夜间作息静默</b>、<b>每小时回复上限</b>、<b>单群冷却</b>与<b>全局暂停发言</b>，触发风控告警会自动熔断保护账号。</p>
+          <p>在 <code>平台与插件 → 平台与草稿 → QQ 连接与风控</code> 可自由切换 <b>Napuketto (MIT 开源托管)</b> 或 <b>外部自备 OneBot v11</b>（兼容 NapCat / Lagrange / LLOneBot）；右侧可配置<b>夜间作息静默</b>、<b>每小时回复上限</b>、<b>单群冷却</b>与<b>全局暂停发言</b>，触发风控告警会自动熔断保护账号。</p>
           <div class="row" style="gap:8px;flex-wrap:wrap">
             <button type="button" class="btn small primary" data-ob-jump="chat">先去网页对话现场测试 →</button>
             <button type="button" class="btn small tonal" data-ob-jump="channels:qq">前往 QQ 与风控 →</button>
@@ -373,8 +373,8 @@ function renderStepBody(stepIdx, snap) {
         <div class="ob-card-kicker">白盒可观测 · 常用快捷键</div>
         <h4>透视大脑与快速排错</h4>
         <ul class="ob-list">
-          <li><b>LLM 调用流</b>（<code>05 观测与日志 → LLM 调用流</code>）：逐轮查看完整提示词、思考链、调用了哪些工具以及最终输出。</li>
-          <li><b>人物关系与记忆档案</b>（<code>02 角色与记忆</code>）：它记错了某个人的信息？随时手动编辑或标记失效。</li>
+          <li><b>模型调用记录</b>（<code>运行日志 → 模型调用记录</code>）：逐轮查看完整提示词、思考链、调用了哪些工具以及最终输出。</li>
+          <li><b>人设与记忆</b>（<code>人设与记忆</code>）：它记错了某个人的信息或某件事？随时手动归档或点「遗忘」。</li>
           <li><kbd>Alt+D</kbd>：任意页面滑出右侧<b>快捷调试抽屉</b>；<kbd>Ctrl+K</kbd>：打开<b>全局命令面板</b>；<kbd>[</kbd>：折叠侧边栏。</li>
         </ul>
         <button type="button" class="btn small tonal" data-ob-jump="debug:flow">查看 LLM 调用流 →</button>
@@ -445,7 +445,7 @@ export async function openOnboardingModal(ctx, opts = {}) {
         <div class="modal-head ob-head">
           <div style="min-width:0">
             <div class="row" style="gap:8px;align-items:center">
-              <span class="ak-code-tag accent">PRTS.GUIDE // ${step.code}/${String(STEPS.length).padStart(2, "0")}</span>
+              <span class="badge accent">第 ${stepIdx + 1}/${STEPS.length} 步</span>
               <strong class="ob-title">${esc(step.title)}</strong>
             </div>
             <div class="ob-progress-track" aria-hidden="true"><i style="width:${pct}%"></i></div>

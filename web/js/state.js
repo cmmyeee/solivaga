@@ -1,9 +1,9 @@
 export const ACCENT_PRESETS = [
-  { id: "starlit", label: "罗德岛青 (PRTS)", color: "#22c1dc" },
-  { id: "amber", label: "源石警戒黄", color: "#f2c400" },
-  { id: "sakura", label: "巴别塔绯红", color: "#e5485c" },
-  { id: "emerald", label: "莱茵生命绿", color: "#24c78a" },
-  { id: "aurora", label: "企鹅冰蓝", color: "#4ea8ff" },
+  { id: "starlit", label: "晴空蓝", color: "#38bdf8" },
+  { id: "amber", label: "琥珀黄", color: "#f59e0b" },
+  { id: "sakura", label: "绯红", color: "#f43f5e" },
+  { id: "emerald", label: "翡翠绿", color: "#10b981" },
+  { id: "aurora", label: "钴蓝", color: "#3b82f6" },
 ];
 
 export const MODEL_TEMPLATES = [
@@ -46,9 +46,9 @@ export function triggerLabel(v) {
 }
 
 export const ROLE_META = [
-  ["planner", "主脑 Planner（理解 + 决策 + 最终表达）", "单脑直出：直看聚焦原图/动图、读 [T] 线对话与记忆、按需调工具后直接写出最终气泡，无二次润色。"],
-  ["consolidator", "记忆与语感整理 (Consolidator)", "后台汇总 V2 事件池、执行人物槽位事实遗忘衰减、压缩经历日记与宪法审校人格提案。"],
-  ["vision", "入站存根 & 放大镜 (Vision)", "入站后台写客观视觉存根供长记忆/偷图使用，或响应 vision_read 细看历史图片与动图。"],
+  ["planner", "主聊天模型 (Planner)", "负责日常聊天、理解上下文、调用工具并直接回复。"],
+  ["consolidator", "记忆整理模型 (Consolidator)", "后台把聊过的话题整理成长期记忆、更新人物印象、压缩长对话。"],
+  ["vision", "看图模型 (Vision)", "读取群聊里的图片/动图，或应主脑要求放大细看细节。"],
 ];
 
 export const KNOB_GROUPS = [
@@ -85,6 +85,19 @@ export const KNOB_GROUPS = [
     title: "记忆分池与上下文压缩",
     fields: [
       ["memory.max_v2_recall", "V2 事件召回上限（1~8）", "number", 5],
+      [
+        "memory.consolidator_reasoning_effort",
+        "后台记忆整编思考强度 (consolidator)",
+        "select",
+        "high",
+        [
+          ["", "跟随整编模型默认"],
+          ["none", "关闭 (none)"],
+          ["low", "低 (low)"],
+          ["high", "高 (high · 推荐)"],
+          ["max", "最大 (max)"],
+        ],
+      ],
       ["memory.recall_topic_cap", "同题材最多注入（条）", "number", 2],
       ["memory.rank_w_relevance", "排序权重 · 相关性", "number", 0.45],
       ["memory.rank_w_importance", "排序权重 · 重要性", "number", 0.25],
@@ -197,7 +210,7 @@ export const STAGE_TO_PROMPT_KEY = {
   constitution_gate: "constitution_gate",
 };
 
-// 6 个清晰一级工作台（含 00 指挥中枢总览）
+// 6 个一级页面
 export const PAGE_CODES = {
   home: "00",
   chat: "01",
@@ -208,42 +221,41 @@ export const PAGE_CODES = {
 };
 
 export const PAGE_TITLES = {
-  home: "指挥中枢",
-  chat: "对话现场",
-  memory: "角色与记忆",
-  channels: "通道与扩展",
-  brain: "核心配置",
-  debug: "观测与日志",
+  home: "总览",
+  chat: "对话",
+  memory: "人设与记忆",
+  channels: "平台与插件",
+  brain: "模型与设置",
+  debug: "运行日志",
 };
 
-// 极简精炼的二级子导航（每个工作台仅 3~4 项，拒绝散碎；children 为同类页内分段切换）
 export const WORKSPACE_SUBTABS = {
   home: [],
   chat: [],
   memory: [
-    { id: "growth", label: "成长与技能", defaultTab: "growth", children: [] },
+    {
+      id: "archive_group",
+      label: "聊天记忆",
+      defaultTab: "units",
+      children: [
+        ["units", "记忆列表"],
+        ["diaries", "长对话摘要"],
+        ["routes", "入库记录"],
+      ],
+    },
+    { id: "persons", label: "认识的人", defaultTab: "persons", children: [] },
     {
       id: "self_group",
       label: "人设与自我",
-      defaultTab: "self_model",
+      defaultTab: "identity",
       children: [
-        ["self_model", "活体自我 SELF.md"],
-        ["identity", "核心主干 persona.md"],
-        ["voice", "常驻对话示范"],
-        ["self_notes", "自我草稿 (L4)"],
+        ["identity", "基础人设"],
+        ["self_model", "自我认知"],
+        ["voice", "说话风格"],
+        ["self_notes", "临时笔记"],
       ],
     },
-    { id: "persons", label: "人物关系", defaultTab: "persons", children: [] },
-    {
-      id: "archive_group",
-      label: "记忆档案",
-      defaultTab: "units",
-      children: [
-        ["units", "事件池 V2"],
-        ["diaries", "日记与线程"],
-        ["routes", "分池审计"],
-      ],
-    },
+    { id: "growth", label: "成长与技能", defaultTab: "growth", children: [] },
   ],
   channels: [
     {
@@ -252,17 +264,17 @@ export const WORKSPACE_SUBTABS = {
       defaultTab: "hub",
       children: [
         ["hub", "多平台总览 & 草稿箱"],
-        ["qq", "QQ 与风控"],
+        ["qq", "QQ 连接与风控"],
       ],
     },
     {
       id: "ext_group",
-      label: "MCP 与插件",
-      defaultTab: "mcp",
+      label: "插件与联网",
+      defaultTab: "overview",
       children: [
-        ["mcp", "标准 MCP 扩展"],
         ["overview", "内置能力与插件"],
         ["network", "B站 · 联网 · 梗库"],
+        ["mcp", "MCP 工具扩展"],
       ],
     },
     {
@@ -270,7 +282,7 @@ export const WORKSPACE_SUBTABS = {
       label: "表情与视觉",
       defaultTab: "media",
       children: [
-        ["media", "图鉴与表情库"],
+        ["media", "表情包图库"],
         ["desktop", "桌面视觉"],
       ],
     },
@@ -278,36 +290,36 @@ export const WORKSPACE_SUBTABS = {
   brain: [
     {
       id: "model_group",
-      label: "模型与路由",
+      label: "模型与回复",
       defaultTab: "routing",
       children: [
-        ["routing", "脑区路由与心流"],
-        ["models", "模型网关管理"],
+        ["routing", "模型分工与节奏"],
+        ["models", "模型服务商 (API Key)"],
       ],
     },
-    { id: "prompts", label: "提示词工作室", defaultTab: "prompts", children: [] },
+    { id: "prompts", label: "系统提示词", defaultTab: "prompts", children: [] },
     {
       id: "auto_group",
       label: "自主与参数",
       defaultTab: "autonomy",
       children: [
-        ["autonomy", "自主探索与意图"],
-        ["knobs", "运行时高级参数"],
+        ["autonomy", "自主活动与待办"],
+        ["knobs", "高级参数"],
       ],
     },
   ],
   debug: [
     {
       id: "live_group",
-      label: "遥测与控制",
+      label: "状态与调试",
       defaultTab: "live",
       children: [
-        ["live", "实时控制与遥测"],
+        ["live", "状态与手动触发"],
         ["raw", "原始状态 JSON"],
       ],
     },
-    { id: "flow", label: "LLM 调用流", defaultTab: "flow", children: [] },
-    { id: "traces", label: "轨迹与日志", defaultTab: "traces", children: [] },
+    { id: "flow", label: "模型调用记录", defaultTab: "flow", children: [] },
+    { id: "traces", label: "运行日志", defaultTab: "traces", children: [] },
   ],
 };
 
@@ -335,7 +347,7 @@ export const state = {
   personaTab: "self_model", // self_model | identity | voice
   selfModelPreview: true,
   lastSleepResult: null,
-  memTab: "growth",         // growth | self_model | units | persons | identity | self_notes | diaries | routes
+  memTab: "units",          // units | persons | growth | self_model | identity | voice | self_notes | diaries | routes
   channelsTab: "hub",       // hub | qq | mcp | overview | media | network | desktop
   pluginsTab: "overview",   // overview | media | network | desktop
   pendingProposalsCount: 0,

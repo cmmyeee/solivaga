@@ -464,9 +464,15 @@ class NapukettoService:
 
     def _find_qr_png(self, droot: Path, uin: str) -> Path | None:
         if uin:
+            # Strict account isolation: when a specific UIN is configured, NEVER fall back
+            # to another account's subdirectory (prevents displaying a different account's QR).
             cand = droot / uin / "cache" / "qr" / "qrcode.png"
-            if cand.is_file():
-                return cand
+            try:
+                if cand.is_file() and cand.stat().st_size > 100:
+                    return cand
+            except Exception:
+                return None
+            return None
         if not droot.is_dir():
             return None
         best: tuple[float, Path] | None = None
@@ -511,11 +517,11 @@ class NapukettoService:
                 continue
         return ""
 
-    def qr_info(self) -> dict[str, Any]:
+    def qr_info(self, *, _procs: dict[str, Any] | None = None) -> dict[str, Any]:
         root, _ = self._install_root_and_entry()
         droot = self.data_root(root)
         uin = self.effective_qq_uin()
-        procs = self._read_runtime_processes(droot, uin)
+        procs = _procs if _procs is not None else self._read_runtime_processes(droot, uin)
 
         qr_path = self._find_qr_png(droot, uin)
         has_png = False
@@ -603,8 +609,8 @@ class NapukettoService:
         uin_valid = is_valid_qq_uin(uin)
         version = self._cli_version(root)
         token = self.read_token()
-        qr = self.qr_info()
         procs = self._read_runtime_processes(droot, uin)
+        qr = self.qr_info(_procs=procs)
 
         info: dict[str, Any] = {
             "installed": installed,
@@ -794,27 +800,68 @@ class NapukettoService:
 
     def stop(self) -> dict[str, Any]:
         root, entry = self._install_root_and_entry()
-        if root is not None and entry is not None:
-            node_exe, _, node_ok = self.resolve_node(root)
-            droot = self.data_root(root)
-            if node_exe and node_ok:
-                env = dict(os.environ)
-                toml_p = self.config_path(root)
-                if toml_p.is_file():
-                    env["NAPUKETTO_CONFIG"] = str(toml_p)
-                try:
-                    subprocess.run(
-                        [node_exe, str(entry), "--no-interactive", "-d", str(droot), "stop"],
-                        cwd=str(root),
-                        env=env,
-                        capture_output=True,
-                        text=True,
-                        timeout=20,
-                        creationflags=_CREATE_NO_WINDOW if os.name == "nt" else 0,
-                    )
-                except Exception:
-                    pass
-        return {"ok": True, "backend": "napuketto", "stopped": True}
+        droot = self.data_root(root)
+        uin = self.effective_qq_uin()
+        if root is None or entry is None:
+            procs = self._read_runtime_processes(droot, uin)
+            alive = bool(procs.get("serve_alive") or procs.get("qq_alive"))
+            return {
+                "ok": not alive,
+                "backend": "napuketto",
+                "stopped": not alive,
+                "error": "未找到 Napuketto 安装目录" if alive else "",
+                "detail": "未安装 Napuketto（无运行中进程）" if not alive else "进程仍在运行但缺少 CLI 入口",
+            }
+        node_exe, node_ver, node_ok = self.resolve_node(root)
+        if not node_exe or not node_ok:
+            procs = self._read_runtime_processes(droot, uin)
+            alive = bool(procs.get("serve_alive") or procs.get("qq_alive"))
+            return {
+                "ok": False,
+                "backend": "napuketto",
+                "stopped": not alive,
+                "error": f"未检测到可用 Node.js >= 24.11（当前：{node_ver or '未安装'}）",
+            }
+
+        env = dict(os.environ)
+        toml_p = self.config_path(root)
+        if toml_p.is_file():
+            env["NAPUKETTO_CONFIG"] = str(toml_p)
+        rc: int | None = None
+        err = ""
+        combined = ""
+        try:
+            cp = subprocess.run(
+                [node_exe, str(entry), "--no-interactive", "-d", str(droot), "stop"],
+                cwd=str(root),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                creationflags=_CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            rc = int(cp.returncode)
+            combined = ((cp.stderr or "") + "\n" + (cp.stdout or "")).strip()
+            if rc != 0:
+                err = self._mask_uins_in_text(combined[:400], uin) or f"napuketto stop exit={rc}"
+        except subprocess.TimeoutExpired:
+            err = "napuketto stop 执行超时 (20s)"
+        except Exception as exc:
+            err = f"napuketto stop 执行异常：{type(exc).__name__}: {exc}"
+
+        procs_after = self._read_runtime_processes(droot, uin)
+        still_alive = bool(procs_after.get("serve_alive") or procs_after.get("qq_alive"))
+        already_stopped_msg = any(tok in combined.lower() for tok in ("not running", "no running", "already stopped")) or ("未运行" in combined)
+        ok = (not still_alive) and (not err or (rc not in (None, 0) and already_stopped_msg))
+        res: dict[str, Any] = {
+            "ok": ok,
+            "backend": "napuketto",
+            "stopped": not still_alive,
+            "returncode": rc,
+        }
+        if not ok:
+            res["error"] = err or "Napuketto 进程仍在运行"
+        return res
 
     def launch(self, *, stop_desktop_qq: bool = False) -> dict[str, Any]:
         """Configure and launch Napuketto in background, waiting for online or fresh QR."""

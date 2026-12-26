@@ -265,17 +265,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                 if is_anim
                 else ""
             )
-            hash_hit_note = ""
-            if env.visual_entities is not None and hasattr(env.visual_entities, "lookup_by_hash"):
-                try:
-                    raw_got = cache.get(iid) if hasattr(cache, "get") else None
-                    if raw_got is not None:
-                        hit = env.visual_entities.lookup_by_hash(raw_got[1])
-                        if hit and hit.get("name"):
-                            hash_hit_note = f" · 图鉴指纹命中:{hit['name']}"
-                except Exception:
-                    hash_hit_note = ""
-            live_media_parts.append({"type": "text", "text": f"\n[附图 #{iid}{anim_note}{hash_hit_note} · 高清原图已附，直接看原图，勿轻信旧文字速记]"})
+            live_media_parts.append({"type": "text", "text": f"\n[附图 #{iid}{anim_note} · 高清原图已附，直接看原图，勿轻信旧文字速记]"})
             live_media_parts.append({"type": "image_url", "image_url": {"url": f"data:{out_mime};base64,{b64}"}})
 
     if focus_out is not None:
@@ -481,16 +471,18 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
             if mem_index_out is not None:
                 mem_index_out.setdefault("map", {})[mem_no] = str(mu.memory_id)
             tag = f"[#{mem_no}]"
-            line = f"- {tag} ({when} · {where}) {escape_xml_delimiters(clip_memory_summary(mu.summary, 420))}"
-            evid_list = mem_evid_map.get(mu.memory_id) or []
+            evid_list = [e for e in (mem_evid_map.get(mu.memory_id) or []) if e.get("text")]
             if evid_list:
-                ev_str = " / ".join(
-                    f"{escape_xml_delimiters(str(e.get('who') or '群友'))}:「{escape_xml_delimiters(str(e.get('text') or '').replace('[', '〔').replace(']', '〕'))}」"
-                    for e in evid_list[:2]
-                    if e.get("text")
+                # Raw-First：有原始聊天记录时，摘要退居极短主题索引，以连续原话片段为唯一事实真相
+                idx_label = escape_xml_delimiters(clip_memory_summary(mu.summary, 72))
+                quote_lines = "\n".join(
+                    f"  > {escape_xml_delimiters(str(e.get('who') or '群友'))}: "
+                    f"{escape_xml_delimiters(str(e.get('text') or '').replace('[', '〔').replace(']', '〕'))}"
+                    for e in evid_list[:4]
                 )
-                if ev_str:
-                    line += f"\n  原话：{ev_str}"
+                line = f"- {tag} ({when} · {where} · 原话片段) 索引:{idx_label}\n{quote_lines}"
+            else:
+                line = f"- {tag} ({when} · {where}) {escape_xml_delimiters(clip_memory_summary(mu.summary, 420))}"
             mem_lines.append(line)
             if len(mem_lines) >= max(1, min(8, int(getattr(config.app.memory, "max_v2_recall", 5) or 5))):
                 break
@@ -577,30 +569,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                 "【前图速记】\n"
                 + "\n".join(older_notes[-4:])
             )
-    # Just-in-Time 视觉角色图鉴：纯文字聊天不注入（省 ~1,270 字静态噪声），有附图或前图速记时按需带入；
-    # 同一热会话窗口内只带入一次，避免每轮有图重复灌入 ~1,270 字。
-    has_visual_context = bool(
-        attached_ids
-        or any(b.startswith("【前图速记") for b in blocks)
-        or target_has_vref
-    )
-    cheatsheet_emitted = False
-    if (
-        has_visual_context
-        and not (is_hot_delta and hot_visual_cheatsheet_sent)
-        and env.visual_entities is not None
-        and hasattr(env.visual_entities, "render_cheatsheet")
-    ):
-        try:
-            entity_cs = str(env.visual_entities.render_cheatsheet(limit=16) or "").strip()
-        except Exception:
-            entity_cs = ""
-        if entity_cs:
-            blocks.append(
-                "【视觉角色图鉴】\n"
-                + entity_cs
-            )
-            cheatsheet_emitted = True
+    # 静态【视觉角色图鉴】已退役，不再注入上下文（认角色/找出处统一由 DeepSeek 官方搜图 image_search 按需完成）
 
     last_spoke_str = (
         datetime.fromtimestamp(stream.last_spoke_at / 1000).strftime("%m-%d %H:%M")
@@ -825,7 +794,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
             if m.get("msg_id")
         ]
         hot_meta_out["is_hot_delta"] = is_hot_delta
-        hot_meta_out["visual_cheatsheet_sent"] = bool(cheatsheet_emitted or hot_visual_cheatsheet_sent)
+        hot_meta_out["visual_cheatsheet_sent"] = bool(hot_visual_cheatsheet_sent)
         hot_meta_out["seen_image_ids"] = sorted(attached_ids | emitted_older_img_ids)
         hot_meta_out["global_notes_sig"] = global_notes_sig
         hot_meta_out["mood_sig"] = mood_lbl

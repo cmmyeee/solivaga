@@ -11,14 +11,6 @@ function fmtTokens(n) {
   return String(v);
 }
 
-function resolvePortraitUrl(branding) {
-  const assets = Array.isArray(branding.local_assets) ? branding.local_assets : [];
-  const portraitAsset =
-    assets.find((a) => /portrait/i.test(String(a.name || ""))) ||
-    assets.find((a) => /starlit|banner/i.test(String(a.name || "")));
-  return branding.resolved_banner_url || (portraitAsset && portraitAsset.url) || branding.resolved_avatar_url || "";
-}
-
 export async function renderHome(root, ctx) {
   const [chRes, propRes, skRes, mcpRes, smRes] = await Promise.all([
     api("/api/channels").catch(() => ({ channels: [], pending_outbox: 0 })),
@@ -33,7 +25,6 @@ export async function renderHome(root, ctx) {
   const g = b.guard || {};
   const rb = g.risk_breaker || {};
   const ob = b.onebot || {};
-  const hs = b.hot_sessions || {};
   const streams = state.streams || [];
   const modelsCfg = state.modelsCfg || {};
   const usageItems = (state.usage && state.usage.items) || [];
@@ -43,12 +34,10 @@ export async function renderHome(root, ctx) {
   const channels = chRes.channels || [];
   const activeSkills = (skRes.items || []).filter((x) => x.status === "active");
   const activeBeliefs = smRes.beliefs || smRes.active_beliefs || [];
-  const retiredBeliefs = smRes.retired_beliefs || [];
   const mcpConnected = Number(mcpRes.connected_count || 0);
   const mcpTools = Number(mcpRes.total_tools || 0);
   const totalUnread = streams.reduce((acc, s) => acc + Number(s.unread_count || 0), 0);
   const enabledStreams = streams.filter((s) => s.enabled).length;
-  const activeHotCount = (hs.sessions || []).length;
 
   const totalCalls = usageItems.reduce((a, x) => a + Number(x.calls || 0), 0);
   const totalPromptTok = usageItems.reduce((a, x) => a + Number(x.prompt_tokens || 0), 0);
@@ -60,72 +49,35 @@ export async function renderHome(root, ctx) {
 
   const branding = getBrandingData();
   const botName = getBotName();
-  const portraitUrl = resolvePortraitUrl(branding);
-  const valence = Number(st.mood_valence ?? 0);
-  const litCells = Math.max(1, Math.min(12, Math.round(((valence + 1) / 2) * 12)));
-  const valSign = valence >= 0 ? `+${valence.toFixed(2)}` : valence.toFixed(2);
+  const speakStatus = rb.tripped
+    ? { cls: "red", text: "风控已熔断" }
+    : g.paused_speaking
+      ? { cls: "amber", text: "发言已暂停" }
+      : { cls: "green", text: "运行正常" };
 
-  // Priority alerts (ONLY rendered when action is actually needed)
+  // 只在真的有待处理事项时展示提醒条
   const alerts = [];
   if (rb.tripped) {
-    alerts.push({
-      level: "danger",
-      code: "RISK.TRIPPED",
-      text: `风控熔断触发：${rb.reason || "请检查通道状态"}`,
-      cta: "前往解除",
-      action: "goto_qq",
-    });
+    alerts.push({ level: "danger", text: `风控熔断已触发：${rb.reason || "请检查 QQ 连接和频率设置"}`, cta: "前往解除", action: "goto_qq" });
   }
   if (pendingProposals > 0) {
-    alerts.push({
-      level: "amber",
-      code: "PR.PENDING",
-      text: `有 ${pendingProposals} 条待审阅的自我成长 / 软技能提案`,
-      cta: "立即审阅",
-      action: "goto_growth",
-    });
+    alerts.push({ level: "amber", text: `有 ${pendingProposals} 条待你确认的自我认知或技能更新`, cta: "去审阅", action: "goto_growth" });
   }
   if (pendingOutbox > 0) {
-    alerts.push({
-      level: "amber",
-      code: "OUTBOX.WAIT",
-      text: `有 ${pendingOutbox} 条 B站/跨平台外发草稿等待放行`,
-      cta: "前往放行",
-      action: "goto_channels",
-    });
+    alerts.push({ level: "amber", text: `有 ${pendingOutbox} 条 B 站评论草稿等待确认发送`, cta: "去看看", action: "goto_channels" });
   }
   if (g.paused_speaking) {
-    alerts.push({
-      level: "amber",
-      code: "SPEAK.MUTED",
-      text: "全局发言当前处于暂停静默状态",
-      cta: "一键恢复",
-      action: "toggle_speak",
-    });
+    alerts.push({ level: "amber", text: "当前处于暂停发言状态，机器人不会主动回复消息", cta: "恢复发言", action: "toggle_speak" });
   }
   if (ob.enabled && !ob.online) {
-    alerts.push({
-      level: "warn",
-      code: "QQ.OFFLINE",
-      text: `QQ 通道已启用但未在线 (${ob.status || "disconnected"})`,
-      cta: "检查连接",
-      action: "goto_qq",
-    });
+    alerts.push({ level: "warn", text: "QQ 通道已开启但目前未在线", cta: "检查连接", action: "goto_qq" });
   }
 
   const hasDanger = alerts.some((a) => a.level === "danger");
-  const hasAlert = alerts.length > 0;
-
   const topStreams = [...streams]
     .sort((a, c) => Number(c.unread_count || 0) - Number(a.unread_count || 0) || Number(c.last_msg_at || 0) - Number(a.last_msg_at || 0))
     .slice(0, 6);
   const recentThoughts = (b.recent_thoughts || []).slice(0, 5);
-
-  const moodCellsHtml = Array.from({ length: 12 }, (_, i) => {
-    const lit = i < litCells;
-    const tone = i >= 8 ? "gold" : "cyan";
-    return `<span class="ak-cell ${lit ? `lit ${tone}` : ""}"></span>`;
-  }).join("");
 
   const channelChipsHtml = channels.length
     ? channels
@@ -135,77 +87,50 @@ export async function renderHome(root, ctx) {
           return `<span class="ak-ch-tag ${cls}"><i></i>${esc(c.display_name || c.platform_id)}</span>`;
         })
         .join("")
-    : `<span class="ak-ch-tag ${ob.online ? "ok" : ""}"><i></i>QQ</span><span class="ak-ch-tag ok"><i></i>Web</span>`;
+    : `<span class="ak-ch-tag ${ob.online ? "ok" : ""}"><i></i>QQ</span><span class="ak-ch-tag ok"><i></i>网页</span>`;
 
   root.innerHTML = `
     <div class="ak-home">
-      <!-- 1. COMPACT RHODES OPERATOR COMMAND BANNER (Immediate Identity + Live Controls) -->
       <section class="ak-cmd-hero">
-        ${
-          portraitUrl
-            ? `<img class="ak-cmd-hero-bg" src="${esc(portraitUrl)}" alt="" style="object-position:${esc(branding.branding.avatar_focus || "50% 24%")}" onerror="this.remove();" />`
-            : ""
-        }
-        <div class="ak-cmd-hero-halftone" aria-hidden="true"></div>
-        <div class="ak-cmd-hero-scrim" aria-hidden="true"></div>
-        <span class="ak-reticle tl" aria-hidden="true"></span>
-        <span class="ak-reticle tr" aria-hidden="true"></span>
-        <span class="ak-reticle bl" aria-hidden="true"></span>
-        <span class="ak-reticle br" aria-hidden="true"></span>
-
         <div class="ak-cmd-hero-inner">
           <div class="ak-cmd-op-left">
-            <div class="ak-cmd-av">
-              ${renderAvatarInner()}
-              <span class="ak-stage-code">OP-01</span>
-            </div>
+            <div class="ak-cmd-av">${renderAvatarInner()}</div>
             <div class="ak-cmd-op-meta">
               <div class="row" style="gap:8px;align-items:center">
                 <h1 class="ak-cmd-name">${esc(botName)}</h1>
-                <span class="ak-stage-pill"><i class="dot"></i>${esc(st.mood_label || "平静")} ${valSign}</span>
-                <span class="ak-cmd-stat-pill">热窗 <b>${activeHotCount}</b></span>
-                <span class="ak-cmd-stat-pill">未读 <b>${totalUnread}</b></span>
+                <span class="badge ${speakStatus.cls}">${speakStatus.text}</span>
+                <span class="ak-cmd-stat-pill">情绪：<b>${esc(st.mood_label || "平静")}</b></span>
+                ${totalUnread ? `<span class="ak-cmd-stat-pill">未读 <b>${totalUnread}</b></span>` : ""}
               </div>
               <div class="ak-cmd-subrow">
-                <div class="ak-seg-gauge compact" title="情绪稳定度">${moodCellsHtml}</div>
                 <div class="ak-tile-pills">${channelChipsHtml}</div>
               </div>
             </div>
           </div>
 
           <div class="ak-cmd-op-actions">
-            <button type="button" class="btn ak-cta-primary ak-cta-inline" data-home-act="goto_chat">
-              <span>▶ 进入对话现场</span>
-              <span class="ak-mono-code">01 // COMMS</span>
+            <button type="button" class="btn primary" data-home-act="goto_chat">进入对话</button>
+            <button type="button" class="btn small ${g.paused_speaking ? "tonal" : ""}" data-home-act="toggle_speak">
+              ${g.paused_speaking ? "恢复发言" : "暂停发言"}
             </button>
-            <div class="row" style="gap:6px">
-              <button type="button" class="btn small ${g.paused_speaking ? "primary" : "warn"}" data-home-act="toggle_speak">
-                ${g.paused_speaking ? "▶ 恢复发言" : "⏸ 暂停发言"}
-              </button>
-              <button type="button" class="btn small" data-home-act="consolidate_now">⚡ 整理记忆</button>
-              <button type="button" class="btn small" data-home-act="sleep_consolidate">🌙 睡眠复盘</button>
-            </div>
+            <button type="button" class="btn small" data-home-act="consolidate_now">立即整理记忆</button>
           </div>
         </div>
       </section>
 
-      <!-- 2. PRIORITY ATTENTION BAR (Only expands into hazard banner when action is needed) -->
       ${
-        hasAlert
-          ? `<section class="ak-hazard-banner ${hasDanger ? "is-danger" : "is-amber"}">
-              <div class="ak-hazard-stripe" aria-hidden="true"></div>
+        alerts.length
+          ? `<section class="ak-hazard-banner ${hasDanger ? "is-danger" : ""}">
               <div class="ak-hazard-body">
                 <div class="ak-hazard-head">
-                  <span class="ak-code-tag ${hasDanger ? "danger" : "amber"}">ATTENTION // ${alerts.length} 项待处理</span>
-                  <small>需要你确认或处理的优先事项</small>
+                  <strong>待处理提醒 (${alerts.length})</strong>
                 </div>
                 <div class="ak-alert-list">
                   ${alerts
                     .map(
                       (a) => `<div class="ak-alert-row">
-                        <span class="ak-mono-code">[${esc(a.code)}]</span>
                         <span class="ak-alert-text">${esc(a.text)}</span>
-                        <button type="button" class="btn xs ${a.level === "danger" ? "danger" : "primary"}" data-home-act="${esc(a.action)}">${esc(a.cta)} →</button>
+                        <button type="button" class="btn xs ${a.level === "danger" ? "danger" : "primary"}" data-home-act="${esc(a.action)}">${esc(a.cta)}</button>
                       </div>`,
                     )
                     .join("")}
@@ -215,29 +140,23 @@ export async function renderHome(root, ctx) {
           : ""
       }
 
-      <!-- 3. ABOVE-THE-FOLD MAIN FOCUS SPLIT: LIVE ACTIVITY (LEFT) + ARKNIGHTS STATUS MATRIX (RIGHT) -->
       <div class="ak-focus-grid">
-        <!-- LEFT COLUMN: WHAT IS HAPPENING RIGHT NOW -->
         <div class="ak-focus-col">
           <section class="panel" style="margin-bottom:0">
             <div class="panel-header">
-              <div>
-                <span class="ak-eyebrow">01 // LIVE CHANNELS</span>
-                <h2>活跃会话直达 (${enabledStreams}/${streams.length})</h2>
-              </div>
-              <button type="button" class="btn xs primary" data-home-act="goto_chat">打开对话现场 →</button>
+              <h2>活跃会话 (${enabledStreams}/${streams.length})</h2>
+              <button type="button" class="btn xs" data-home-act="goto_chat">全部对话 →</button>
             </div>
             <div class="panel-body" style="padding:10px 12px">
               ${
                 topStreams.length
                   ? `<div class="ak-feed-list">${topStreams
                       .map((s) => {
-                        const tag = s.platform === "bilibili" ? "BILI" : s.chat_type === "group" ? "QQ群" : s.chat_type === "private" ? "私聊" : "WEB";
+                        const tag = s.platform === "bilibili" ? "B站" : s.chat_type === "group" ? "QQ群" : s.chat_type === "private" ? "私聊" : "网页";
                         return `<button type="button" class="ak-feed-row" data-jump-stream="${esc(s.stream_id)}">
                           <span class="ak-feed-tag">${tag}</span>
                           <span class="ak-feed-main"><strong>${esc(s.chat_name || s.stream_id)}</strong></span>
-                          ${s.unread_count ? `<span class="badge amber">未读 ${s.unread_count}</span>` : `<span class="badge ${s.enabled ? "green" : ""}">${s.enabled ? "监听中" : "静音"}</span>`}
-                          <span class="ak-mono-code">→</span>
+                          ${s.unread_count ? `<span class="badge amber">未读 ${s.unread_count}</span>` : `<span class="badge ${s.enabled ? "green" : ""}">${s.enabled ? "监听中" : "已静音"}</span>`}
                         </button>`;
                       })
                       .join("")}</div>`
@@ -248,11 +167,8 @@ export async function renderHome(root, ctx) {
 
           <section class="panel" style="margin-bottom:0">
             <div class="panel-header">
-              <div>
-                <span class="ak-eyebrow">05 // RECENT DECISIONS</span>
-                <h2>最近主脑说了什么</h2>
-              </div>
-              <button type="button" class="btn xs" data-home-act="goto_debug">LLM 调用流 →</button>
+              <h2>最近回复记录</h2>
+              <button type="button" class="btn xs" data-home-act="goto_debug">查看详情 →</button>
             </div>
             <div class="panel-body" style="padding:10px 12px">
               ${
@@ -260,61 +176,57 @@ export async function renderHome(root, ctx) {
                   ? `<div class="ak-feed-list">${recentThoughts
                       .map((t) => {
                         const spoke = t.decision === "spoke";
-                        const decision = (t.bubbles && t.bubbles.length ? t.bubbles[0] : "") || t.thought || (spoke ? "已发言" : t.decision || "保持静默");
+                        const decision = (t.bubbles && t.bubbles.length ? t.bubbles[0] : "") || t.thought || (spoke ? "已回复" : "未回复");
                         return `<div class="ak-feed-row static">
-                          <span class="ak-mono-code">${fmtTime(t.created_at || t.ts)}</span>
-                          <span class="badge ${spoke ? "green" : ""}">${spoke ? "已发言" : "静默"}</span>
-                          <span class="badge accent">${esc(triggerLabel(t.trigger_type || t.trigger))}</span>
-                          <span class="ak-feed-main" title="${esc(String(decision))}">${esc(String(decision).slice(0, 80))}</span>
+                          <small>${fmtTime(t.created_at || t.ts)}</small>
+                          <span class="badge ${spoke ? "green" : ""}">${spoke ? "已回复" : "跳过"}</span>
+                          <span class="badge">${esc(triggerLabel(t.trigger_type || t.trigger))}</span>
+                          <span class="ak-feed-main" title="${esc(String(decision))}">${esc(String(decision).slice(0, 72))}</span>
                         </div>`;
                       })
                       .join("")}</div>`
-                  : `<div class="empty-state" style="padding:18px">暂无近期主脑决策记录</div>`
+                  : `<div class="empty-state" style="padding:18px">启动后暂无对话记录</div>`
               }
             </div>
           </section>
         </div>
 
-        <!-- RIGHT COLUMN: HIGH-CONTRAST ARKNIGHTS TACTICAL TILES -->
         <div class="ak-focus-col">
           <div class="ak-tile-grid">
-            <!-- TILE 01: STARK TITANIUM-WHITE HERO SLAB -->
-            <article class="ak-tile ak-tile-hero" role="button" tabindex="0" data-nav-tile="channels:hub">
+            <article class="ak-tile" role="button" tabindex="0" data-nav-tile="channels:hub">
               <div class="ak-tile-top">
-                <span class="ak-tile-idx">01 // COMMS</span>
-                <span class="ak-hero-tag ${pendingOutbox > 0 ? "amber" : ""}">${pendingOutbox > 0 ? `草稿 ${pendingOutbox}` : "多通道"}</span>
+                <span class="ak-tile-idx">平台与草稿</span>
+                ${pendingOutbox > 0 ? `<span class="badge amber">待审 ${pendingOutbox}</span>` : `<span class="badge">多通道</span>`}
               </div>
               <div class="ak-tile-kpi">
                 <span class="ak-kpi-num">${enabledStreams}</span>
-                <span class="ak-kpi-unit">活跃窗口 · ${totalUnread} 未读</span>
+                <span class="ak-kpi-unit">监听中会话</span>
               </div>
               <div class="ak-tile-foot">
-                <span>平台接入 & 外发草稿箱</span>
-                <span class="ak-arrow">OPEN →</span>
+                <span>QQ / B 站接入与草稿箱</span>
+                <span class="ak-arrow">进入 →</span>
               </div>
             </article>
 
-            <!-- TILE 02: ORIGINIUM EVOLUTION SLAB -->
-            <article class="ak-tile ak-tile-amber ${pendingProposals > 0 ? "ak-tile-alert" : ""}" role="button" tabindex="0" data-nav-tile="memory:growth">
+            <article class="ak-tile ${pendingProposals > 0 ? "ak-tile-alert" : ""}" role="button" tabindex="0" data-nav-tile="memory:growth">
               <div class="ak-tile-top">
-                <span class="ak-tile-idx">02 // GROWTH</span>
-                <span class="badge ${pendingProposals > 0 ? "amber" : "accent"}">${pendingProposals > 0 ? `待审 ${pendingProposals}` : "PR 护栏"}</span>
+                <span class="ak-tile-idx">成长与技能</span>
+                <span class="badge ${pendingProposals > 0 ? "amber" : ""}">${pendingProposals > 0 ? `待审 ${pendingProposals}` : `${activeSkills.length} 个技能`}</span>
               </div>
               <div class="ak-tile-kpi">
                 <span class="ak-kpi-num">${pendingProposals > 0 ? pendingProposals : activeSkills.length}</span>
-                <span class="ak-kpi-unit">${pendingProposals > 0 ? "待审 PR 提案" : "生效软技能"}</span>
+                <span class="ak-kpi-unit">${pendingProposals > 0 ? "条待你批准" : "项生效技能"}</span>
               </div>
               <div class="ak-tile-foot">
-                <span>信念 ${activeBeliefs.length} · 可复活 ${retiredBeliefs.length}</span>
-                <span class="ak-arrow">REVIEW →</span>
+                <span>审阅认知变化与技能手册</span>
+                <span class="ak-arrow">查看 →</span>
               </div>
             </article>
 
-            <!-- TILE 03: PRTS CYAN NEURAL & MCP SLAB -->
-            <article class="ak-tile ak-tile-cyan" role="button" tabindex="0" data-nav-tile="brain:routing">
+            <article class="ak-tile" role="button" tabindex="0" data-nav-tile="brain:routing">
               <div class="ak-tile-top">
-                <span class="ak-tile-idx">03 // NEURAL</span>
-                <span class="badge ${mcpConnected > 0 ? "green" : ""}">MCP ${mcpConnected} 台</span>
+                <span class="ak-tile-idx">模型与用量</span>
+                ${mcpConnected > 0 ? `<span class="badge green">MCP ${mcpConnected}</span>` : `<span class="badge">近 24h</span>`}
               </div>
               <div class="ak-tile-kpi">
                 <span class="ak-kpi-num">${totalCalls}</span>
@@ -322,22 +234,21 @@ export async function renderHome(root, ctx) {
               </div>
               <div class="ak-kv-strip">
                 <div class="row-between" style="font-size:11px">
-                  <span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px">${esc((plannerProv && plannerProv.model) || plannerProvId || "未绑定")}</span>
-                  <span class="ak-mono-code">KV ${kvPct}%</span>
+                  <span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px">${esc((plannerProv && plannerProv.model) || plannerProvId || "未配置模型")}</span>
+                  <small>缓存命中 ${kvPct}%</small>
                 </div>
                 <div class="ak-kv-bar"><i style="width:${kvPct}%"></i></div>
               </div>
               <div class="ak-tile-foot">
-                <span>模型路由 · 桥接 ${mcpTools} 工具</span>
-                <span class="ak-arrow">CONFIG →</span>
+                <span>模型配置与思考强度${mcpTools ? ` · ${mcpTools} 工具` : ""}</span>
+                <span class="ak-arrow">配置 →</span>
               </div>
             </article>
 
-            <!-- TILE 04: CLASSIFIED SELF-ARCHIVE -->
-            <article class="ak-tile ak-tile-archive" role="button" tabindex="0" data-nav-tile="memory:self_model">
+            <article class="ak-tile" role="button" tabindex="0" data-nav-tile="memory:units">
               <div class="ak-tile-top">
-                <span class="ak-tile-idx">04 // SELF.MD</span>
-                <span class="ak-dossier-stamp">${activeBeliefs.length} 信念</span>
+                <span class="ak-tile-idx">人设与记忆</span>
+                <span class="ak-dossier-stamp">${activeBeliefs.length} 条认知</span>
               </div>
               <div class="ak-self-preview">
                 ${
@@ -345,34 +256,32 @@ export async function renderHome(root, ctx) {
                     ? activeBeliefs
                         .slice(0, 2)
                         .map(
-                          (bl, i) => `<div class="ak-belief-line">
-                            <span class="ak-belief-num">0${i + 1}</span>
-                            <span>${esc(String(bl.statement || "").slice(0, 56))}</span>
+                          (bl) => `<div class="ak-belief-line">
+                            <span>· ${esc(String(bl.statement || "").slice(0, 48))}</span>
                           </div>`,
                         )
                         .join("")
-                    : `<div class="ak-belief-line muted"><span class="ak-belief-num">--</span><span>当前无生效信念，可一键复活历史退役信念</span></div>`
+                    : `<div class="ak-belief-line muted"><span>查看聊天记忆、认识的人与人设档案</span></div>`
                 }
               </div>
               <div class="ak-tile-foot">
-                <span>人设与活体自我档案</span>
-                <span class="ak-arrow">ARCHIVE →</span>
+                <span>管理记忆库与人物印象</span>
+                <span class="ak-arrow">打开 →</span>
               </div>
             </article>
           </div>
 
-          <!-- QUICK DIRECT JUMP STRIP (1-Click to Most Used Deep Views) -->
           <section class="panel" style="margin-bottom:0">
-            <div class="panel-header" style="padding:8px 14px">
-              <span class="ak-eyebrow">QUICK ACCESS // 高频直达</span>
-              <button type="button" class="btn xs tonal" data-home-act="open_guide">新人教程 →</button>
+            <div class="panel-header" style="padding:10px 14px">
+              <h3>常用入口</h3>
+              <button type="button" class="btn xs" data-home-act="open_guide">新人教程</button>
             </div>
             <div class="panel-body" style="padding:10px 12px">
               <div class="ak-quick-links">
-                <button type="button" class="ak-qlink" data-nav-tile="channels:qq"><strong>QQ 登录与风控</strong><small>Anchor · 群白名单</small></button>
-                <button type="button" class="ak-qlink" data-nav-tile="channels:mcp"><strong>MCP 扩展中心</strong><small>${mcpConnected} 台 · ${mcpTools} 工具</small></button>
-                <button type="button" class="ak-qlink" data-nav-tile="brain:prompts"><strong>提示词工作室</strong><small>Prompt 热覆盖</small></button>
-                <button type="button" class="ak-qlink" data-nav-tile="memory:persons"><strong>人物关系档案</strong><small>槽位 · 跨端绑定</small></button>
+                <button type="button" class="ak-qlink" data-nav-tile="channels:qq"><strong>QQ 连接与白名单</strong><small>扫码登录 · 群聊开关</small></button>
+                <button type="button" class="ak-qlink" data-nav-tile="memory:persons"><strong>认识的人</strong><small>查看或遗忘记错的印象</small></button>
+                <button type="button" class="ak-qlink" data-nav-tile="brain:prompts"><strong>系统提示词</strong><small>调整说话规则与风格</small></button>
+                <button type="button" class="ak-qlink" data-nav-tile="memory:identity"><strong>基础人设</strong><small>修改名字、性格与底线</small></button>
               </div>
             </div>
           </section>
@@ -419,19 +328,13 @@ export async function renderHome(root, ctx) {
           method: "POST",
           body: JSON.stringify({ action: paused ? "resume_speaking" : "pause_speaking" }),
         });
-        toast(paused ? "已恢复全局发言" : "已暂停全局发言");
+        toast(paused ? "已恢复发言" : "已暂停发言");
         return ctx.renderPage();
       }
       if (act === "consolidate_now") {
-        toast("正在执行记忆整编...");
+        toast("正在整理记忆...");
         const r = await api("/api/brain/control", { method: "POST", body: JSON.stringify({ action: "consolidate_now" }) });
-        toast(`记忆整理完成：新增事件 +${r.hot_added || 0}`);
-        return ctx.renderPage();
-      }
-      if (act === "sleep_consolidate") {
-        toast("正在触发睡眠自我复盘（结果将进入 PR 提案箱）...");
-        const r = await api("/api/self_model/consolidate", { method: "POST", body: JSON.stringify({}) });
-        toast(r.status === "proposed" ? "复盘完成：已提交至 PR 成长提案箱" : `复盘完成 (${r.status || "ok"})`);
+        toast(`记忆整理完成：新增 ${r.hot_added || 0} 条`);
         return ctx.renderPage();
       }
     };

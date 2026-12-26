@@ -594,6 +594,24 @@
   },
   {
     "kind": "http",
+    "path": "/api/persons/facts/{fact_id}/confirm",
+    "methods": [
+      "POST"
+    ],
+    "name": "confirm_person_fact",
+    "signature": [
+      [
+        "fact_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "confirm_person_fact"
+  },
+  {
+    "kind": "http",
     "path": "/api/persons/facts/{fact_id}",
     "methods": [
       "DELETE"

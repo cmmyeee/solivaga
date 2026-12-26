@@ -3,14 +3,13 @@ import { $, api, closeModal, openImageLightbox, readFileAsDataUrl, showModal, to
 import { state } from "../state.js";
 
 export async function renderPlugins(root) {
-  const [plgRes, svData, appCfg, biliStatusRes, memeRes, mwStateRes, entData] = await Promise.all([
+  const [plgRes, svData, appCfg, biliStatusRes, memeRes, mwStateRes] = await Promise.all([
     api("/api/plugins"),
     api("/api/plugins/stream_vision"),
     api("/api/config/app"),
     api("/api/plugins/bilibili/status"),
     api("/api/memes"),
     api("/api/plugins/memewiki/state").catch(() => ({ ok: false, total: 0 })),
-    api("/api/visual_entities").catch(() => ({ items: [] })),
   ]);
   state.appCfg = appCfg;
   const info = svData.info || {};
@@ -22,7 +21,8 @@ export async function renderPlugins(root) {
   const memeItems = memeRes.items || [];
   const mwCfg = (appCfg.plugins || {}).memewiki || {};
   const biliAcc = biliStatusRes.status || {};
-  const entItems = entData.items || [];
+  const surfPlugin = (plgRes.plugins || []).find((p) => p.id === "surf") || {};
+  const imageSearchReady = Boolean(surfPlugin.image_search_ready);
 
   root.innerHTML = `<div id="plugins-body"></div>`;
 
@@ -290,65 +290,10 @@ export async function renderPlugins(root) {
       };
     });
   } else if (state.pluginsTab === "media") {
-    const visCfg = (appCfg.plugins || {}).vision || {};
-    const curVisEffort = visCfg.reasoning_effort === undefined || visCfg.reasoning_effort === null ? "high" : String(visCfg.reasoning_effort);
     const memeKw = (state.memeFilter || "").trim().toLowerCase();
     const shownMemes = (memeKw ? memeItems.filter((m) => `${m.description || ""} ${(m.tags || []).join(" ")} ${m.meme_id}`.toLowerCase().includes(memeKw)) : memeItems).slice(0, 40);
 
     body.innerHTML = `
-      <section class="panel" style="margin-bottom:16px">
-        <div class="panel-header">
-          <div><h2>🎛 视觉理解思考强度与看图参数</h2><small>控制入站看图存根（vision_first_pass）与放大重读（vision_read）的思考强度</small></div>
-          <button class="btn small primary" id="vis-cfg-save">保存视觉设置</button>
-        </div>
-        <div class="panel-body">
-          <div class="form-grid">
-            <label class="field">
-              <span>视觉理解思考强度 (reasoning_effort)</span>
-              <select id="vis-effort-sel">
-                <option value="" ${curVisEffort === "" ? "selected" : ""}>跟随视觉模型默认</option>
-                <option value="none" ${curVisEffort === "none" ? "selected" : ""}>关闭 (none)</option>
-                <option value="low" ${curVisEffort === "low" ? "selected" : ""}>低 (low)</option>
-                <option value="high" ${curVisEffort === "high" ? "selected" : ""}>高 (high · 推荐)</option>
-                <option value="max" ${curVisEffort === "max" ? "selected" : ""}>最大 (max)</option>
-              </select>
-            </label>
-            <div class="setting-row" style="align-self:end;margin:0;padding:6px 0">
-              <div><strong>工具返回直塞原图</strong><div><small>vision_read 等工具直接附带原图给主脑直看</small></div></div>
-              ${toggleSwitchHtml("vis-mm-tool", visCfg.multimodal_tool_output !== false)}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel" style="margin-bottom:16px">
-        <div class="panel-header"><h2>👁 视觉角色图鉴 (${entItems.length})</h2><small>Just-in-Time 按需注入（仅本轮有图或前图速记时带入上下文，纯文字 0 token 开销）</small></div>
-        <div class="panel-body">
-          <div class="entity-grid">
-            ${
-              entItems.length
-                ? entItems
-                    .map(
-                      (it) => `<div class="entity-card">
-                        <h4>${esc(it.name || it.entity_id)}</h4>
-                        <p>${esc(it.appearance || "（暂无外貌描述）")}</p>
-                        ${it.meme ? `<p><small>${esc(it.meme)}</small></p>` : ""}
-                        <div class="row-between"><code>${esc(it.entity_id)}</code><button class="btn xs danger" data-del-entity="${esc(it.entity_id)}">删除</button></div>
-                      </div>`,
-                    )
-                    .join("")
-                : `<div class="empty-state">图鉴为空</div>`
-            }
-          </div>
-          <div class="row" style="margin-top:12px">
-            <input id="ent-name" placeholder="角色名，如 奶龙" style="min-width:150px" />
-            <input id="ent-appearance" placeholder="外貌：主色 / 体型 / 显著特征" style="flex:1;min-width:220px" />
-            <input id="ent-meme" placeholder="梗点（可选）" style="min-width:180px" />
-            <button class="btn primary small" id="ent-add">+ 加入图鉴</button>
-          </div>
-        </div>
-      </section>
-
       <section class="panel">
         <div class="panel-header">
           <div><h2>🎭 表情包图库 (${memeStatus.total || 0}张)</h2><small>偷 QQ ${(memeStatus.counts || {}).stolen_qq || 0} · 手动上传 ${(memeStatus.counts || {}).uploaded || 0}</small></div>
@@ -390,32 +335,6 @@ export async function renderPlugins(root) {
       </section>
     `;
 
-    if ($("vis-cfg-save")) {
-      $("vis-cfg-save").onclick = async () => {
-        const next = structuredClone(state.appCfg || appCfg || {});
-        if (!next.plugins) next.plugins = {};
-        if (!next.plugins.vision) next.plugins.vision = {};
-        next.plugins.vision.reasoning_effort = String($("vis-effort-sel")?.value ?? "high").trim();
-        next.plugins.vision.multimodal_tool_output = Boolean($("vis-mm-tool")?.checked);
-        const res = await api("/api/config/app", { method: "PUT", body: JSON.stringify(next) });
-        if (res?.config) state.appCfg = res.config;
-        toast("视觉理解参数已保存");
-      };
-    }
-    $("ent-add").onclick = async () => {
-      const name = $("ent-name").value.trim();
-      if (!name) return toast("先填角色名", true);
-      await api("/api/visual_entities", { method: "POST", body: JSON.stringify({ name, appearance: $("ent-appearance").value.trim(), meme: $("ent-meme").value.trim() }) });
-      toast("已加入图鉴");
-      renderPlugins(root);
-    };
-    body.querySelectorAll("[data-del-entity]").forEach((b) => {
-      b.onclick = async () => {
-        await api(`/api/visual_entities/${b.dataset.delEntity}`, { method: "DELETE" });
-        toast("已删除");
-        renderPlugins(root);
-      };
-    });
     const bindMemeGridHandlers = () => {
       body.querySelectorAll("[data-meme-zoom]").forEach((img) => {
         img.onclick = () => openImageLightbox(img.dataset.memeZoom, img.dataset.memeCap || "", "表情包预览");
@@ -510,6 +429,10 @@ export async function renderPlugins(root) {
               <div><strong>DeepSeek 原生服务端联网 (1214)</strong><div><small>开启后在 DeepSeek 主脑自动使用 <code>deepseek_web_search / deepseek_read_url</code> 替代本地抓取</small></div></div>
               ${toggleSwitchHtml("surf-ds-native", Boolean(surfCfg.use_deepseek_native_search))}
             </div>
+            <div class="setting-row">
+              <div><strong>DeepSeek 官方搜图 (image_search)</strong><div><small>支持本地聊图以图搜图 / 局部框选 / 以文搜图，自动复用 DeepSeek Key</small></div></div>
+              <span class="badge ${imageSearchReady ? "green" : "amber"}">${imageSearchReady ? "已就绪" : "需 DeepSeek Key"}</span>
+            </div>
             <div class="form-grid" style="margin-top:10px">
               <label class="field"><span>搜索引擎</span><select id="surf-engine">
                 <option value="deepseek" ${surfCfg.search_engine === "deepseek" ? "selected" : ""}>DeepSeek 搜索 API (推荐)</option>
@@ -570,6 +493,7 @@ export async function renderPlugins(root) {
       const res = await api("/api/config/app", { method: "PUT", body: JSON.stringify(next) });
       if (res?.config) state.appCfg = res.config;
       toast("联网与代理设置已保存");
+      renderPlugins(root);
     };
     if ($("bili-logout-btn")) {
       $("bili-logout-btn").onclick = async () => {

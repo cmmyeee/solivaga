@@ -463,7 +463,7 @@ export function openWallpaperStudioModal() {
       <div class="wp-gallery">
         <button type="button" class="wp-tile ${prefs.mode === "mesh" ? "active" : ""}" data-wp-pick="__mesh__">
           <div class="wp-tile-thumb starlit-canvas"></div>
-          <span>PRTS 战术网格（默认）</span>
+          <span>纯净默认背景</span>
         </button>
         ${b.has_custom_banner
           ? `<button type="button" class="wp-tile ${prefs.mode === "auto" || activeUrl === b.resolved_banner_url ? "active" : ""}" data-wp-pick="__auto__">
@@ -596,7 +596,7 @@ export function openWallpaperStudioModal() {
     cur = { mode: "mesh", url: "", blur: 2, glassAlpha: 82, scrim: 36, focus: "50% 24%" };
     saveWallpaperPrefs(cur);
     applyWallpaperToStage(cur);
-    toast("已恢复 PRTS 立体战术推荐参数");
+    toast("已恢复默认背景参数");
     openWallpaperStudioModal();
   };
 

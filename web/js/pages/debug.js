@@ -10,43 +10,43 @@ import { renderPrompts } from "./prompts.js";
 const DEBUG_ACTIONS = [
   {
     id: "explore",
-    label: "自主探索",
+    label: "自主浏览",
     endpoint: "POST /autonomy/trigger · explore",
     run: () => api("/api/autonomy/trigger", { method: "POST", body: JSON.stringify({ mode: "explore" }) }),
   },
   {
     id: "incubate",
-    label: "离线反刍",
+    label: "整理想法",
     endpoint: "POST /autonomy/trigger · incubate",
     run: () => api("/api/autonomy/trigger", { method: "POST", body: JSON.stringify({ mode: "incubate" }) }),
   },
   {
     id: "self_evolve",
-    label: "证据复盘",
+    label: "复盘对话",
     endpoint: "POST /autonomy/trigger · self_evolve",
     run: () => api("/api/autonomy/trigger", { method: "POST", body: JSON.stringify({ mode: "self_evolve" }) }),
   },
   {
     id: "sleep_consolidate",
-    label: "睡眠整合 SELF.md",
+    label: "整理自我认知",
     endpoint: "POST /self_model/consolidate",
     run: () => api("/api/self_model/consolidate", { method: "POST", body: JSON.stringify({}) }),
   },
   {
     id: "consolidate_now",
-    label: "整理记忆 V2",
+    label: "整理聊天记忆",
     endpoint: "POST /brain/control · consolidate_now",
     run: () => api("/api/brain/control", { method: "POST", body: JSON.stringify({ action: "consolidate_now" }) }),
   },
   {
     id: "forget_decay",
-    label: "人物遗忘衰减",
+    label: "清理过期人物",
     endpoint: "POST /persons/forget_decay",
     run: () => api("/api/persons/forget_decay", { method: "POST" }),
   },
   {
     id: "compaction_run",
-    label: "压缩当前流日记",
+    label: "压缩对话日记",
     endpoint: "POST /memory/compaction/run",
     run: () =>
       api("/api/memory/compaction/run", {
@@ -344,11 +344,11 @@ async function renderLiveControlTab(root, ctx) {
         <div class="metric-sub">记忆 ${esc(String(mem.engine || "v2").toUpperCase())} · 窗口 ${state.streams.length} · 热窗 ${hs.enabled ? `${hs.active_count || 0}活/${hs.hits || 0}中` : "关"}</div>
       </div>
 
-      <div class="metric" title="直读 thought_traces：最近 50 轮 QQ 聊天里带工具调用的轮次占比">
-        <div class="metric-head"><span class="metric-label">近 50 轮 QQ 聊天工具调用率</span><span class="badge accent">${Number(qqTool.with_tools || 0)}/${Number(qqTool.sampled || 0)}</span></div>
+      <div class="metric" title="统计最近 50 轮 QQ 聊天里调用工具的轮次占比">
+        <div class="metric-head"><span class="metric-label">近 50 轮 QQ 工具调用率</span><span class="badge accent">${Number(qqTool.with_tools || 0)}/${Number(qqTool.sampled || 0)}</span></div>
         <div class="metric-value">${esc(String(qqToolPct))}<span class="unit">%</span></div>
         <div class="metric-bar"><i style="width:${Math.min(100, qqToolPct)}%"></i></div>
-        <div class="metric-sub">直读 thought_traces · 零新表</div>
+        <div class="metric-sub">按最近 50 轮 QQ 对话统计</div>
       </div>
     </div>
 
@@ -405,7 +405,7 @@ async function renderLiveControlTab(root, ctx) {
         <div class="panel-body stack" style="max-height:240px;overflow:auto;gap:6px">
           ${
             !hs.enabled
-              ? `<div class="empty-state" style="padding:16px">热窗口已关闭（当前运行在经典单轮模式），可在「大脑与提示词 → 运行参数」开启。</div>`
+              ? `<div class="empty-state" style="padding:16px">热窗口已关闭，可在「模型与设置 → 自主与参数 → 高级参数」中开启。</div>`
               : (hs.sessions || []).length
                 ? (hs.sessions || [])
                     .map(

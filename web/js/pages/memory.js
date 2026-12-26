@@ -5,18 +5,58 @@ import { renderGrowthAndSkills } from "./growth_skills.js";
 import { renderPersona } from "./persona.js";
 
 const POOL_META = {
-  knowledge: { label: "知识池 knowledge", badge: "accent" },
-  episode: { label: "现场池 episode", badge: "green" },
-  stream_lore: { label: "群梗池 stream_lore", badge: "gold" },
-  self_note: { label: "自我池 self_note", badge: "green" },
-  intention: { label: "待跟进 intention", badge: "amber" },
-  skip: { label: "跳过 skip", badge: "" },
+  knowledge: { label: "通用知识", badge: "accent" },
+  episode: { label: "聊天经历", badge: "green" },
+  stream_lore: { label: "群内黑话", badge: "gold" },
+  self_note: { label: "自我笔记", badge: "green" },
+  intention: { label: "待办想法", badge: "amber" },
+  skip: { label: "已跳过", badge: "" },
+};
+
+const STATUS_META = {
+  active: { label: "生效中", badge: "green" },
+  superseded: { label: "已覆盖", badge: "amber" },
+  archived: { label: "已归档", badge: "" },
+};
+
+const REL_LABELS = {
+  owner: "主人",
+  close_friend: "密友",
+  friend: "朋友",
+  acquaintance: "熟人",
+  stranger: "路人",
+  bot: "机器人",
+};
+
+const FACT_CAT_LABELS = {
+  identity: "身份与关系",
+  bot_meta: "对机器人的称呼",
+  preference: "喜好与习惯",
+  taboo: "雷区与禁忌",
+  temporary_state: "近期动态",
+  personality: "性格特点",
 };
 
 function stripFrontmatter(text) {
   const s = String(text || "");
   const m = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(s);
   return m ? s.slice(m[0].length) : s;
+}
+
+function shortVisibility(v) {
+  const s = String(v || "");
+  if (!s) return "默认";
+  if (s === "global") return "全局可见";
+  if (s === "owner_only") return "仅主人";
+  if (s.startsWith("stream:")) {
+    const rest = s.slice(7);
+    if (rest.startsWith("qq:group:")) return "本群可见";
+    if (rest.startsWith("qq:private:")) return "仅该私聊";
+    if (rest.startsWith("web:")) return "网页对话";
+    return "本会话";
+  }
+  if (s.startsWith("private:")) return "仅私聊";
+  return s;
 }
 
 export async function renderMemory(root, ctx) {
@@ -33,38 +73,32 @@ export async function renderMemory(root, ctx) {
   const memCfg = cfg.memory || {};
 
   root.innerHTML = `
-    <details class="panel" style="margin-bottom:10px">
+    <details class="panel" style="margin-bottom:12px">
       <summary class="panel-header" style="cursor:pointer">
         <div class="row" style="gap:8px">
-          <strong>记忆策略</strong>
-          <span class="badge ${memCfg.strict_group_privacy ? "green" : "amber"}">群隐私 ${memCfg.strict_group_privacy ? "严" : "松"}</span>
-          <span class="badge">预算 ${memCfg.context_budget_tokens ?? 120000}</span>
-          <span class="badge">召回 ${memCfg.max_v2_recall ?? 5}</span>
-          <span class="badge ${(memCfg.private_self_policy || "abstracted") === "isolated" ? "green" : memCfg.private_self_policy === "open" ? "amber" : ""}">私域 ${{ isolated: "隔离", abstracted: "脱敏", open: "放行" }[memCfg.private_self_policy || "abstracted"] || "脱敏"}</span>
+          <strong>记忆设置</strong>
+          <span class="badge ${memCfg.strict_group_privacy ? "green" : "amber"}">群隐私保护：${memCfg.strict_group_privacy ? "严格" : "常规"}</span>
+          <span class="badge">每轮最多回忆 ${memCfg.max_v2_recall ?? 5} 条</span>
+          <small>点击展开调整</small>
         </div>
         <div class="row" onclick="event.stopPropagation()">
-          <button class="btn xs tonal" id="mem-decay-persons" type="button">清理过期人物</button>
+          <button class="btn xs" id="mem-decay-persons" type="button">清理过期人物记忆</button>
           <button class="btn xs primary" id="mem-consolidate" type="button">立即整理记忆</button>
         </div>
       </summary>
       <div class="panel-body">
-        <div class="row-between" style="flex-wrap:wrap;gap:10px">
-          ${toggleSwitchHtml("mem-strict-privacy", Boolean(memCfg.strict_group_privacy), "严格群聊隐私（群内禁碰私密档案）")}
+        <div class="row-between" style="flex-wrap:wrap;gap:12px">
+          ${toggleSwitchHtml("mem-strict-privacy", Boolean(memCfg.strict_group_privacy), "严格群聊隐私（在群里不提起私聊内容）")}
           <div class="row" style="flex-wrap:wrap;gap:8px">
-            <small>活跃预算</small><input id="mem-ctx-budget" type="number" style="width:92px" value="${memCfg.context_budget_tokens ?? 120000}" /><small>tok</small>
-            <small>触发水位</small><input id="mem-trig-pct" type="number" style="width:58px" value="${memCfg.compression_trigger_percent ?? 80}" /><small>%</small>
-            <small>压至</small><input id="mem-targ-pct" type="number" style="width:58px" value="${memCfg.compression_target_percent ?? 50}" /><small>%</small>
-            <small>保底原话</small><input id="mem-min-msgs" type="number" style="width:62px" value="${memCfg.short_term_min_messages ?? 100}" /><small>条</small>
-            <button class="btn small primary" id="mem-save-cfg">保存策略</button>
+            <small>对话上下文上限</small><input id="mem-ctx-budget" type="number" style="width:92px" value="${memCfg.context_budget_tokens ?? 120000}" /><small>tok</small>
+            <small>满</small><input id="mem-trig-pct" type="number" style="width:56px" value="${memCfg.compression_trigger_percent ?? 80}" /><small>% 触发压缩，压至</small>
+            <input id="mem-targ-pct" type="number" style="width:56px" value="${memCfg.compression_target_percent ?? 50}" /><small>%</small>
+            <small>至少留原话</small><input id="mem-min-msgs" type="number" style="width:60px" value="${memCfg.short_term_min_messages ?? 100}" /><small>条</small>
+            <button class="btn small primary" id="mem-save-cfg">保存</button>
           </div>
         </div>
         <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:10px">
-          <small>整编周期：</small>
-          <span><small>静默收口</small> <code>${memCfg.thread_idle_close_sec ?? 480}s</code></span>
-          <span><small>线程压阈</small> <code>${memCfg.thread_max_pending ?? 40}条</code></span>
-          <span><small>线程跨度</small> <code>${memCfg.thread_max_span_sec ?? 1800}s</code></span>
-          <span><small>覆盖窗口</small> <code>${memCfg.supersede_window_sec ?? 7200}s</code></span>
-          <span><small>群原文上限</small> <code>${memCfg.group_max_verbatim_messages ?? 120}→${memCfg.group_keep_verbatim_messages ?? 64}条</code></span>
+          <small>自动整理节奏：话题静默 ${memCfg.thread_idle_close_sec ?? 480} 秒或满 ${memCfg.thread_max_pending ?? 16} 条自动归档 · 群聊满 ${memCfg.group_max_verbatim_messages ?? 120} 条压缩至 ${memCfg.group_keep_verbatim_messages ?? 64} 条</small>
         </div>
       </div>
     </details>
@@ -75,12 +109,12 @@ export async function renderMemory(root, ctx) {
   function bindGlobalMemoryActions() {
     $("mem-decay-persons").onclick = async () => {
       const r = await api("/api/persons/forget_decay", { method: "POST" });
-      toast(`已清理人物记忆：共 ${r.facts_forgotten || 0} 条（过期 ${r.facts_expired || 0} / 猜测 ${r.facts_tentative_forgotten || 0}）`);
+      toast(`已清理 ${r.facts_forgotten || 0} 条过期或未证实的人物细节`);
       loadTab();
     };
     $("mem-consolidate").onclick = async () => {
       const r = await api("/api/brain/control", { method: "POST", body: JSON.stringify({ action: "consolidate_now" }) });
-      toast(`整理完成：事件 +${r.hot_added}，人物遗忘 ${r.facts_forgotten || 0} 条`);
+      toast(`整理完成：新增记忆 ${r.hot_added || 0} 条，清理人物细节 ${r.facts_forgotten || 0} 条`);
       loadTab();
     };
     $("mem-save-cfg").onclick = async () => {
@@ -92,7 +126,7 @@ export async function renderMemory(root, ctx) {
       next.memory.short_term_min_messages = Math.max(4, Number($("mem-min-msgs").value) || 100);
       const res = await api("/api/config/app", { method: "PUT", body: JSON.stringify(next) });
       if (res?.config) state.appCfg = res.config;
-      toast("记忆策略已保存");
+      toast("记忆设置已保存");
     };
     root.querySelectorAll("[data-mtab]").forEach((b) => {
       b.onclick = () => {
@@ -125,7 +159,7 @@ export async function renderMemory(root, ctx) {
     const ws = $("mem-workspace");
     if (!ws) return;
 
-    // --- TAB 3: SELF NOTES (L4) ---
+    // --- TAB: 临时笔记 ---
     if (state.memTab === "self_notes") {
       const sn = await api("/api/memory/self_notes");
       if (seq !== state.memSeq) return;
@@ -136,17 +170,17 @@ export async function renderMemory(root, ctx) {
         <div class="panel">
           <div class="panel-header">
             <div>
-              <h2>📝 短期自我草稿（待整合进 SELF.md）</h2>
-              <small>${active.length} 条活跃草稿（带使用回执，已吸收进 SELF.md 的不会重复注入） · ${archived.length} 条已整合归档</small>
+              <h2>临时自我笔记</h2>
+              <small>机器人平时顺手记下的短期感受（共 ${active.length} 条），复盘整理后会合并进「自我认知」</small>
             </div>
-            <button class="btn small primary" id="sn-consolidate-into-self">🌙 立即整合进 SELF.md</button>
+            <button class="btn small primary" id="sn-consolidate-into-self">立即整理进自我认知</button>
           </div>
           <div class="panel-body stack">
             <div class="item-box" style="flex-wrap:wrap;background:var(--surface-2)">
-              <input id="sn-new-txt" style="flex:2;min-width:220px" placeholder="写一条自我叙事 / 近况认识（进 system prompt）..." />
-              <input id="sn-new-trigger" style="flex:1;min-width:160px" placeholder="起因 trigger（可选，记录由哪件事触发）" />
-              <input id="sn-new-weight" type="number" step="0.1" min="0.1" max="2.0" value="1.0" style="width:76px" title="权重 (0.1~2.0)" />
-              <button class="btn small primary" id="sn-add-btn">+ 写入自我池</button>
+              <input id="sn-new-txt" style="flex:2;min-width:220px" placeholder="写一条最近的心得或近况..." />
+              <input id="sn-new-trigger" style="flex:1;min-width:160px" placeholder="由什么事触发（可选）" />
+              <input id="sn-new-weight" type="number" step="0.1" min="0.1" max="2.0" value="1.0" style="width:72px" title="重要度 (0.1~2.0)" />
+              <button class="btn small primary" id="sn-add-btn">添加笔记</button>
             </div>
 
             <div class="list-stack" style="max-height:520px">
@@ -154,41 +188,29 @@ export async function renderMemory(root, ctx) {
                 active.length
                   ? active
                       .map((n) => {
-                        const evid = (() => {
-                          try {
-                            return JSON.parse(n.evidence_json || "[]");
-                          } catch {
-                            return [];
-                          }
-                        })();
                         const used = Number(n.used_count || 0);
                         return `<div class="item-box">
                           <div style="flex:1;min-width:0">
-                            <div class="row" style="gap:6px;margin-bottom:4px">
-                              <span class="badge green">权重 ${Number(n.weight || 1).toFixed(1)}</span>
-                              <span class="badge ${used > 0 ? "accent" : ""}">${used > 0 ? `✓ 真实引用 ${used} 次` : "尚未被引用"}</span>
-                              <span class="badge">${esc(n.source_stream || "unknown")}</span>
-                              ${evid.length ? `<span class="badge gold">证据 ${evid.length} 条</span>` : ""}
-                            </div>
                             <div class="md-prose" style="font-size:13.5px">${renderInlineMarkdown(n.narrative || "")}</div>
-                            <div style="margin-top:4px">
-                              <small>${n.trigger_text ? `起因：${esc(n.trigger_text)}` : "⚠ 无起因记录（旧笔记或手动未填）"} · 创建于 ${fmtDateTime(n.created_at)}</small>
+                            <div class="row" style="gap:8px;margin-top:5px">
+                              <small>${n.trigger_text ? `起因：${esc(n.trigger_text)} · ` : ""}${fmtDateTime(n.created_at)}</small>
+                              ${used > 0 ? `<span class="badge accent">已引用 ${used} 次</span>` : ""}
                             </div>
                           </div>
-                          <button class="btn small danger" data-del-sn="${esc(n.note_id)}">删</button>
+                          <button class="btn xs danger" data-del-sn="${esc(n.note_id)}">删除</button>
                         </div>`;
                       })
                       .join("")
-                  : `<div class="empty-state">暂无活跃自我叙事</div>`
+                  : `<div class="empty-state">暂无临时笔记</div>`
               }
             </div>
 
             ${
               archived.length
                 ? `<details class="mem-archived">
-                    <summary>已归档自我叙事 (${archived.length} 条)</summary>
+                    <summary>已合并归档的历史笔记 (${archived.length} 条)</summary>
                     <div class="list-stack" style="max-height:220px;margin-top:8px">
-                      ${archived.map((n) => `<div class="item-box"><small>[归档 · ${fmtDateTime(n.created_at)}] ${esc(n.narrative)}</small></div>`).join("")}
+                      ${archived.map((n) => `<div class="item-box"><small>[${fmtDateTime(n.created_at)}] ${esc(n.narrative)}</small></div>`).join("")}
                     </div>
                   </details>`
                 : ""
@@ -199,20 +221,20 @@ export async function renderMemory(root, ctx) {
 
       $("sn-consolidate-into-self").onclick = async () => {
         $("sn-consolidate-into-self").disabled = true;
-        toast("正在执行睡眠整合，将有效草稿吸收进 SELF.md...");
+        toast("正在整理笔记并更新自我认知...");
         try {
           const r = await api("/api/self_model/consolidate", { method: "POST", body: JSON.stringify({ mode: "sleep" }) });
           const res = r.result || {};
-          toast(`整合完成：${res.decision || "ok"}（归档 ${(res.retired_notes || []).length} 条）`);
+          toast(`整理完成：已吸收 ${(res.retired_notes || []).length} 条笔记`);
           loadTab();
         } catch (e) {
-          toast(`整合失败: ${e.message}`, true);
+          toast(`整理失败: ${e.message}`, true);
           $("sn-consolidate-into-self").disabled = false;
         }
       };
       $("sn-add-btn").onclick = async () => {
         const txt = $("sn-new-txt").value.trim();
-        if (!txt) return toast("请输入自我叙事内容", true);
+        if (!txt) return toast("请输入笔记内容", true);
         await api("/api/memory/self_notes", {
           method: "POST",
           body: JSON.stringify({
@@ -221,93 +243,66 @@ export async function renderMemory(root, ctx) {
             weight: Number($("sn-new-weight").value) || 1.0,
           }),
         });
-        toast("已写入自我池");
+        toast("已添加临时笔记");
         loadTab();
       };
       ws.querySelectorAll("[data-del-sn]").forEach((btn) => {
         btn.onclick = async () => {
           await api(`/api/memory/self_notes/${encodeURIComponent(btn.dataset.delSn)}`, { method: "DELETE" });
-          toast("已删除自我叙事");
+          toast("已删除笔记");
           loadTab();
         };
       });
       return;
     }
 
-    // --- TAB 4: MEMORY ROUTING AUDIT ---
+    // --- TAB: 入库记录 ---
     if (state.memTab === "routes") {
       const pool = state.memRoutePoolFilter || "";
       const res = await api(`/api/memory/routes?limit=120${pool ? `&pool=${encodeURIComponent(pool)}` : ""}`).catch(() => ({ items: [] }));
       if (seq !== state.memSeq) return;
       const items = res.items || [];
-      const counts = { knowledge: 0, episode: 0, self_note: 0, intention: 0, skip: 0 };
-      items.forEach((r) => {
-        if (r.pool in counts) counts[r.pool] += 1;
-      });
 
       ws.innerHTML = `
         <div class="panel">
           <div class="panel-header">
             <div>
-              <h2>🧭 记忆分池审计 (memory_routes · ${items.length} 条)</h2>
-              <small>记录 <code>remember</code> 的选池理由与整编写入（含知识池同题材合并）；理由空洞或把读到的当经历是分池退化信号</small>
+              <h2>记忆入库记录 (${items.length})</h2>
+              <small>查看机器人每次决定「记住」某件事时，把它归到了哪类记忆以及为什么</small>
             </div>
             <div class="filter-pills">
               ${[
-                ["", `全部 (${items.length})`],
-                ["knowledge", "知识池"],
-                ["episode", "现场池"],
-                ["self_note", "自我池"],
-                ["intention", "待跟进"],
-                ["skip", "跳过 skip"],
+                ["", "全部"],
+                ["episode", "聊天经历"],
+                ["knowledge", "通用知识"],
+                ["self_note", "自我笔记"],
+                ["intention", "待办想法"],
+                ["skip", "已跳过"],
               ]
                 .map(([k, lbl]) => `<button type="button" class="filter-pill ${pool === k ? "active" : ""}" data-rpool="${k}">${lbl}</button>`)
                 .join("")}
             </div>
           </div>
           <div class="panel-body">
-            ${
-              !pool && items.length
-                ? `<div class="row" style="margin-bottom:12px">
-                    <span class="badge accent">知识 ${counts.knowledge}</span>
-                    <span class="badge green">现场 ${counts.episode}</span>
-                    <span class="badge gold">自我 ${counts.self_note}</span>
-                    <span class="badge amber">待跟进 ${counts.intention}</span>
-                    <span class="badge">跳过 ${counts.skip}</span>
-                  </div>`
-                : ""
-            }
             <div class="list-stack" style="max-height:600px">
               ${
                 items.length
                   ? items
                       .map((x) => {
                         const pm = POOL_META[x.pool] || { label: x.pool, badge: "" };
-                        const evid = (() => {
-                          try {
-                            return JSON.parse(x.evidence_json || "[]");
-                          } catch {
-                            return [];
-                          }
-                        })();
-                        const noReason = !String(x.reason || "").trim();
                         return `<div class="item-box">
                           <div style="flex:1;min-width:0">
                             <div class="row" style="gap:6px;margin-bottom:4px">
                               <span class="badge ${pm.badge}">${esc(pm.label)}</span>
-                              <small>${fmtDateTime(x.created_at)} · <code>${esc(x.source_stream || "—")}</code></small>
-                              ${evid.length ? `<span class="badge gold">证据 ${evid.length} 条</span>` : ""}
-                              ${x.target_ref ? `<span class="rc-chip">→ ${esc(String(x.target_ref).slice(0, 22))}</span>` : ""}
+                              <small>${fmtDateTime(x.created_at)} · ${esc(x.source_stream || "—")}</small>
                             </div>
-                            <div style="font-size:13px">${esc(String(x.content || "").length > 600 ? String(x.content).slice(0, 599) + "…" : String(x.content || ""))}</div>
-                            <div style="margin-top:4px">
-                              <small style="${noReason ? "color:var(--red)" : ""}"><strong>选池理由：</strong>${esc(x.reason || "（未提供理由）")}</small>
-                            </div>
+                            <div style="font-size:13px">${esc(String(x.content || "").length > 360 ? String(x.content).slice(0, 359) + "…" : String(x.content || ""))}</div>
+                            ${x.reason ? `<small style="display:block;margin-top:4px">理由：${esc(x.reason)}</small>` : ""}
                           </div>
                         </div>`;
                       })
                       .join("")
-                  : `<div class="empty-state">暂无该池子的分池审计记录；模型下次调用 remember 时，选池决策与理由会自动记录在这里。</div>`
+                  : `<div class="empty-state">暂无该分类的入库记录</div>`
               }
             </div>
           </div>
@@ -331,11 +326,11 @@ export async function renderMemory(root, ctx) {
             <div class="row" style="flex:1">
               <input id="mem-q" placeholder="搜索关键词..." style="flex:1" />
               <select id="mem-scope">
-                <option value="">全部</option>
-                <option value="public_shared">public_shared</option>
-                <option value="private_confidential">private_confidential</option>
+                <option value="">全部范围</option>
+                <option value="public_shared">公开群聊共享</option>
+                <option value="private_confidential">仅限私聊可见</option>
               </select>
-              <button class="btn small" id="mem-search-btn">筛选</button>
+              <button class="btn small" id="mem-search-btn">搜索</button>
             </div>
           </div>
           <div class="panel-body"><div class="list-stack" id="mem-left-list">加载中...</div></div>
@@ -343,20 +338,20 @@ export async function renderMemory(root, ctx) {
         <div class="panel">
           <div class="panel-header">
             <div>
-              <h2 id="mem-right-title">详情预览</h2>
-              <code id="mem-cur-ref">点左侧条目查看</code>
+              <h2 id="mem-right-title">详情</h2>
+              <small id="mem-cur-ref">点击左侧任意条目查看</small>
             </div>
             <div class="row" id="mem-pane-switch" hidden></div>
             <div class="row" id="mem-view-switcher">
-              <button class="btn small ${state.memViewMode === "preview" ? "primary" : ""}" data-mview="preview">📖 渲染</button>
-              <button class="btn small ${state.memViewMode === "edit" ? "primary" : ""}" data-mview="edit">✏️ 原文</button>
-              <button class="btn small ${state.memViewMode === "split" ? "primary" : ""}" data-mview="split">◫ 分栏</button>
+              <button class="btn xs ${state.memViewMode === "preview" ? "primary" : ""}" data-mview="preview">阅读</button>
+              <button class="btn xs ${state.memViewMode === "edit" ? "primary" : ""}" data-mview="edit">编辑原文</button>
+              <button class="btn xs ${state.memViewMode === "split" ? "primary" : ""}" data-mview="split">分栏</button>
             </div>
           </div>
           <div class="panel-body">
             <div id="mem-person-facts" class="person-facts" hidden></div>
             <div id="mem-right-stage"></div>
-            <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn primary small" id="mem-save-file">💾 保存 Markdown 文件</button></div>
+            <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn primary small" id="mem-save-file">保存修改</button></div>
           </div>
         </div>
       </div>
@@ -380,7 +375,7 @@ export async function renderMemory(root, ctx) {
       const titleEl = $("mem-right-title");
       if (titleEl) {
         if (!titleEl.dataset.base) titleEl.dataset.base = titleEl.textContent;
-        titleEl.textContent = factsOn ? "人物槽位事实" : titleEl.dataset.base;
+        titleEl.textContent = factsOn ? "记住的细节" : titleEl.dataset.base;
       }
     };
 
@@ -415,48 +410,45 @@ export async function renderMemory(root, ctx) {
         if (f.status === "superseded") forgotten.push(f);
         else (byCat[f.category] = byCat[f.category] || []).push(f);
       });
-      const shortVis = (v) => {
-        const s = String(v || "");
-        if (!s) return "—";
-        if (s === "global") return "全局";
-        if (s === "owner_only") return "主人";
-        if (s.startsWith("stream:")) {
-          const rest = s.slice(7);
-          if (rest.startsWith("qq:group:")) return `群 ${rest.slice(9)}`;
-          if (rest.startsWith("qq:private:")) return `私聊 ${rest.slice(11)}`;
-          if (rest.startsWith("web:")) return "网页";
-          return rest;
-        }
-        if (s.startsWith("private:")) return "私聊";
-        return s;
-      };
       const rowHtml = (f) => {
-        const conf = typeof f.confidence === "number" ? `${(f.confidence * 100).toFixed(0)}%` : "—";
-        const vis = String(f.visibility || "—");
+        const conf = typeof f.confidence === "number" ? `${(f.confidence * 100).toFixed(0)}%` : "";
         const ttl = f.expires_at ? ` · 至 ${new Date(f.expires_at).toLocaleDateString("zh-CN")}` : "";
         const tentative = f.status !== "confirmed";
-        return `<li class="pf-li${tentative ? " tentative" : ""}" title="${tentative ? "待确认" : "已确认"}"><span class="pf-body"><span class="pf-txt"><span class="pf-tag">[${esc(f.slot_key)}]</span> ${esc(f.content)}<span class="pf-meta" title="${esc(vis)}${esc(ttl)}"> · ${esc(conf)} · ${esc(shortVis(vis))}</span></span><button class="pf-del" data-del-fact="${esc(f.fact_id)}" title="遗忘这条错误或过期事实">遗忘</button></span></li>`;
+        const confirmBtn = tentative
+          ? `<button class="pf-del" style="color:var(--green);border-color:rgba(52,211,153,.4);background:var(--green-soft)" data-confirm-fact="${esc(f.fact_id)}" title="确认这条细节无误并正式记住">确认</button>`
+          : "";
+        return `<li class="pf-li${tentative ? " tentative" : ""}">
+          <span class="pf-body">
+            <span class="pf-txt">
+              ${tentative ? `<span class="badge amber" style="margin-right:6px">待确认</span>` : ""}
+              ${esc(f.content)}
+              <span class="pf-meta"> · ${esc(shortVisibility(f.visibility))}${conf ? ` · 把握 ${esc(conf)}` : ""}${esc(ttl)}</span>
+            </span>
+            <span class="row" style="gap:4px">${confirmBtn}<button class="pf-del" data-del-fact="${esc(f.fact_id)}" title="记错了或过时了，点此忘掉">遗忘</button></span>
+          </span>
+        </li>`;
       };
-      const catBlock = (name, rowsHtml, count) => `<h4 class="md-h3 pf-sec">${esc(name)}<small>${count}</small></h4><ul class="md-ul pf-list">${rowsHtml}</ul>`;
+      const catBlock = (catKey, rowsHtml, count) =>
+        `<h4 class="md-h3 pf-sec">${esc(FACT_CAT_LABELS[catKey] || catKey)} <small>(${count})</small></h4><ul class="md-ul pf-list">${rowsHtml}</ul>`;
       const groups = catOrder.filter((c) => byCat[c]).map((c) => catBlock(c, byCat[c].map(rowHtml).join(""), byCat[c].length)).join("");
       const persHtml = persFacts.length
-        ? catBlock("personality", persFacts.map((f) => `<li class="pf-li"><span class="pf-meta">${esc(f.category || "性格")} ·</span> ${esc(f.content)}</li>`).join(""), persFacts.length)
+        ? catBlock("personality", persFacts.map((f) => `<li class="pf-li"><span class="pf-txt">${esc(f.content)}</span></li>`).join(""), persFacts.length)
         : "";
       const forgottenHtml = forgotten.length
-        ? `<details class="pf-forgotten"><summary>已失效 / 已遗忘 (${forgotten.length})</summary><ul class="md-ul pf-list">${forgotten.map((f) => `<li class="pf-li"><span class="pf-tag">[${esc(f.slot_key)}]</span> ${esc(f.content)}<span class="pf-meta"> · 已遗忘</span></li>`).join("")}</ul></details>`
+        ? `<details class="pf-forgotten"><summary>已遗忘的旧记录 (${forgotten.length})</summary><ul class="md-ul pf-list">${forgotten.map((f) => `<li class="pf-li"><span class="pf-txt">${esc(f.content)}</span></li>`).join("")}</ul></details>`
         : "";
       const active = facts.filter((f) => f.status === "confirmed").length;
       const tentative = facts.filter((f) => f.status === "tentative").length;
       return `<div class="person-facts-head">
           <div class="pf-head-left">
-            <h3>${esc(p.display_name)} · 槽位事实</h3>
-            <small>已确认 ${active} · 待确认 ${tentative}（主观性格与低置信禁忌需二次印证晋升）· 已遗忘 ${forgotten.length}</small>
+            <h3>${esc(p.display_name)}</h3>
+            <small>已确认 ${active} 条${tentative ? ` · 待确认 ${tentative} 条（群聊听来的先放待确认，点「确认」正式记住）` : ""} · 记错了可直接点「遗忘」</small>
           </div>
         </div>
-        <div class="person-facts-body"><div class="md-prose">${!groups && !persHtml ? '<p class="md-empty">暂无活跃槽位事实</p>' : ""}${groups}${persHtml}${forgottenHtml}</div></div>`;
+        <div class="person-facts-body"><div class="md-prose">${!groups && !persHtml ? '<p class="md-empty">暂时还没有记录关于 TA 的具体细节</p>' : ""}${groups}${persHtml}${forgottenHtml}</div></div>`;
     };
 
-    const renderPersonFacts = (person) => {
+    const renderPersonFacts = (person, autoSelectFacts = false) => {
       const box = $("mem-person-facts");
       const paneBox = $("mem-pane-switch");
       if (!box) return;
@@ -473,15 +465,16 @@ export async function renderMemory(root, ctx) {
       }
       box.hidden = false;
       box.innerHTML = personFactsHtml(person);
-      const total = (person.facts_v2 || []).filter((f) => f.status !== "superseded").length;
+      const total = (person.facts_v2 || []).filter((f) => f.status !== "superseded").length + (person.personality_facts || []).length;
       if (paneBox) {
         if (!total) {
           paneBox.hidden = true;
           paneBox.innerHTML = "";
           state.memPane = "md";
         } else {
+          if (autoSelectFacts) state.memPane = "facts";
           paneBox.hidden = false;
-          paneBox.innerHTML = `<button class="btn small" data-pane="facts">槽位事实 ${total}</button><button class="btn small" data-pane="md">Markdown</button>`;
+          paneBox.innerHTML = `<button class="btn xs" data-pane="facts">记住的细节 (${total})</button><button class="btn xs" data-pane="md">档案原文</button>`;
           paneBox.querySelectorAll("[data-pane]").forEach((b) => {
             b.onclick = () => {
               state.memPane = b.dataset.pane;
@@ -491,11 +484,19 @@ export async function renderMemory(root, ctx) {
         }
       }
       applyMemPane();
+      box.querySelectorAll("[data-confirm-fact]").forEach((b) => {
+        b.onclick = async (e) => {
+          e.stopPropagation();
+          await api(`/api/persons/facts/${encodeURIComponent(b.dataset.confirmFact)}/confirm`, { method: "POST" });
+          toast("已确认记住这条细节");
+          loadLeftData();
+        };
+      });
       box.querySelectorAll("[data-del-fact]").forEach((b) => {
         b.onclick = async (e) => {
           e.stopPropagation();
           await api(`/api/persons/facts/${encodeURIComponent(b.dataset.delFact)}`, { method: "DELETE" });
-          toast("已遗忘该条人物事实");
+          toast("已遗忘这条细节");
           loadLeftData();
         };
       });
@@ -510,9 +511,9 @@ export async function renderMemory(root, ctx) {
     });
 
     $("mem-save-file").onclick = async () => {
-      if (!state.currentMemRef || !state.memEditable) return toast("请先从左侧选择可编辑档案");
+      if (!state.currentMemRef || !state.memEditable) return toast("请先选择左侧可编辑的档案");
       await api("/api/memory/file", { method: "PUT", body: JSON.stringify({ ref: state.currentMemRef, content: state.memPreviewText }) });
-      toast("Markdown 文件已保存");
+      toast("已保存修改");
       renderMemStage(state.memPreviewText, true);
     };
 
@@ -523,17 +524,14 @@ export async function renderMemory(root, ctx) {
       const box = $("mem-left-list");
       const titleEl = $("mem-right-title");
       if (titleEl) {
-        titleEl.textContent = state.memTab === "units" ? "事件详情 (Markdown)" : "Markdown 预览与编辑";
+        titleEl.textContent = state.memTab === "units" ? "记忆内容" : state.memTab === "persons" ? "人物档案" : "日记原文";
         titleEl.dataset.base = titleEl.textContent;
       }
 
       if (state.memTab === "units") {
         const f = state.memFilters;
         const qs = new URLSearchParams({ q, category: f.category, status: f.status, visibility: scope, stream: f.stream, limit: "40", offset: String(f.offset || 0) });
-        const [ov, data] = await Promise.all([
-          api(`/api/memory/overview?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}`),
-          api(`/api/memory/units?${qs.toString()}`),
-        ]);
+        const data = await api(`/api/memory/units?${qs.toString()}`);
         if (subSeq !== state.memSeq) return;
         const items = data.items || [];
         const total = data.total || 0;
@@ -543,40 +541,40 @@ export async function renderMemory(root, ctx) {
         const streams = (data.streams || []).map((s) => [s.stream_id, `${s.stream_id} (${s.count})`]);
 
         box.innerHTML =
-          `<div class="item-box" style="flex-wrap:wrap">
-            <div style="flex:1">
-              <div class="row" style="gap:6px;flex-wrap:wrap">
-                <select data-mf="category">${opts([["", "全部池子"], ["episode", "现场池 episode"], ["knowledge", "知识池 knowledge"], ["stream_lore", "群梗池 stream_lore"]], f.category)}</select>
-                <select data-mf="status">${opts([["", "全部状态"], ["active", "active"], ["superseded", "superseded"], ["archived", "archived"]], f.status)}</select>
-                <select data-mf="stream">${opts([["", "全部流"], ...streams], f.stream)}</select>
-                <button class="btn small" data-mf-reset>重置</button>
-              </div>
-              <small>共 <strong>${total}</strong> 条 · 当前 ${from}-${to} · 引擎 ${esc(ov.engine || "v2")}</small>
+          `<div class="item-box" style="flex-wrap:wrap;gap:8px">
+            <div class="row" style="gap:6px;flex-wrap:wrap;flex:1">
+              <select data-mf="category">${opts([["", "全部类型"], ["episode", "聊天经历"], ["knowledge", "通用知识"], ["stream_lore", "群内黑话"]], f.category)}</select>
+              <select data-mf="status">${opts([["", "全部状态"], ["active", "生效中"], ["superseded", "已覆盖"], ["archived", "已归档"]], f.status)}</select>
+              <select data-mf="stream">${opts([["", "全部会话"], ...streams], f.stream)}</select>
+              <button class="btn xs" data-mf-reset>重置</button>
             </div>
             <div class="row" style="gap:6px">
-              <button class="btn small" data-mf-prev ${(data.offset || 0) <= 0 ? "disabled" : ""}>上一页</button>
-              <button class="btn small" data-mf-next ${to >= total ? "disabled" : ""}>下一页</button>
+              <small>${from}-${to} / 共 ${total} 条</small>
+              <button class="btn xs" data-mf-prev ${(data.offset || 0) <= 0 ? "disabled" : ""}>上一页</button>
+              <button class="btn xs" data-mf-next ${to >= total ? "disabled" : ""}>下一页</button>
             </div>
           </div>` +
           (items.length
             ? items
                 .map((m) => {
-                  const badge = m.status === "active" ? "green" : m.status === "superseded" ? "amber" : "red";
-                  const sc = m.source_scope === "autonomy" ? "自主" : m.source_scope === "private" ? "私聊" : "群聊";
-                  const vis = String(m.visibility || "");
-                  const visShort = vis === "global" ? "全局" : vis === "owner_only" ? "主人可见" : vis.startsWith("stream:") ? "本流" : vis.startsWith("private:") ? "私聊专属" : vis;
+                  const pm = POOL_META[m.category] || { label: m.category, badge: "" };
+                  const sm = STATUS_META[m.status] || { label: m.status, badge: "" };
+                  const showStatus = m.status && m.status !== "active";
+                  const cited = Number(m.cited_count || 0);
                   return `<div class="item-box clickable" data-unit-detail="${esc(m.memory_id)}">
                     <div style="flex:1;min-width:0">
-                      <div><span class="badge ${badge}">${esc(m.status)}</span> <span class="badge">${esc(sc)}</span> <span class="badge">${esc(m.category)}</span> <span class="badge accent">${esc(visShort)}</span>${m.raw_ref ? ` <span class="badge gold" title="${esc(m.raw_ref)}">📄 原档</span>` : ""} <strong>${esc(m.summary)}</strong></div>
-                      <small>${fmtDateTime(m.event_ts)} · ${esc(m.stream_id)}${m.thread_id ? " · 线 " + esc(m.thread_id) : ""}${m.superseded_by ? " · 被 " + esc(m.superseded_by) + " 取代" : ""}</small>
-                      <small style="display:block">实体: ${esc((m.entities || []).join("、") || "—")} · 关键词: ${esc(m.keywords_aliases || "—")}</small>
-                      <small style="display:block">强度 ${Number(m.strength ?? 1).toFixed(2)} · 被引用 ${Number(m.cited_count || 0)} 次 · 召回 ${Number(m.recall_count || 0)} 次${m.category === "episode" && Number(m.recall_count || 0) >= 5 && Number(m.cited_count || 0) === 0 ? ` · <span class="badge amber">高召回零引用·加速衰减</span>` : ""}</small>
+                      <div style="margin-bottom:4px;line-height:1.45">
+                        <span class="badge ${pm.badge}" style="margin-right:4px">${esc(pm.label)}</span>
+                        ${showStatus ? `<span class="badge ${sm.badge}" style="margin-right:4px">${esc(sm.label)}</span>` : ""}
+                        <strong>${esc(m.summary)}</strong>
+                      </div>
+                      <small>${fmtDateTime(m.event_ts)} · ${esc(m.stream_id)} · ${esc(shortVisibility(m.visibility))}${cited > 0 ? ` · 引用 ${cited} 次` : ""}</small>
                     </div>
-                    <button class="btn small danger" data-del-unit="${esc(m.memory_id)}">归档</button>
+                    <button class="btn xs danger" data-del-unit="${esc(m.memory_id)}" title="归档后机器人不再回忆这条内容">归档</button>
                   </div>`;
                 })
                 .join("")
-            : `<div class="empty-state">没有符合条件的事件</div>`);
+            : `<div class="empty-state">没有匹配的记忆，试试放宽筛选条件</div>`);
 
         box.querySelectorAll("[data-mf]").forEach((el) => {
           el.onchange = () => {
@@ -606,27 +604,21 @@ export async function renderMemory(root, ctx) {
         const openUnit = async (m) => {
           const unitSeq = (state.memUnitSeq = (state.memUnitSeq || 0) + 1);
           state.currentMemRef = m.memory_id;
-          $("mem-cur-ref").textContent = m.raw_ref ? `${m.memory_id} · ${m.raw_ref}` : m.memory_id;
+          const pm = POOL_META[m.category] || { label: m.category };
+          const sm = STATUS_META[m.status] || { label: m.status };
+          $("mem-cur-ref").textContent = `${pm.label} · ${fmtDateTime(m.event_ts)}`;
           renderPersonFacts(null);
-          const baseLines = [
-            `# ${m.memory_id}`,
-            `- **状态**: \`${m.status}\`${m.superseded_by ? `（被 \`${m.superseded_by}\` 取代）` : ""}`,
-            `- **类别 / 来源 / 可见域**: \`${m.category}\` · \`${m.source_scope}\` · \`${m.visibility}\``,
-            `- **所属池**: ${(POOL_META[m.category] || {}).label || m.category}`,
-            `- **流 / 线程**: \`${m.stream_id}\`${m.thread_id ? ` · 线程 \`${m.thread_id}\`` : ""}`,
-            `- **时间 / 重要性**: ${fmtDateTime(m.event_ts)} · ${m.importance}`,
-            `- **强度 / 使用回执**: ${Number(m.strength ?? 1).toFixed(2)} · 被引用 ${Number(m.cited_count || 0)} 次（引用会让衰减变慢）· 召回 ${Number(m.recall_count || 0)} 次`,
-            m.last_cited_at ? `- **上次被引用**: ${fmtDateTime(m.last_cited_at)}` : `- **上次被引用**: 从未`,
-            `- **归档规则**: ① 强度<0.12 且重要性<0.5 且超 30 天零引用；② episode 被召回 ≥10 次且 0 引用且超 7 天加速归档（不删除，knowledge/主人专属豁免）`,
-            `- **实体**: ${(m.entities || []).join("、") || "—"}`,
-            `- **关键词**: ${m.keywords_aliases || "—"}`,
-            `- **原话消息号**: ${(m.source_msg_ids || []).map((x) => `\`${x}\``).join(", ") || "—"}`,
-            ...(m.raw_ref ? [`- **关联完整档案**: \`${m.raw_ref}\``] : []),
-            "",
-            "## 事件摘要",
-            m.summary || "",
+          const metaLines = [
+            "---",
+            "### 详细信息",
+            `- **状态**：${sm.label}${m.superseded_by ? `（已被 \`${m.superseded_by}\` 替代）` : ""}`,
+            `- **来源会话**：\`${m.stream_id}\` · **可见范围**：${shortVisibility(m.visibility)}`,
+            `- **涉及对象**：${(m.entities || []).join("、") || "—"}`,
+            `- **关键词**：${m.keywords_aliases || "—"}`,
+            `- **被想起次数**：召回 ${Number(m.recall_count || 0)} 次 · 实际引用 ${Number(m.cited_count || 0)} 次 · 记忆强度 ${Number(m.strength ?? 1).toFixed(2)}`,
+            `- **编号**：\`${m.memory_id}\``,
           ];
-          const baseMd = baseLines.join("\n");
+          const baseMd = `## 记忆摘要\n\n${m.summary || "（无摘要）"}\n\n${metaLines.join("\n")}`;
           renderMemStage(baseMd, false);
           if (m.raw_ref) {
             try {
@@ -634,10 +626,10 @@ export async function renderMemory(root, ctx) {
               if (unitSeq !== state.memUnitSeq || state.memTab !== "units") return;
               const body = stripFrontmatter(res.content || "").trim();
               if (body) {
-                renderMemStage(`${baseMd}\n\n---\n\n## 关联完整档案 (\`${m.raw_ref}\`)\n\n${body}`, false);
+                renderMemStage(`## 记忆摘要\n\n${m.summary || ""}\n\n## 原文记录\n\n${body}\n\n${metaLines.join("\n")}`, false);
               }
             } catch {
-              // 关联文件可能已被手动清理，保留摘要视图即可
+              // 关联文件不存在时保留摘要
             }
           }
         };
@@ -652,8 +644,9 @@ export async function renderMemory(root, ctx) {
         });
         box.querySelectorAll("[data-del-unit]").forEach((b) => {
           b.onclick = async () => {
-            if (!confirm("归档这条记忆事件？（软失效，可在数据库里回溯）")) return;
+            if (!confirm("归档这条记忆？归档后机器人聊天时不会再想起它。")) return;
             await api(`/api/memory/units/${encodeURIComponent(b.dataset.delUnit)}`, { method: "DELETE" });
+            toast("已归档该条记忆");
             loadLeftData();
           };
         });
@@ -662,7 +655,7 @@ export async function renderMemory(root, ctx) {
           const firstEl = box.querySelector("[data-unit-detail]");
           if (firstEl) firstEl.classList.add("selected");
         } else {
-          renderMemStage("### 暂无匹配记忆事件\n尝试放宽筛选条件或点击「立即整理记忆」。", false);
+          renderMemStage("暂无匹配的记忆。可以放宽左侧筛选条件，或点击右上角「立即整理记忆」。", false);
         }
       } else if (state.memTab === "persons") {
         const ps = await api("/api/persons");
@@ -678,41 +671,25 @@ export async function renderMemory(root, ctx) {
               .map((p) => {
                 const activeFacts = (p.facts_v2 || []).filter((f) => f.status !== "superseded");
                 const pendingFacts = activeFacts.filter((f) => f.status === "tentative").length;
-                const persCount = (p.personality_facts || []).length;
-                const idents = (p.identities || []).map((i) => `${i.platform}:${i.latest_nickname || "?"}`).join(" · ");
-                // 关系态徽章：只在真有区分度时出现（一句分寸提示，或摩擦过线），最多两个窗口。
-                const relBadges = (p.rel_states || [])
-                  .filter((r) => String(r.stance_hint || "").trim() || Number(r.friction || 0) >= 0.25)
-                  .slice(0, 2)
-                  .map((r) => {
-                    const hint = String(r.stance_hint || "").trim();
-                    const hot = Number(r.friction || 0) >= 0.25 || hint.includes("摩擦");
-                    const label = (hint ? hint.split(/[（(]/)[0] : "刚有小摩擦").slice(0, 12);
-                    const title = `${esc(r.stream_id)} · 亲疏 ${Number(r.warmth || 0).toFixed(2)} · 摩擦 ${Number(r.friction || 0).toFixed(2)}${hint ? ` · ${esc(hint)}` : ""}`;
-                    return `<span class="badge ${hot ? "red" : "green"}" title="${title}">${hot ? "⚡" : "🤝"} ${esc(label)}</span>`;
-                  })
-                  .join("");
+                const relText = REL_LABELS[p.relationship] || p.relationship || "熟人";
                 return `<div class="item-box clickable ${state.currentPersonId === p.person_id ? "selected" : ""}" data-open-ref="${esc(p.profile_ref)}" data-person-id="${esc(p.person_id)}">
                   <div style="flex:1;min-width:0">
-                    <div><strong>${esc(p.display_name)}</strong> <small>(${esc(p.uid_masked)} · ${esc(p.relationship)})</small></div>
-                    <div><small>身份：${esc(idents || "—")}</small></div>
-                    <div style="margin-top:2px"><small>${esc(p.short_gist || "暂无印象")}</small></div>
-                    <div style="margin-top:6px">
-                      <span class="badge accent">槽位 ${activeFacts.length}</span>
+                    <div><strong>${esc(p.display_name)}</strong> <span class="badge" style="margin-left:4px">${esc(relText)}</span></div>
+                    <div style="margin-top:3px"><small>${esc(p.short_gist || "暂无总体印象")}</small></div>
+                    <div class="row" style="gap:5px;margin-top:5px">
+                      <small>已记 ${activeFacts.length} 条细节</small>
                       ${pendingFacts ? `<span class="badge amber">待确认 ${pendingFacts}</span>` : ""}
-                      ${persCount ? `<span class="badge gold">性格 ${persCount}</span>` : ""}
-                      ${relBadges}
                     </div>
                   </div>
-                  <button class="btn small tonal" data-edit-person="${esc(p.person_id)}">编辑</button>
+                  <button class="btn xs" data-edit-person="${esc(p.person_id)}">编辑</button>
                 </div>`;
               })
               .join("")
-          : `<div class="empty-state">还没有人物档案</div>`;
+          : `<div class="empty-state">还没有认识的人</div>`;
 
         renderPersonFacts(state.currentPersonId ? state.personsCache[state.currentPersonId] || null : null);
         if (!state.currentPersonId) {
-          renderMemStage("### 人物与槽位档案\n点击左侧任意人物，在右侧查看或遗忘结构化槽位事实，并可切换 Markdown 原文编辑。", false);
+          renderMemStage("点击左侧任意一位群友或好友，即可查看机器人记住了 TA 的哪些细节，记错了可直接点「遗忘」。", false);
         }
 
         box.querySelectorAll("[data-open-ref]").forEach((el) => {
@@ -721,15 +698,16 @@ export async function renderMemory(root, ctx) {
             box.querySelectorAll("[data-open-ref]").forEach((x) => x.classList.remove("selected"));
             el.classList.add("selected");
             const ref = el.dataset.openRef;
-            const seq = (state.memPersonSeq = (state.memPersonSeq || 0) + 1);
-            const res = await api(`/api/memory/file?ref=${encodeURIComponent(ref)}`);
-            if (seq !== state.memPersonSeq) return;
-            state.currentMemRef = ref;
-            $("mem-cur-ref").textContent = ref;
-            renderMemStage(res.content || "", true);
             const pid = el.dataset.personId || "";
+            const pObj = pid ? state.personsCache[pid] || null : null;
+            const pSeq = (state.memPersonSeq = (state.memPersonSeq || 0) + 1);
+            const res = await api(`/api/memory/file?ref=${encodeURIComponent(ref)}`);
+            if (pSeq !== state.memPersonSeq) return;
+            state.currentMemRef = ref;
+            $("mem-cur-ref").textContent = pObj ? `${pObj.display_name} · ${REL_LABELS[pObj.relationship] || pObj.relationship || ""}` : ref;
+            renderMemStage(res.content || "", true);
             state.currentPersonId = pid;
-            renderPersonFacts(pid ? state.personsCache[pid] || null : null);
+            renderPersonFacts(pObj, true);
           };
         });
         box.querySelectorAll("[data-edit-person]").forEach((b) => {
@@ -747,32 +725,32 @@ export async function renderMemory(root, ctx) {
               <div class="panel-body">
                 <div class="form-grid">
                   <label class="field"><span>称呼</span><input id="pe-name" value="${esc(p.display_name)}" /></label>
-                  <label class="field"><span>关系</span><select id="pe-rel">${["owner", "close_friend", "friend", "acquaintance", "stranger", "bot"].map((r) => `<option value="${r}" ${p.relationship === r ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+                  <label class="field"><span>关系</span><select id="pe-rel">${["owner", "close_friend", "friend", "acquaintance", "stranger", "bot"].map((r) => `<option value="${r}" ${p.relationship === r ? "selected" : ""}>${REL_LABELS[r] || r}</option>`).join("")}</select></label>
                   <label class="field" style="grid-column:1/-1"><span>一句话印象</span><input id="pe-gist" value="${esc(p.short_gist || "")}" /></label>
                 </div>
-                <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn primary" id="pe-save">保存基本档案</button></div>
+                <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn primary" id="pe-save">保存</button></div>
 
                 <hr style="border:none;border-top:1px solid var(--line);margin:14px 0" />
-                <div style="margin-bottom:8px"><strong>🔗 跨平台账号关联（关系底色随人走，私聊记忆跨端贯通）</strong></div>
-                <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px" id="pe-idents-list">${identsHtml || "<small>暂无跨平台身份</small>"}</div>
+                <div style="margin-bottom:8px"><strong>绑定跨平台账号</strong><small style="display:block">把同一个人的 QQ 和 B 站号绑到一起，机器人换平台也认得 TA</small></div>
+                <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px" id="pe-idents-list">${identsHtml || "<small>暂无绑定账号</small>"}</div>
                 <div class="row" style="gap:6px;flex-wrap:wrap">
                   <select id="pe-link-plat" style="width:110px">
-                    <option value="bilibili">bilibili</option>
-                    <option value="qq">qq</option>
-                    <option value="weixin">weixin</option>
+                    <option value="bilibili">B站</option>
+                    <option value="qq">QQ</option>
+                    <option value="weixin">微信</option>
                   </select>
-                  <input id="pe-link-uid" placeholder="该平台的 UID" style="flex:1;min-width:140px" />
-                  <input id="pe-link-nick" placeholder="该平台昵称（可选）" style="width:140px" />
-                  <button class="btn small tonal" id="pe-link-btn">+ 绑定账号</button>
+                  <input id="pe-link-uid" placeholder="该平台的账号 / UID" style="flex:1;min-width:140px" />
+                  <input id="pe-link-nick" placeholder="昵称（可选）" style="width:140px" />
+                  <button class="btn small tonal" id="pe-link-btn">绑定</button>
                 </div>
 
                 ${
                   others.length
                     ? `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line)">
-                        <small>如果同一个人在不同平台已经被建成了两份档案，可以把另一份合并进当前人物：</small>
+                        <small>如果同一个人被建成了两份档案，可以把重复的那份合并进来：</small>
                         <div class="row" style="gap:6px;margin-top:6px">
                           <select id="pe-merge-src" style="flex:1">
-                            <option value="">选择要合并进来的重复档案...</option>
+                            <option value="">选择要合并进来的重复人物...</option>
                             ${others.map((o) => `<option value="${esc(o.person_id)}">${esc(o.display_name)} (${esc(o.platform)} · ${esc(o.uid_masked)})</option>`).join("")}
                           </select>
                           <button class="btn small danger" id="pe-merge-btn">合并档案</button>
@@ -795,7 +773,7 @@ export async function renderMemory(root, ctx) {
               const uid = $("pe-link-uid").value.trim();
               const nick = $("pe-link-nick").value.trim();
               if (!uid) {
-                toast("请填写目标平台的 UID", true);
+                toast("请填写目标平台的账号/UID", true);
                 return;
               }
               try {
@@ -803,18 +781,18 @@ export async function renderMemory(root, ctx) {
                   method: "POST",
                   body: JSON.stringify({ platform: plat, platform_uid: uid, nickname: nick }),
                 });
-                toast(`已关联 ${plat} 账号`);
+                toast("已绑定跨平台账号");
                 closeModal();
                 loadLeftData();
               } catch (err) {
-                toast(`关联失败: ${err.message}`, true);
+                toast(`绑定失败: ${err.message}`, true);
               }
             };
             if ($("pe-merge-btn")) {
               $("pe-merge-btn").onclick = async () => {
                 const srcId = $("pe-merge-src").value;
                 if (!srcId) return;
-                if (!confirm("确认将该重复档案的身份、聊天记录与私聊记忆全部合并到当前人物？此操作不可撤销。")) return;
+                if (!confirm("确认将重复人物的记录合并到当前人物？合并后不可撤销。")) return;
                 try {
                   await api("/api/persons/merge", {
                     method: "POST",
@@ -831,7 +809,7 @@ export async function renderMemory(root, ctx) {
           };
         });
       } else {
-        // diaries + thread watermarks
+        // 长对话摘要 & 整理中的话题
         const [comp, threadsRes] = await Promise.all([
           api("/api/memory/compaction"),
           api(`/api/memory/threads?limit=100${q ? `&q=${encodeURIComponent(q)}` : ""}`),
@@ -845,56 +823,59 @@ export async function renderMemory(root, ctx) {
         const tItems = (threadsRes.items || []).slice(0, 60);
 
         box.innerHTML =
-          `<div class="mem-sec"><strong>📊 各窗口上下文水位</strong><small>超过阈值自动触发经历日记压缩</small></div>` +
+          `<div class="mem-sec"><strong>各会话上下文占用</strong> <small>快满时会自动压缩成阶段日记</small></div>` +
           streams
             .map((s) => {
               const pct = Math.min(100, Number(s.pressure_percent || 0));
               return `<div class="item-box">
                 <div style="flex:1;min-width:0">
                   <strong>${esc(s.chat_name)}</strong>
-                  <div><small>未压 ${s.verbatim_count} 条 · ${s.used_tokens}/${s.budget_tokens} tok (${pct}%)</small></div>
+                  <div><small>待压缩 ${s.verbatim_count} 条 · 已用 ${pct}%</small></div>
                   <div class="metric-bar" style="max-width:220px"><i style="width:${pct}%"></i></div>
                 </div>
-                <button class="btn small tonal" data-compact-stream="${esc(s.stream_id)}">压缩日记</button>
+                <button class="btn xs" data-compact-stream="${esc(s.stream_id)}">立即压缩</button>
               </div>`;
             })
             .join("") +
-          `<div class="mem-sec"><strong>📔 经历压缩日记 (${diaries.length})</strong><small>点击在右侧阅读或编辑</small></div>` +
+          `<div class="mem-sec" style="margin-top:14px"><strong>历史阶段日记 (${diaries.length})</strong> <small>点左侧可在右侧查看或修改</small></div>` +
           (diaries.length
             ? diaries
                 .map(
                   (d) => `<div class="item-box clickable" data-open-ref="${esc(d.file_ref)}">
                     <div style="flex:1;min-width:0">
-                      <div><span class="badge green">${esc(d.stream_id)}</span> <strong>${esc(d.time_range_label)}</strong></div>
-                      <div class="md-prose" style="font-size:12px;margin-top:4px">${renderInlineMarkdown((d.diary_text || "").slice(0, 140))}</div>
+                      <div><strong>${esc(d.time_range_label)}</strong> <small style="margin-left:6px">${esc(d.stream_id)}</small></div>
+                      <div class="md-prose" style="font-size:12px;margin-top:4px;color:var(--ink-soft)">${renderInlineMarkdown((d.diary_text || "").slice(0, 120))}</div>
                     </div>
-                    <button class="btn small danger" data-del-diary="${esc(d.diary_id)}">删</button>
+                    <button class="btn xs danger" data-del-diary="${esc(d.diary_id)}">删</button>
                   </div>`,
                 )
                 .join("")
-            : `<small>暂无压缩日记</small>`) +
-          `<div class="mem-sec"><strong>🧵 话题线程水位线</strong><small>open ${tOpen.threads} 条 (${tOpen.pending} 待整编) · closed ${tClosed.threads} 条</small></div>` +
+            : `<small>暂无阶段日记</small>`) +
+          `<div class="mem-sec" style="margin-top:14px"><strong>话题归档进度</strong> <small>进行中 ${tOpen.threads} 个（待整理 ${tOpen.pending} 条） · 已完成 ${tClosed.threads} 个</small></div>` +
           (tItems.length
             ? tItems
                 .map(
                   (x) => `<div class="item-box">
                     <div style="flex:1;min-width:0">
-                      <div><span class="badge ${x.state === "open" ? "amber" : "green"}">${esc(x.state)}</span> <code>${esc(x.thread_id)}</code> ${x.pending_count ? `<span class="badge accent">${x.pending_count} 条待整编</span>` : ""}</div>
-                      <small>${esc(x.stream_id)} · ${fmtDateTime(x.last_msg_ts)}${x.last_memory_id ? ` · 末事件 ${esc(x.last_memory_id)}` : ""}</small>
-                      ${x.last_summary ? `<div><small>${esc(x.last_summary)}</small></div>` : ""}
+                      <div>
+                        <span class="badge ${x.state === "open" ? "amber" : "green"}">${x.state === "open" ? "进行中" : "已归档"}</span>
+                        ${x.pending_count ? `<span class="badge accent">${x.pending_count} 条待整理</span>` : ""}
+                        <small style="margin-left:6px">${esc(x.stream_id)} · ${fmtDateTime(x.last_msg_ts)}</small>
+                      </div>
+                      ${x.last_summary ? `<div style="margin-top:4px"><small>${esc(x.last_summary)}</small></div>` : ""}
                     </div>
                   </div>`,
                 )
                 .join("")
-            : `<small>暂无线程水位记录</small>`);
+            : `<small>暂无话题记录</small>`);
 
         renderPersonFacts(null);
-        renderMemStage("### 经历日记与线程水位\n- 点击左侧任意一条压缩日记，即可在此预览或编辑其 Markdown 原文。\n- `open` 线程正在累积对话，静默 480 秒或达到上限后自动整编进入事件池 V2。", false);
+        renderMemStage("点击左侧的「历史阶段日记」，即可在这里阅读或修改摘要原文。", false);
 
         box.querySelectorAll("[data-compact-stream]").forEach((btn) => {
           btn.onclick = async () => {
             const r = await api("/api/memory/compaction/run", { method: "POST", body: JSON.stringify({ stream_id: btn.dataset.compactStream, force: true }) });
-            toast((r.result || {}).compacted ? "已生成经历日记" : `未生成 (${(r.result || {}).reason || "消息不足"})`);
+            toast((r.result || {}).compacted ? "已生成阶段日记" : `未生成 (${(r.result || {}).reason || "消息条数还不够"})`);
             loadLeftData();
           };
         });
@@ -902,7 +883,7 @@ export async function renderMemory(root, ctx) {
           btn.onclick = async (ev) => {
             ev.stopPropagation();
             await api(`/api/memory/compaction/diaries/${encodeURIComponent(btn.dataset.delDiary)}`, { method: "DELETE" });
-            toast("已删除压缩日记");
+            toast("已删除阶段日记");
             loadLeftData();
           };
         });

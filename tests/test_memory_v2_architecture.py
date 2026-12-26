@@ -713,10 +713,11 @@ async def test_watermark_hard_cap_continues_same_thread(tmp_path):
             "SELECT memory_id, thread_id, parent_memory_id, source_msg_ids_json FROM memories "
             "WHERE legacy = 0 ORDER BY event_ts ASC"
         )
+        cap = cons.config.app.memory.thread_max_pending
         assert len(rows[0]["source_msg_ids_json"]) > 0
-        assert len(json.loads(rows[0]["source_msg_ids_json"])) == 40
+        assert len(json.loads(rows[0]["source_msg_ids_json"])) == cap
         assert rows[0]["parent_memory_id"] is None
-        assert len(json.loads(rows[1]["source_msg_ids_json"])) == 5
+        assert len(json.loads(rows[1]["source_msg_ids_json"])) == min(cap, 45 - cap)
         assert rows[1]["parent_memory_id"] == rows[0]["memory_id"]
         assert rows[0]["thread_id"] == rows[1]["thread_id"]
         assert await db.fetchone("SELECT COUNT(*) AS c FROM raw_messages WHERE consolidated = 0") == {"c": 0}

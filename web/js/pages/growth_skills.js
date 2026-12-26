@@ -58,40 +58,40 @@ export async function renderGrowthAndSkills(root, ctx) {
   const retiredBeliefs = smRes.retired_beliefs || [];
 
   root.innerHTML = `
-    <section class="panel" style="margin-bottom:16px">
+    <section class="panel" style="margin-bottom:14px">
       <div class="panel-header">
         <div>
-          <h2>🛡️ 受控自我成长策略（Git PR 式护栏）</h2>
-          <small>模型永远无权裸写生效大脑，必须过多日多证据核验 + 对抗式 Critic 审稿，由你确认后才合入</small>
+          <h2>成长安全开关</h2>
+          <small>机器人想修改自我认知或学新技能时，先经过检查并由你批准，防止把人设改乱</small>
         </div>
-        <button class="btn small primary" id="gr-save-cfg">保存护栏配置</button>
+        <button class="btn small primary" id="gr-save-cfg">保存设置</button>
       </div>
       <div class="panel-body">
         <div class="row" style="gap:16px;flex-wrap:wrap;margin-bottom:12px">
-          ${toggleSwitchHtml("gr-pr-req", gcfg.proposal_review_required !== false, "开启 PR 提案审阅制（禁止模型直接改写 SELF.md）")}
-          ${toggleSwitchHtml("gr-critic", gcfg.critic_enabled !== false, "对抗式 Critic 二次挑刺审稿")}
-          ${toggleSwitchHtml("gr-skills-en", gcfg.skills_enabled !== false, "启用按需 SKILL.md 软技能库")}
+          ${toggleSwitchHtml("gr-pr-req", gcfg.proposal_review_required !== false, "修改自我认知前需要我批准")}
+          ${toggleSwitchHtml("gr-critic", gcfg.critic_enabled !== false, "提交前先由审稿模型把关一次")}
+          ${toggleSwitchHtml("gr-skills-en", gcfg.skills_enabled !== false, "启用技能手册 (SKILL.md)")}
         </div>
         <div class="row" style="gap:12px;flex-wrap:wrap">
-          <label class="row" style="gap:6px"><small>最少真实消息证据</small><input id="gr-min-ev" type="number" min="0" max="20" style="width:68px" value="${Number(gcfg.min_evidence_count ?? 3)}" /><small>条</small></label>
-          <label class="row" style="gap:6px"><small>最少跨越不同日期</small><input id="gr-min-days" type="number" min="0" max="14" style="width:68px" value="${Number(gcfg.min_distinct_days ?? 2)}" /><small>天</small></label>
-          <label class="row" style="gap:6px"><small>软技能目录索引上限</small><input id="gr-sk-cap" type="number" min="1" max="40" style="width:68px" value="${Number(gcfg.skill_max_index_items ?? 20)}" /><small>项</small></label>
-          <label class="row" style="gap:6px"><small>技能纠偏告警阈值</small><input id="gr-demote" type="number" min="1" max="20" style="width:68px" value="${Number(gcfg.skill_auto_demote_corrections ?? 3)}" /><small>次</small></label>
+          <label class="row" style="gap:6px"><small>至少基于真实对话</small><input id="gr-min-ev" type="number" min="0" max="20" style="width:64px" value="${Number(gcfg.min_evidence_count ?? 3)}" /><small>条</small></label>
+          <label class="row" style="gap:6px"><small>至少跨越</small><input id="gr-min-days" type="number" min="0" max="14" style="width:64px" value="${Number(gcfg.min_distinct_days ?? 2)}" /><small>天</small></label>
+          <label class="row" style="gap:6px"><small>最多展示技能</small><input id="gr-sk-cap" type="number" min="1" max="40" style="width:64px" value="${Number(gcfg.skill_max_index_items ?? 20)}" /><small>个</small></label>
+          <label class="row" style="gap:6px"><small>被纠偏</small><input id="gr-demote" type="number" min="1" max="20" style="width:64px" value="${Number(gcfg.skill_auto_demote_corrections ?? 3)}" /><small>次提醒检查</small></label>
         </div>
       </div>
     </section>
 
-    <section class="panel" style="margin-bottom:16px">
+    <section class="panel" style="margin-bottom:14px">
       <div class="panel-header">
         <div>
-          <h2>📮 PR 成长提案箱 ${pendingCnt ? `<span class="badge amber">待审 ${pendingCnt}</span>` : ""}</h2>
-          <small>所有睡眠复盘自我变更与新技能提案均先落在这里，附带数据库真实引证与 Critic 审稿意见</small>
+          <h2>待审阅的成长更新 ${pendingCnt ? `<span class="badge amber">${pendingCnt} 条待审</span>` : ""}</h2>
+          <small>机器人复盘总结的新认知或新技能会先停在这里，确认没问题再点批准</small>
         </div>
         <div class="filter-pills">
           ${[
-            ["pending", `待审阅 (${pendingCnt})`],
+            ["pending", `待审 (${pendingCnt})`],
             ["approved", "已批准"],
-            ["auto_rejected", "Critic/门禁拦截"],
+            ["auto_rejected", "自动拦截"],
             ["rejected", "已驳回"],
             ["all", "全部"],
           ]
@@ -169,12 +169,12 @@ export async function renderGrowthAndSkills(root, ctx) {
     <section class="panel">
       <div class="panel-header">
         <div>
-          <h2>🧩 按需软技能库 (SKILL.md · ${skills.filter((s) => s.status === "active").length} 个生效 / 共 ${skills.length} 个)</h2>
-          <small>仅注入极简目录索引（零 KV-Cache 膨胀），命中场景时主脑调 <code>skill_load</code> 读取步骤；自带效果追踪与版本回滚</small>
+          <h2>技能手册 (${skills.filter((s) => s.status === "active").length} 个启用 / 共 ${skills.length} 个)</h2>
+          <small>遇到对应任务时机器人再去翻看的操作步骤，平时不占聊天上下文</small>
         </div>
         <div class="row" style="gap:6px">
-          <button class="btn small tonal" id="sk-seed-btn">✨ 导入推荐模板</button>
-          <button class="btn small primary" id="sk-new-btn">+ 新建软技能</button>
+          <button class="btn small" id="sk-seed-btn">导入示例模板</button>
+          <button class="btn small primary" id="sk-new-btn">新建技能</button>
         </div>
       </div>
       <div class="panel-body">

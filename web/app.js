@@ -202,10 +202,9 @@ function renderTopSubnav() {
   const curTab = selectedSubtabFor(state.page);
   const activeGrp = findSubtabGroup(state.page, curTab);
   bar.innerHTML = groups
-    .map((g, idx) => {
-      const num = String(idx + 1).padStart(2, "0");
+    .map((g) => {
       const isAct = activeGrp && activeGrp.id === g.id;
-      return `<button type="button" class="subnav-btn ${isAct ? "active" : ""}" data-subnav-grp="${esc(g.id)}" data-subnav-default="${esc(g.defaultTab)}"><span class="subnav-idx">${num}</span>${esc(g.label)}${subtabBadgeFor(state.page, g.id)}</button>`;
+      return `<button type="button" class="subnav-btn ${isAct ? "active" : ""}" data-subnav-grp="${esc(g.id)}" data-subnav-default="${esc(g.defaultTab)}">${esc(g.label)}${subtabBadgeFor(state.page, g.id)}</button>`;
     })
     .join("");
   bar.querySelectorAll("[data-subnav-grp]").forEach((btn) => {
@@ -232,10 +231,9 @@ function mountInnerSegBar(stage) {
   const obOnline = Boolean(state.brain && state.brain.onebot && state.brain.onebot.online);
   const provCount = ((state.modelsCfg && state.modelsCfg.providers) || []).length;
   segBar.innerHTML = `
-    <span class="ak-seg-label">切换子视图</span>
     <div class="ak-seg-tabs" role="tablist">
       ${children
-        .map(([cid, clabel], idx) => {
+        .map(([cid, clabel]) => {
           let badge = "";
           if (state.page === "channels" && cid === "hub" && state.pendingOutboxCount > 0) {
             badge = `<span class="subnav-badge alert">${state.pendingOutboxCount}</span>`;
@@ -246,8 +244,7 @@ function mountInnerSegBar(stage) {
           } else if (state.page === "brain" && cid === "models" && provCount > 0) {
             badge = `<span class="subnav-badge">${provCount}</span>`;
           }
-          const num = String(idx + 1).padStart(2, "0");
-          return `<button type="button" role="tab" aria-selected="${curTab === cid}" class="ak-seg-btn ${curTab === cid ? "active" : ""}" data-inner-tab="${esc(cid)}"><span class="ak-seg-num">${num}</span><span>${esc(clabel)}</span>${badge}</button>`;
+          return `<button type="button" role="tab" aria-selected="${curTab === cid}" class="ak-seg-btn ${curTab === cid ? "active" : ""}" data-inner-tab="${esc(cid)}"><span>${esc(clabel)}</span>${badge}</button>`;
         })
         .join("")}
     </div>
@@ -317,7 +314,6 @@ async function navigate(rawPage, subTab = "") {
   document.querySelectorAll(".nav-link").forEach((a) => {
     a.classList.toggle("active", a.dataset.page === state.page);
   });
-  if ($("topbar-code")) $("topbar-code").textContent = `PRTS // ${PAGE_CODES[state.page] || "00"}`;
   if ($("breadcrumb")) $("breadcrumb").textContent = PAGE_TITLES[state.page] || state.page;
   renderTopSubnav();
   if ($("sidebar")) $("sidebar").classList.remove("open");
@@ -378,7 +374,7 @@ function applyTheme(theme) {
   const btn = $("btn-theme-toggle");
   if (btn) {
     btn.innerHTML = dark ? THEME_SUN_SVG : THEME_MOON_SVG;
-    btn.title = dark ? "切换到罗德岛白昼档案（浅色）" : "切换到罗德岛暗域战术（深色）";
+    btn.title = dark ? "切换到浅色外观" : "切换到深色外观";
   }
   try {
     localStorage.setItem("sf_theme", dark ? "dark" : "light");
@@ -404,47 +400,47 @@ function openCommandPalette() {
   if (!dlg || !inp || !list) return;
 
   const actions = [
-    { label: "00 指挥中枢 · 全局态势总览", hint: "#home", run: () => navigate("home") },
-    { label: "01 对话现场 · 全平台聊天", hint: "#chat", run: () => navigate("chat") },
-    { label: "02 角色与记忆 · 成长与技能 (PR 提案 / SKILL.md)", hint: "#memory · growth", run: () => navigate("memory", "growth") },
-    { label: "02 角色与记忆 · 人设与自我 · 活体自我 SELF.md", hint: "#memory · self_model", run: () => navigate("memory", "self_model") },
-    { label: "02 角色与记忆 · 人设与自我 · 核心主干 persona.md", hint: "#memory · identity", run: () => navigate("memory", "identity") },
-    { label: "02 角色与记忆 · 人设与自我 · 常驻对话示范", hint: "#memory · voice", run: () => navigate("memory", "voice") },
-    { label: "02 角色与记忆 · 人设与自我 · 自我草稿 (L4)", hint: "#memory · self_notes", run: () => navigate("memory", "self_notes") },
-    { label: "02 角色与记忆 · 人物关系与跨端绑定", hint: "#memory · persons", run: () => navigate("memory", "persons") },
-    { label: "02 角色与记忆 · 记忆档案 · 事件池 V2", hint: "#memory · units", run: () => navigate("memory", "units") },
-    { label: "02 角色与记忆 · 记忆档案 · 日记与分池审计", hint: "#memory · diaries", run: () => navigate("memory", "diaries") },
-    { label: "03 通道与扩展 · 平台与草稿 · 多平台总览", hint: "#channels · hub", run: () => navigate("channels", "hub") },
-    { label: "03 通道与扩展 · 平台与草稿 · QQ 与风控 (Anchor)", hint: "#channels · qq", run: () => navigate("channels", "qq") },
-    { label: "03 通道与扩展 · MCP 与插件 · 标准 MCP 扩展", hint: "#channels · mcp", run: () => navigate("channels", "mcp") },
-    { label: "03 通道与扩展 · MCP 与插件 · 内置能力与插件", hint: "#channels · overview", run: () => navigate("channels", "overview") },
-    { label: "03 通道与扩展 · MCP 与插件 · B站 / 联网 / 梗库", hint: "#channels · network", run: () => navigate("channels", "network") },
-    { label: "03 通道与扩展 · 表情与视觉 · 图鉴与表情库", hint: "#channels · media", run: () => navigate("channels", "media") },
-    { label: "03 通道与扩展 · 表情与视觉 · 桌面视觉", hint: "#channels · desktop", run: () => navigate("channels", "desktop") },
-    { label: "04 核心配置 · 模型与路由 · 脑区路由与心流", hint: "#brain · routing", run: () => navigate("brain", "routing") },
-    { label: "04 核心配置 · 模型与路由 · 模型网关管理", hint: "#brain · models", run: () => navigate("brain", "models") },
-    { label: "04 核心配置 · 提示词工作室", hint: "#brain · prompts", run: () => navigate("brain", "prompts") },
-    { label: "04 核心配置 · 自主与参数 · 自主探索与意图", hint: "#brain · autonomy", run: () => navigate("brain", "autonomy") },
-    { label: "04 核心配置 · 自主与参数 · 运行时高级参数", hint: "#brain · knobs", run: () => navigate("brain", "knobs") },
-    { label: "05 观测与日志 · 遥测与控制", hint: "#debug · live", run: () => navigate("debug", "live") },
-    { label: "05 观测与日志 · LLM 调用流透视", hint: "#debug · flow", run: () => navigate("debug", "flow") },
-    { label: "05 观测与日志 · 轨迹与日志", hint: "#debug · traces", run: () => navigate("debug", "traces") },
-    { label: "05 观测与日志 · 原始状态 JSON", hint: "#debug · raw", run: () => navigate("debug", "raw") },
-    { label: "打开新人引导教程（智能体与参数上手指南）", hint: "指南 / 教程", run: () => openOnboardingModal(pageCtx) },
-    { label: "打开 / 关闭右侧快捷战术调试抽屉", hint: "Alt+D", run: toggleDebugDrawer },
-    { label: `自定义 ${getBotName()} 名称、头像与外观`, hint: "外观", run: () => openBrandingStudioModal(() => renderPage()) },
-    { label: "更换背景壁纸与调节玻璃立体度", hint: "壁纸", run: () => openWallpaperStudioModal() },
+    { label: "总览 · 状态与活跃会话", hint: "#home", run: () => navigate("home") },
+    { label: "对话 · 网页直聊与群聊窗口", hint: "#chat", run: () => navigate("chat") },
+    { label: "人设与记忆 · 聊天记忆列表", hint: "#memory · units", run: () => navigate("memory", "units") },
+    { label: "人设与记忆 · 认识的人（印象与细节）", hint: "#memory · persons", run: () => navigate("memory", "persons") },
+    { label: "人设与记忆 · 基础人设 (persona.md)", hint: "#memory · identity", run: () => navigate("memory", "identity") },
+    { label: "人设与记忆 · 自我认知 (SELF.md)", hint: "#memory · self_model", run: () => navigate("memory", "self_model") },
+    { label: "人设与记忆 · 说话风格与示范", hint: "#memory · voice", run: () => navigate("memory", "voice") },
+    { label: "人设与记忆 · 临时自我笔记", hint: "#memory · self_notes", run: () => navigate("memory", "self_notes") },
+    { label: "人设与记忆 · 长对话摘要与入库记录", hint: "#memory · diaries", run: () => navigate("memory", "diaries") },
+    { label: "人设与记忆 · 成长审阅与技能库", hint: "#memory · growth", run: () => navigate("memory", "growth") },
+    { label: "平台与插件 · 多平台总览与草稿箱", hint: "#channels · hub", run: () => navigate("channels", "hub") },
+    { label: "平台与插件 · QQ 连接与风控", hint: "#channels · qq", run: () => navigate("channels", "qq") },
+    { label: "平台与插件 · 内置能力与插件", hint: "#channels · overview", run: () => navigate("channels", "overview") },
+    { label: "平台与插件 · B站 / 联网 / 搜图 / 梗库", hint: "#channels · network", run: () => navigate("channels", "network") },
+    { label: "平台与插件 · MCP 工具扩展", hint: "#channels · mcp", run: () => navigate("channels", "mcp") },
+    { label: "平台与插件 · 表情包图库", hint: "#channels · media", run: () => navigate("channels", "media") },
+    { label: "平台与插件 · 桌面视觉", hint: "#channels · desktop", run: () => navigate("channels", "desktop") },
+    { label: "模型与设置 · 模型分工、节奏与思考强度", hint: "#brain · routing", run: () => navigate("brain", "routing") },
+    { label: "模型与设置 · 模型服务商 (API Key)", hint: "#brain · models", run: () => navigate("brain", "models") },
+    { label: "模型与设置 · 系统提示词", hint: "#brain · prompts", run: () => navigate("brain", "prompts") },
+    { label: "模型与设置 · 自主活动与待办", hint: "#brain · autonomy", run: () => navigate("brain", "autonomy") },
+    { label: "模型与设置 · 高级参数", hint: "#brain · knobs", run: () => navigate("brain", "knobs") },
+    { label: "运行日志 · 状态与手动触发", hint: "#debug · live", run: () => navigate("debug", "live") },
+    { label: "运行日志 · 模型调用记录", hint: "#debug · flow", run: () => navigate("debug", "flow") },
+    { label: "运行日志 · 思考轨迹与日志", hint: "#debug · traces", run: () => navigate("debug", "traces") },
+    { label: "运行日志 · 原始状态 JSON", hint: "#debug · raw", run: () => navigate("debug", "raw") },
+    { label: "打开新人上手指南", hint: "教程", run: () => openOnboardingModal(pageCtx) },
+    { label: "打开 / 关闭快捷调试面板", hint: "Alt+D", run: toggleDebugDrawer },
+    { label: `自定义 ${getBotName()} 名称、头像与配色`, hint: "外观", run: () => openBrandingStudioModal(() => renderPage()) },
+    { label: "更换背景壁纸与透明度", hint: "壁纸", run: () => openWallpaperStudioModal() },
     {
-      label: "立即整理记忆 (consolidate_now)",
-      hint: "调试触发",
+      label: "立即整理记忆",
+      hint: "手动触发",
       run: async () => {
         const r = await api("/api/brain/control", { method: "POST", body: JSON.stringify({ action: "consolidate_now" }) });
-        toast(`整理完成：事件 +${r.hot_added || 0}`);
+        toast(`记忆整理完成：新增 ${r.hot_added || 0} 条`);
         renderPage();
       },
     },
     {
-      label: "切换日光 / 深色主题",
+      label: "切换浅色 / 深色主题",
       hint: "外观",
       run: () => applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark"),
     },
@@ -515,12 +511,12 @@ function connectWS() {
   ws.onopen = () => {
     if ($("ws-dot")) $("ws-dot").classList.add("online");
     if ($("ws-eq")) $("ws-eq").classList.add("online");
-    if ($("ws-text")) $("ws-text").textContent = "PRTS // ONLINE";
+    if ($("ws-text")) $("ws-text").textContent = "已连接";
   };
   ws.onclose = () => {
     if ($("ws-dot")) $("ws-dot").classList.remove("online");
     if ($("ws-eq")) $("ws-eq").classList.remove("online");
-    if ($("ws-text")) $("ws-text").textContent = "RECONNECTING...";
+    if ($("ws-text")) $("ws-text").textContent = "重连中...";
     setTimeout(connectWS, 3000);
   };
   ws.onmessage = (e) => {
@@ -545,7 +541,7 @@ function connectWS() {
       }
       if (msg.type === "outbox_update") {
         if (msg.payload && msg.payload.action === "created") {
-          toast("📮 收到一条待审阅的外发草稿（03 通道与扩展 → 多平台总览）");
+          toast("收到一条待审阅的外发草稿（平台与插件 → 多平台总览）");
         }
         syncTopBar().then(() => renderTopSubnav());
         if (window.__sfRefreshChannelsHub) window.__sfRefreshChannelsHub();
@@ -553,7 +549,7 @@ function connectWS() {
       }
       if (msg.type === "growth_proposal_update") {
         if (msg.payload && msg.payload.action === "created") {
-          toast("🛡️ 收到一条待审成长提案（02 成长与记忆 → 成长提案 & 技能）");
+          toast("收到一条待审成长提案（人设与记忆 → 成长与技能）");
         }
         syncTopBar().then(() => renderTopSubnav());
         if (window.__sfRefreshGrowth) window.__sfRefreshGrowth();

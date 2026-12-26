@@ -218,6 +218,47 @@ class HotSessionManager:
     def get(self, stream_id: str) -> HotSessionState | None:
         return self._sessions.get(stream_id)
 
+    def will_continue_hot(
+        self,
+        stream_id: str,
+        *,
+        chat_type: str,
+        recent_msg_ids: list[str],
+        system_hash: str = "",
+        now_ms: int | None = None,
+    ) -> bool:
+        """Read-only peek with parity to `prepare_turn()`: whether `stream_id` will continue hot.
+
+        Checks TTL, optional `system_hash`, message structure, cursor presence, stale-cache
+        rollover threshold, turn cap, and token cap without mutating session state or stats.
+        """
+        if not self.is_enabled():
+            return False
+        sess = self._sessions.get(stream_id)
+        if sess is None or not sess.last_msg_id:
+            return False
+        now = int(now_ms if now_ms is not None else time.time() * 1000)
+        ttl_sec, max_turns, max_tokens = self._limits_for(chat_type)
+        idle_sec = max(0.0, (now - sess.last_active_ms) / 1000.0)
+        if idle_sec > ttl_sec:
+            return False
+        if system_hash and sess.system_hash != system_hash:
+            return False
+        if not sess.messages or sess.messages[0].get("role") != "system" or sess.messages[-1].get("role") != "assistant":
+            return False
+        if not recent_msg_ids or sess.last_msg_id not in set(recent_msg_ids):
+            return False
+        stale_idle = int(self._cfg("hot_session_stale_cache_idle_sec", 0) or 0)
+        stale_min_tok = int(self._cfg("hot_session_stale_cache_min_tokens", 16000) or 16000)
+        cur_tokens = sess.approx_tokens()
+        if stale_idle > 0 and idle_sec > stale_idle and cur_tokens >= stale_min_tok:
+            return False
+        if max_turns > 0 and sess.turn_count >= max_turns:
+            return False
+        if cur_tokens >= max_tokens:
+            return False
+        return True
+
     def prepare_turn(
         self,
         stream_id: str,

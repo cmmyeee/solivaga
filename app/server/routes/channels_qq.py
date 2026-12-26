@@ -34,7 +34,13 @@ class AnchorActionBody(BaseModel):
 class QQEngineActionBody(BaseModel):
     confirm: bool = False
     stop_desktop_qq: bool = False
+    qr_only: bool = False
     mode: str = ""
+
+
+class QQArtifactUpdateBody(BaseModel):
+    enable_after: bool = True
+    mode: str = "napuketto"
 
 def register_channels_qq_routes(ctx: RouterContext) -> None:
     app = ctx.app
@@ -292,11 +298,12 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
         engine = runtime.napuketto if target == "napuketto" else runtime.anchor
         info = await engine.detect_async()
         try:
-            res = (
-                await engine.launch_async(stop_desktop_qq=True)
-                if body.stop_desktop_qq
-                else await engine.launch_async()
-            )
+            launch_kwargs: dict[str, Any] = {}
+            if body.stop_desktop_qq:
+                launch_kwargs["stop_desktop_qq"] = True
+            if target == "napuketto" and body.qr_only:
+                launch_kwargs["qr_only"] = True
+            res = await engine.launch_async(**launch_kwargs)
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)[:300]) from exc
         except Exception as exc:
@@ -330,11 +337,28 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
             "ok": True,
             "backend": target,
             "qr_needed": bool(res.get("qr_needed")),
+            "qr_fallback_used": bool(res.get("qr_fallback_used")),
             "qr_url": str(res.get("qr_url") or ""),
             "pid": res.get("pid"),
             "engine": {"pid": res.get("pid"), "self": safe_self},
             "status": runtime.qq_adapter.status_dict(),
         }
+
+    @app.post("/api/qq/engine/qq-update")
+    async def qq_engine_qq_update(body: QQArtifactUpdateBody | None = None) -> dict[str, Any]:
+        target = _resolve_qq_mode(body.mode if body is not None else "napuketto")
+        if target != "napuketto":
+            raise HTTPException(status_code=400, detail="仅 Napuketto 模式支持下载受管 QQ 构件")
+        enable_after = True if body is None else bool(body.enable_after)
+        try:
+            res = await runtime.napuketto.start_qq_update_async(enable_after=enable_after)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)[:300]) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)[:300]) from exc
+        if not res.get("already_running"):
+            runtime.add_log("info", "onebot", "已启动 Napuketto 受管推荐 QQ 构件下载任务")
+        return {"ok": True, "backend": "napuketto", **res}
 
     @app.get("/api/backends/anchor")
     async def anchor_state() -> dict[str, Any]:

@@ -1938,6 +1938,24 @@
   },
   {
     "kind": "http",
+    "path": "/api/qq/engine/qq-update",
+    "methods": [
+      "POST"
+    ],
+    "name": "qq_engine_qq_update",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "QQArtifactUpdateBody | None"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "qq_engine_qq_update"
+  },
+  {
+    "kind": "http",
     "path": "/api/backends/anchor",
     "methods": [
       "GET"

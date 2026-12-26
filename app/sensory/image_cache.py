@@ -318,6 +318,19 @@ class ImageCache:
     def get_meta(self, image_id: str) -> CachedImage | None:
         return self._items.get(str(image_id or "").strip())
 
+    def find_by_msg_id(self, msg_id: str) -> list[CachedImage]:
+        """查找已按指定 msg_id 缓存的图片记录（用于引用原图复用，避免重复下载/识图）。"""
+        target = str(msg_id or "").strip()
+        if not target:
+            return []
+        cands = {target, target[3:] if target.startswith("ob_") else f"ob_{target}"}
+        out: list[CachedImage] = []
+        for rec in self._items.values():
+            if str(rec.msg_id or "").strip() in cands and (self.root / rec.filename).is_file():
+                out.append(rec)
+        out.sort(key=lambda r: r.created_at)
+        return out
+
     def update_summary(self, image_id: str, summary: str) -> None:
         clean = str(image_id or "").strip()
         rec = self._items.get(clean)

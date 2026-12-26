@@ -39,6 +39,21 @@ async def _fallback_resolve_quotes(
                 logger.debug("quote fallback: bad raw_meta_json: %s", exc)
                 rm_obj = None
         if rm_obj:
+            rq = rm_obj.get("resolved_quote")
+            if isinstance(rq, dict):
+                rq_mid = str(rq.get("msg_id") or "").strip()
+                if rq_mid and rq_mid in missing_set and rq_mid not in quote_map and str(rq.get("content_text") or "").strip():
+                    quote_map[rq_mid] = {
+                        "msg_id": rq_mid,
+                        "stream_id": str(rq.get("stream_id") or stream_id),
+                        "person_id": str(rq.get("person_id") or ""),
+                        "sender_name": str(rq.get("sender_name") or "群友"),
+                        "is_self": int(rq.get("is_self") or 0),
+                        "is_at_bot": 0,
+                        "content_text": str(rq.get("content_text") or ""),
+                        "raw_meta_json": "{}",
+                        "created_at": int(rq.get("created_at") or 0),
+                    }
             for seg in rm_obj.get("message") or []:
                 if not isinstance(seg, dict) or seg.get("type") != "reply":
                     continue

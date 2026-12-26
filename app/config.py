@@ -448,6 +448,8 @@ class NapukettoConfig(BaseModel):
     ws_port: int = 3001              # OneBot 11 正向 WS 监听端口
     token: str = ""                  # 协议层 access_token（127.0.0.1 回环监听允许留空）
     qq_path: str = ""                # 可选：手动覆盖 QQNT 安装目录（留空由 Napuketto 自动探测或拉取官方构件）
+    use_managed_qq: bool = False     # 优先使用 Napuketto 受管缓存的新版 QQ 构件（通过 NAPUKETTO_QQ_FILES 隔离本机旧 QQ）
+    native_media_patch: bool = True  # Windows 入站图片自动落盘补丁（关闭会导致 Windows 下所有入站图片变成 [图片不可用]）
     launch_timeout_sec: float = 90.0
     manage_lifecycle: bool = True    # 允许 SoulFlow 托管启停 Napuketto
     auto_start: bool = False         # 桌面启动时自动拉起 Napuketto（新用户默认关，填好白名单后再开）

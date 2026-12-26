@@ -141,13 +141,13 @@ def build_history_handlers(env):
                 res["hint"] = f"{str(res.get('hint') or '').strip()} {note}".strip()
             return res
 
-        async def _fetch_from_protocol(raw_num: str) -> dict[str, Any] | None:
+        async def _fetch_from_protocol(mid_raw: str) -> dict[str, Any] | None:
             """引用指向本地没存过的消息时，向协议端 get_msg 补拉一次并落库。
 
             以前这种消息会静默丢失（例如图下载失败、无解析文本），之后所有引用它的
             消息都只能靠猜，模型还会把猜出来的行当确证——所以这里先尽力把它捞回来。
             """
-            if not raw_num.isdigit() or get_onebot is None or not target_stream.startswith("qq:"):
+            if get_onebot is None or not target_stream.startswith("qq:"):
                 return None
             try:
                 bot = get_onebot()
@@ -155,8 +155,16 @@ def build_history_handlers(env):
                 return None
             if bot is None or not getattr(bot, "online", False):
                 return None
+            if hasattr(bot, "extract_onebot_wire_id"):
+                wire_num = bot.extract_onebot_wire_id(mid_raw)
+            else:
+                wire_num = mid_raw[3:] if mid_raw.startswith("ob_") else mid_raw
+                if not wire_num.isdigit():
+                    wire_num = None
+            if not wire_num or not wire_num.isdigit():
+                return None
             try:
-                res = await bot.request("get_msg", {"message_id": int(raw_num)})
+                res = await bot.request("get_msg", {"message_id": int(wire_num)})
             except Exception:
                 return None
             if not isinstance(res, dict) or not res:
@@ -178,8 +186,9 @@ def build_history_handlers(env):
             uid = str(sender.get("user_id") or res.get("user_id") or "")
             name = str(sender.get("card") or sender.get("nickname") or uid or "网友")[:24]
             self_uid = str(getattr(config.app.onebot, "account_id", "") or "")
+            norm_store_id = mid_raw if mid_raw.startswith("ob_") else f"ob_{wire_num}"
             row = {
-                "msg_id": f"ob_{raw_num}",
+                "msg_id": norm_store_id,
                 "stream_id": target_stream,
                 "sender_name": name,
                 "person_id": "",
@@ -240,7 +249,7 @@ def build_history_handlers(env):
             if row:
                 return row, "local"
             raw_num = mid[3:] if mid.startswith("ob_") else mid
-            recovered = await _fetch_from_protocol(raw_num)
+            recovered = await _fetch_from_protocol(mid)
             if recovered is not None:
                 return recovered, "protocol"
             seq_cand = 0
@@ -523,7 +532,20 @@ def build_history_handlers(env):
                         ob_res = await bot.request(ob_action, ob_params)
                     except Exception:
                         ob_res = None
-                    raw_list = ob_res.get("messages") if isinstance(ob_res, dict) else []
+                    raw_list = [m for m in (ob_res.get("messages") if isinstance(ob_res, dict) else []) if isinstance(m, dict)]
+                    if len(raw_list) >= 2:
+                        try:
+                            f_seq, l_seq = int(raw_list[0].get("message_seq") or 0), int(raw_list[-1].get("message_seq") or 0)
+                        except Exception:
+                            f_seq, l_seq = 0, 0
+                        try:
+                            f_ts, l_ts = int(raw_list[0].get("time") or 0), int(raw_list[-1].get("time") or 0)
+                        except Exception:
+                            f_ts, l_ts = 0, 0
+                        if (f_seq > 0 and l_seq > 0 and f_seq > l_seq) or (
+                            (f_seq <= 0 or l_seq <= 0) and f_ts > 0 and l_ts > 0 and f_ts > l_ts
+                        ):
+                            raw_list.reverse()
                     if raw_list:
                         from app.adapters.qq_onebot.media import summarize_segment_list
                         from app.guard.content_firewall import ContentFirewall
@@ -531,8 +553,6 @@ def build_history_handlers(env):
                         fw = firewall or ContentFirewall(config)
                         ob_items: list[dict[str, Any]] = []
                         for raw in raw_list:
-                            if not isinstance(raw, dict):
-                                continue
                             sender = raw.get("sender") or {}
                             sid_u = str(sender.get("user_id") or raw.get("user_id") or "")
                             is_me = bool(config.app.onebot.account_id and sid_u == config.app.onebot.account_id)

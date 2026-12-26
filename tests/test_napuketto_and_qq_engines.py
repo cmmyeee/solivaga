@@ -524,3 +524,544 @@ def test_export_public_repo_passes_audit_and_honors_version(tmp_path: Path):
     assert res["audit"]["large_files"] == []
     assert 'version = "1.2.99"' in (out_dir / "pyproject.toml").read_text(encoding="utf-8")
     assert "v1.2.99.zip" in (out_dir / "README.md").read_text(encoding="utf-8")
+
+
+def test_napuketto_launch_auto_falls_back_to_qr_only_on_quick_login_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """When quickLoginWithUin fails with 快速登录未获确认, launch() must auto-retry with NAPUKETTO_QR_ONLY=1."""
+    import subprocess
+    from app.adapters.napuketto import NapukettoService
+
+    cfg = ConfigManager(tmp_path)
+    npk_root = _make_fake_napuketto(tmp_path / "npk")
+    cfg.app.plugins.napuketto.install_dir = str(npk_root)
+    cfg.app.plugins.napuketto.qq_uin = "2000123456"
+    svc = NapukettoService(cfg)
+
+    monkeypatch.setattr(svc, "resolve_node", lambda _root=None: ("node", "v24.16.0", True))
+    monkeypatch.setattr(svc, "ensure_config", lambda _root=None, validate=False: npk_root / "data" / "napuketto.toml")
+    monkeypatch.setattr(svc, "stop", lambda: {"ok": True, "stopped": True})
+    monkeypatch.setattr(svc, "_onebot_http_health", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        svc,
+        "_read_runtime_processes",
+        lambda _droot, _uin: {"serve_pid": 0, "serve_alive": False, "qq_pid": 0, "qq_alive": False},
+    )
+    monkeypatch.setattr("app.adapters.napuketto.time.sleep", lambda _s: None)
+
+    seen_envs: list[dict[str, str]] = []
+    droot = svc.data_root(npk_root)
+
+    class _FakeProc:
+        def __init__(self, pid: int, rc: int | None):
+            self.pid = pid
+            self._rc = rc
+
+        def poll(self) -> int | None:
+            return self._rc
+
+    def fake_popen(cmd, **kw):
+        env = dict(kw.get("env") or {})
+        seen_envs.append(env)
+        stdout_fh = kw.get("stdout")
+        if len(seen_envs) == 1:
+            # First run (normal quick-login): simulate bootstrap rejection & rc=1
+            if stdout_fh is not None:
+                stdout_fh.write(b"[self-host] bootstrap \xe5\xa4\xb1\xe8\xb4\xa5: \xe5\xbf\xab\xe9\x80\x9f\xe7\x99\xbb\xe5\xbd\x95\xe6\x9c\xaa\xe8\x8e\xb7\xe7\xa1\xae\xe8\xae\xa4\n")
+                stdout_fh.flush()
+            return _FakeProc(1001, 1)
+        # Second run (auto fallback with NAPUKETTO_QR_ONLY=1): write fresh QR png
+        qr_file = droot / "2000123456" / "cache" / "qr" / "qrcode.png"
+        qr_file.parent.mkdir(parents=True, exist_ok=True)
+        qr_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"Z" * 200)
+        return _FakeProc(1002, None)
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+    res = svc.launch()
+    assert len(seen_envs) == 2
+    assert "NAPUKETTO_QR_ONLY" not in seen_envs[0]
+    assert seen_envs[1].get("NAPUKETTO_QR_ONLY") == "1"
+    assert res["ok"] is True
+    assert res["qr_needed"] is True
+    assert res["qr_fallback_used"] is True
+    assert res["pid"] == 1002
+
+    # Explicit qr_only=True passes NAPUKETTO_QR_ONLY=1 on the very first attempt
+    seen_envs.clear()
+
+    def fake_popen_qr(cmd, **kw):
+        env = dict(kw.get("env") or {})
+        seen_envs.append(env)
+        qr_file = droot / "2000123456" / "cache" / "qr" / "qrcode.png"
+        qr_file.parent.mkdir(parents=True, exist_ok=True)
+        qr_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"W" * 200)
+        os.utime(qr_file, (time.time() + 10, time.time() + 10))
+        return _FakeProc(1003, None)
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen_qr)
+    res2 = svc.launch(qr_only=True)
+    assert len(seen_envs) == 1
+    assert seen_envs[0].get("NAPUKETTO_QR_ONLY") == "1"
+    assert res2["ok"] is True and res2["qr_needed"] is True
+
+
+def _write_fake_releases(root: Path, *, plat: str, arch: str) -> None:
+    rel_file = root / "node_modules" / "@napuketto" / "loader" / "releases.json"
+    rel_file.parent.mkdir(parents=True, exist_ok=True)
+    rel_file.write_text(
+        json.dumps({
+            "schema": 2,
+            "known": [
+                {"version": "9.9.33-51802", "platform": plat, "arch": arch, "url": "https://example.invalid/old.exe", "sha256": "0" * 64, "appid": 0, "source": "official"},
+                {"version": "9.9.38-55723", "platform": plat, "arch": arch, "url": "https://example.invalid/new.exe", "sha256": "1" * 64, "appid": 0, "source": "official"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+
+def _write_fake_managed_qq(droot: Path, version: str, *, plat: str, arch: str) -> Path:
+    target = droot / "qq-files" / f"{plat}-{arch}" / version
+    app_dir = target / "versions" / version / "resources" / "app"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    (app_dir / "wrapper.node").write_bytes(b"FAKEWRAPPER")
+    (app_dir / "major.node").write_bytes(b"FAKEMAJOR")
+    (target / "runtime-inventory.sha256").write_text("deadbeef", encoding="utf-8")
+    return target
+
+
+def test_napuketto_qq_artifact_outdated_warning_and_managed_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Outdated local QQ must warn in detect()/doctor(), while use_managed_qq=True isolates via NAPUKETTO_QQ_FILES."""
+    import subprocess
+    from app.adapters.napuketto import NapukettoService, _qq_platform_arch, parse_qq_version
+
+    assert parse_qq_version("9.9.25-40000") < parse_qq_version("9.9.33-51802") < parse_qq_version("9.9.38-55723")
+    plat, arch = _qq_platform_arch()
+
+    npk_root = _make_fake_napuketto(tmp_path / "npk")
+    _write_fake_releases(npk_root, plat=plat, arch=arch)
+
+    cm = ConfigManager(tmp_path)
+    cfg = cm.app.model_copy(deep=True)
+    cfg.plugins.napuketto.install_dir = str(npk_root)
+    cfg.plugins.napuketto.qq_uin = "2000123456"
+    cm.save_app(cfg)
+
+    svc = NapukettoService(cm)
+    svc.resolve_node = lambda _root=None: ("/fake/node", "v24.16.0", True)  # type: ignore[method-assign]
+    svc._qq_running_pids = lambda: []  # type: ignore[method-assign]
+    monkeypatch.setattr("app.adapters.napuketto._port_open", lambda *a, **kw: False)
+    monkeypatch.setattr(
+        NapukettoService,
+        "_probe_local_qq_install",
+        classmethod(lambda cls, explicit="": {
+            "found": True,
+            "version": "9.9.25-40000",
+            "install_dir": r"C:\OldQQ",
+            "wrapper_path": r"C:\OldQQ\versions\9.9.25-40000\resources\app\wrapper.node",
+        }),
+    )
+
+    # 1) Old local QQ -> detect() flags outdated + doctor() appends qq-version-compat warn
+    info = svc.detect()
+    assert info["qq_artifact"]["status"] == "outdated"
+    assert info["qq_artifact"]["active_version"] == "9.9.25-40000"
+    assert info["qq_artifact"]["min_known_version"] == "9.9.33-51802"
+    assert info["qq_artifact"]["recommended_version"] == "9.9.38-55723"
+    assert any("低于 Napuketto 已知最低兼容版本" in s for s in info["issues"])
+
+    fake_doc_json = json.dumps({
+        "status": "pass",
+        "summary": {"pass": 1, "warn": 0, "fail": 0},
+        "checks": [{"group": "runtime", "id": "node-version", "status": "pass", "message": "Node OK"}],
+    })
+    doc_envs: list[dict[str, str]] = []
+
+    def fake_run(cmd, **kw):
+        doc_envs.append(dict(kw.get("env") or {}))
+        return SimpleNamespace(returncode=0, stdout=fake_doc_json, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    doc = svc.doctor()
+    assert doc["status"] == "warn"
+    assert any(c["id"] == "qq-version-compat" and c["status"] == "warn" for c in doc["checks"])
+    assert "NAPUKETTO_QQ_FILES" not in doc_envs[-1]
+
+    # 2) Enable use_managed_qq WITHOUT cache -> managed_missing blocks launch clearly
+    cfg2 = cm.app.model_copy(deep=True)
+    cfg2.plugins.napuketto.use_managed_qq = True
+    cm.save_app(cfg2)
+    monkeypatch.setattr(svc, "ensure_config", lambda _root=None, validate=False: npk_root / "data" / "napuketto.toml")
+    assert svc.detect()["qq_artifact"]["status"] == "managed_missing"
+    with pytest.raises(RuntimeError, match="下载推荐 QQ 构件"):
+        svc.launch()
+
+    # 3) Populate managed cache -> status=ok, source=managed, doctor & launch inject NAPUKETTO_QQ_FILES
+    droot = svc.data_root(npk_root)
+    managed_dir = _write_fake_managed_qq(droot, "9.9.38-55723", plat=plat, arch=arch)
+    info_m = svc.detect()
+    assert info_m["qq_artifact"]["status"] == "ok"
+    assert info_m["qq_artifact"]["source"] == "managed"
+    assert info_m["qq_artifact"]["active_version"] == "9.9.38-55723"
+    assert info_m["qq_artifact"]["managed_ready"] is True
+
+    doc_m = svc.doctor()
+    assert doc_m["status"] == "pass"
+    assert doc_envs[-1].get("NAPUKETTO_QQ_FILES") == str(managed_dir)
+
+    seen_launch_envs: list[dict[str, str]] = []
+    monkeypatch.setattr(svc, "stop", lambda: {"ok": True, "stopped": True})
+    monkeypatch.setattr(svc, "_onebot_http_health", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        svc,
+        "_read_runtime_processes",
+        lambda _dr, _u: {"serve_pid": 0, "serve_alive": False, "qq_pid": 0, "qq_alive": False},
+    )
+    monkeypatch.setattr("app.adapters.napuketto.time.sleep", lambda _s: None)
+
+    class _Proc:
+        pid = 5555
+        def poll(self):
+            return None
+
+    def fake_popen(cmd, **kw):
+        seen_launch_envs.append(dict(kw.get("env") or {}))
+        qr_file = droot / "2000123456" / "cache" / "qr" / "qrcode.png"
+        qr_file.parent.mkdir(parents=True, exist_ok=True)
+        qr_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"M" * 200)
+        os.utime(qr_file, (time.time() + 10, time.time() + 10))
+        return _Proc()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    lres = svc.launch(qr_only=True)
+    assert lres["ok"] is True
+    assert seen_launch_envs[-1].get("NAPUKETTO_QQ_FILES") == str(managed_dir)
+
+
+@pytest.mark.asyncio
+async def test_napuketto_qq_update_background_job_and_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """POST /api/qq/engine/qq-update runs `napuketto qq update` in background and auto-enables use_managed_qq."""
+    import io
+    import subprocess
+    from app.adapters.napuketto import _qq_platform_arch
+
+    plat, arch = _qq_platform_arch()
+    npk_root = _make_fake_napuketto(tmp_path / "napuketto")
+    _write_fake_releases(npk_root, plat=plat, arch=arch)
+
+    rt = SoulFlowRuntime(tmp_path)
+    await rt.start()
+    try:
+        cfg = rt.config.app.model_copy(deep=True)
+        cfg.onebot.engine_mode = "napuketto"
+        cfg.plugins.napuketto.install_dir = str(npk_root)
+        cfg.plugins.napuketto.qq_uin = "2000123456"
+        cfg.plugins.napuketto.use_managed_qq = False
+        rt.config.save_app(cfg)
+
+        rt.napuketto.resolve_node = lambda _root=None: ("/fake/node", "v24.16.0", True)  # type: ignore[method-assign]
+        droot = rt.napuketto.data_root(npk_root)
+        seen_cmds: list[list[str]] = []
+
+        class _FakeUpdateProc:
+            def __init__(self):
+                self.stdout = io.StringIO("下载 QQ 官方安装包 9.9.38-55723…\nQQ 原生文件就绪：缓存版本 9.9.38-55723\n")
+                self._rc = 0
+
+            def wait(self, timeout=None):
+                _write_fake_managed_qq(droot, "9.9.38-55723", plat=plat, arch=arch)
+                return self._rc
+
+            def poll(self):
+                return self._rc
+
+            def kill(self):
+                pass
+
+        def fake_popen(cmd, **kw):
+            seen_cmds.append(list(cmd))
+            return _FakeUpdateProc()
+
+        monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+        app = create_app(rt)
+        headers = {"X-SF-Token": app.state.console_token}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:9300", headers=headers) as client:
+            # Non-napuketto mode rejected
+            bad = await client.post("/api/qq/engine/qq-update", json={"mode": "external"})
+            assert bad.status_code == 400
+
+            resp = await client.post("/api/qq/engine/qq-update", json={"mode": "napuketto", "enable_after": True})
+            assert resp.status_code == 200
+            assert resp.json()["ok"] is True
+
+            # Wait briefly for daemon thread to finish
+            for _ in range(40):
+                st = rt.napuketto.qq_update_status()
+                if not st["running"]:
+                    break
+                time.sleep(0.05)
+
+            final = rt.napuketto.qq_update_status()
+            assert final["status"] == "done"
+            assert final["version"] == "9.9.38-55723"
+            assert final["auto_enabled"] is True
+            assert rt.config.app.plugins.napuketto.use_managed_qq is True
+            assert seen_cmds and seen_cmds[-1][-2:] == ["qq", "update"]
+    finally:
+        await rt.stop(stop_anchor=False)
+
+
+def test_napuketto_native_media_patch_and_kernel_reply_patch(tmp_path: Path):
+    """Fix #2 + #3b: nativeMediaPatch defaults to true in napuketto.toml, and kernel replyToCanonical patch is idempotent."""
+    cm = ConfigManager(tmp_path)
+    cfg = cm.app.model_copy(deep=True)
+    cfg.plugins.napuketto.qq_uin = "2000123456"
+    cm.save_app(cfg)
+    svc = NapukettoService(cm)
+    assert "nativeMediaPatch = true" in svc.render_toml()
+
+    cfg.plugins.napuketto.native_media_patch = False
+    cm.save_app(cfg)
+    assert "nativeMediaPatch = false" in svc.render_toml()
+
+    # Kernel v1.0.1 replyToCanonical synthetic sourceMsgIdInRecords patch
+    npk_root = _make_fake_napuketto(tmp_path / "npk")
+    kernel_js = npk_root / "node_modules" / "@napuketto" / "kernel" / "dist" / "index.mjs"
+    kernel_js.parent.mkdir(parents=True, exist_ok=True)
+    kernel_js.write_text(
+        "function replyToCanonical(reply, records) {\n"
+        "\tconst rawSeq = validReplyId(reply.replayMsgSeq);\n"
+        "\tconst directId = validReplyId(reply.replayMsgId) ?? validReplyId(reply.sourceMsgIdInRecords);\n"
+        "\tconst hitRecord = directId === void 0 ? findReplyRecord(records, rawSeq) : void 0;\n"
+        "\tconst messageId = directId ?? validReplyId(hitRecord?.msgId);\n"
+        "\treturn { type: 'reply', messageId: messageId ?? '', msgSeq: rawSeq };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    assert NapukettoService.ensure_kernel_reply_patch(npk_root) is True
+    patched = kernel_js.read_text(encoding="utf-8")
+    assert "solivaga-reply-seq-fix" in patched
+    assert "replayId ?? (rawSeq !== void 0 ? void 0" in patched
+    # Idempotent second call returns False
+    assert NapukettoService.ensure_kernel_reply_patch(npk_root) is False
+
+
+@pytest.mark.asyncio
+async def test_napuketto_ephemeral_msg_id_isolation_and_inbound_quote_image(tmp_path: Path):
+    """Fix #1, #2(file://), #3a(get_msg quote+image), #5(retcode=102 reply strip), #6(group_essence + poke gid=0)."""
+    from app.brain.focus_images import resolve_focus_images
+    from app.brain.quote_resolver import _fallback_resolve_quotes
+
+    rt = SoulFlowRuntime(tmp_path)
+    await rt.start()
+    try:
+        cfg = rt.config.app.model_copy(deep=True)
+        cfg.onebot.enabled = True
+        cfg.onebot.engine_mode = "napuketto"
+        cfg.onebot.account_id = "2000123456"
+        cfg.onebot.group_enabled = True
+        cfg.onebot.allowed_groups = ["90001"]
+        cfg.onebot.allowed_private_users = ["88001"]
+        rt.config.save_app(cfg)
+
+        adapter = rt.qq_adapter
+        adapter.online = True
+
+        # Prepare a local image inside allowed napuketto cache dir
+        img_file = tmp_path / "napuketto" / "data" / "2000123456" / "cache" / "quoted.png"
+        img_file.parent.mkdir(parents=True, exist_ok=True)
+        from PIL import Image
+        import io
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 32), (20, 120, 220)).save(buf, format="PNG")
+        img_file.write_bytes(buf.getvalue())
+
+        # Prevent HeartFlow LLM calls during ingress test
+        captured_events = []
+        orig_on_event = adapter.on_event
+
+        async def record_and_ingest(ev):
+            captured_events.append(ev)
+            await rt.streams.ingest_message(ev)
+
+        adapter.on_event = record_and_ingest
+
+        async def fake_request(action: str, params: dict, **_kw):
+            if action == "get_msg" and int(params.get("message_id") or 0) == 57:
+                return {
+                    "message_id": 57,
+                    "message_seq": 1004,
+                    "time": 1798290356,
+                    "sender": {"user_id": 88001, "nickname": "群友甲"},
+                    "message": [
+                        {"type": "image", "data": {"file": f"file:///{img_file.as_posix()}"}},
+                    ],
+                }
+            raise AssertionError(f"unexpected action {action} {params}")
+
+        adapter.request = fake_request  # type: ignore[method-assign]
+
+        # Session 1: message_id=1 arrives -> namespaced ob_n<tag>_1
+        tag1 = adapter._ob_session_tag
+        await adapter.handle_raw_event_for_test({
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 90001,
+            "user_id": 88001,
+            "message_id": 1,
+            "time": 1798290350,
+            "sender": {"user_id": 88001, "nickname": "群友甲"},
+            "message": [{"type": "text", "data": {"text": "第一轮消息"}}],
+        })
+        assert captured_events[-1].msg_id == f"ob_{tag1}_1"
+
+        # Session 1: bare reply to message_id=57 triggers get_msg + caches quoted image from file:// data.file
+        await adapter.handle_raw_event_for_test({
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 90001,
+            "user_id": 88001,
+            "message_id": 63,
+            "time": 1798290375,
+            "sender": {"user_id": 88001, "nickname": "群友甲"},
+            "message": [
+                {"type": "reply", "data": {"id": "57"}},
+                {"type": "at", "data": {"qq": "2000123456"}},
+                {"type": "text", "data": {"text": " 看这张图"}},
+            ],
+        })
+        ev_quote = captured_events[-1]
+        assert ev_quote.msg_id == f"ob_{tag1}_63"
+        assert f"[引用:ob_{tag1}_57 (群友甲)" in ev_quote.content_text
+        rq = (ev_quote.raw_meta or {}).get("resolved_quote") or {}
+        assert rq.get("msg_id") == f"ob_{tag1}_57"
+        assert "[图片#img_" in str(rq.get("content_text") or "")
+
+        # Verify quote_resolver + focus_images resolve the quoted image even though ob_<tag1>_57 wasn't in raw_messages
+        recent = await rt.streams.recent_messages("qq:group:90001", limit=10)
+        qmap: dict = {}
+        await _fallback_resolve_quotes([f"ob_{tag1}_57"], recent, qmap, rt.db, "qq:group:90001")
+        assert f"ob_{tag1}_57" in qmap
+        fi = resolve_focus_images(recent, len(recent) - 1, qmap)
+        assert fi.ids, "focus_images must attach the quoted image resolved via get_msg"
+
+        # Session 2 (simulating Napuketto restart -> cursor resets to 1!): MUST NOT collide with Session 1's msg_id=1
+        adapter._ob_session_tag = "nffffff"
+        assert adapter.extract_onebot_wire_id(f"ob_{tag1}_63") is None  # stale session ID rejected!
+        assert adapter.extract_onebot_wire_id("ob_nffffff_63") == "63"  # active session ID accepted!
+        await adapter.handle_raw_event_for_test({
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 90001,
+            "user_id": 88001,
+            "message_id": 1,
+            "time": 1798290400,
+            "sender": {"user_id": 88001, "nickname": "群友甲"},
+            "message": [{"type": "text", "data": {"text": "重启后的第1条"}}],
+        })
+        rows_after = await rt.streams.recent_messages("qq:group:90001", limit=10)
+        texts = [str(r["content_text"]) for r in rows_after]
+        assert "第一轮消息" in texts and "重启后的第1条" in texts
+
+        # Fix #6: group_essence notice + private poke with group_id=0
+        await adapter.handle_raw_event_for_test({
+            "post_type": "notice",
+            "notice_type": "group_essence",
+            "sub_type": "add",
+            "group_id": 90001,
+            "sender_id": 88001,
+            "message_id": 1,
+            "time": 1798290410,
+        })
+        assert "设为群精华" in captured_events[-1].content_text
+
+        await adapter.handle_raw_event_for_test({
+            "post_type": "notice",
+            "notice_type": "notify",
+            "sub_type": "poke",
+            "group_id": 0,
+            "user_id": 88001,
+            "target_id": 2000123456,
+            "time": 1798290415,
+        })
+        assert captured_events[-1].stream_id == "qq:private:88001"
+        assert captured_events[-1].is_poke is True
+
+        # Fix #5: send_message and send_meme retry without reply on Napuketto retcode=102
+        sent_calls: list[list[dict]] = []
+
+        async def flaky_send(action: str, params: dict, **_kw):
+            segs = list(params.get("message") or [])
+            sent_calls.append(segs)
+            if segs and segs[0].get("type") == "reply":
+                raise RuntimeError("OneBot 操作失败 (retcode=102): 消息 63 不存在或已被撤回")
+            return {"message_id": 77}
+
+        adapter.request = flaky_send  # type: ignore[method-assign]
+        adapter._last_send_ts = 0.0
+        r_msg = await adapter.send_message("qq:group:90001", "你好", reply_to_msg_id="ob_nffffff_63")
+        assert r_msg.ok is True and r_msg.message_id == "ob_nffffff_77"
+        assert len(sent_calls) == 2 and sent_calls[0][0]["type"] == "reply" and sent_calls[1][0]["type"] == "text"
+
+        sent_calls.clear()
+        adapter._last_send_ts = 0.0
+        r_meme = await adapter.send_meme("qq:group:90001", buf.getvalue(), mime="image/png", reply_to_msg_id="ob_nffffff_63")
+        assert r_meme.ok is True and r_meme.message_id == "ob_nffffff_77"
+        assert len(sent_calls) == 2 and sent_calls[0][0]["type"] == "reply" and sent_calls[1][0]["type"] == "image"
+
+        # Stale cross-session reply ID is skipped immediately (no failed first attempt)
+        sent_calls.clear()
+        adapter._last_send_ts = 0.0
+        r_stale = await adapter.send_message("qq:group:90001", "跨重启消息", reply_to_msg_id=f"ob_{tag1}_63")
+        assert r_stale.ok is True and len(sent_calls) == 1 and sent_calls[0][0]["type"] == "text"
+
+        adapter.on_event = orig_on_event
+    finally:
+        await rt.stop(stop_anchor=False)
+
+
+@pytest.mark.asyncio
+async def test_onebot_history_normalizes_newest_first_napuketto_order(tmp_path: Path):
+    """Fix #4: qq_read_history must normalize Napuketto's newest-first array to oldest->newest."""
+    from app.guard.content_firewall import ContentFirewall
+    from app.plugins.qq_tools import register_qq_tools
+    from app.plugins.registry import ToolContext, ToolRegistry
+
+    cm = ConfigManager(tmp_path)
+    reg = ToolRegistry()
+
+    class _FakeBot:
+        online = True
+
+        def friend_name(self, uid: str) -> str:
+            return ""
+
+        async def request(self, action: str, params: dict):
+            assert action == "get_friend_msg_history"
+            # Napuketto returns newest-first (seq 1011 -> 1009)
+            return {
+                "messages": [
+                    {"message_id": 68, "message_seq": 1011, "time": 1798290419, "sender": {"user_id": 88001, "nickname": "A"}, "message": [{"type": "text", "data": {"text": "最新一条"}}]},
+                    {"message_id": 65, "message_seq": 1010, "time": 1798290381, "sender": {"user_id": 88001, "nickname": "A"}, "message": [{"type": "text", "data": {"text": "中间一条"}}]},
+                    {"message_id": 60, "message_seq": 1009, "time": 1798290370, "sender": {"user_id": 88001, "nickname": "A"}, "message": [{"type": "text", "data": {"text": "最旧一条"}}]},
+                ]
+            }
+
+    register_qq_tools(
+        reg,
+        config=cm,
+        firewall=ContentFirewall(cm),
+        get_onebot=lambda: _FakeBot(),
+        recent_mentions={},
+        pending_approvals={},
+    )
+    ctx = ToolContext(stream_id="qq:private:88001", platform="qq", chat_type="private", sender_uid="88001", person_id="p1", is_owner=True)
+    res = await reg.execute("qq_read_history", {"count": 10}, ctx)
+    assert res["ok"] is True
+    assert res["oldest_seq"] == "1009"
+    assert [m["text"] for m in res["messages"]] == ["最旧一条", "中间一条", "最新一条"]

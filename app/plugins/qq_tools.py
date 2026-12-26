@@ -76,11 +76,29 @@ def register_qq_tools(
             params["message_seq"] = int(s) if s.lstrip("-").isdigit() else s
 
         res = await bot.request(action, params)
-        raw_list = res.get("messages") if isinstance(res, dict) else []
+        raw_list = [m for m in (res.get("messages") if isinstance(res, dict) else []) if isinstance(m, dict)]
+        # Normalize history ordering to chronological ascending (oldest -> newest):
+        # Napuketto returns newest-first while Anchor/NapCat return oldest-first.
+        if len(raw_list) >= 2:
+            def _ord_key(m: dict[str, Any]) -> tuple[int, int]:
+                try:
+                    seq_n = int(m.get("message_seq") or 0)
+                except Exception:
+                    seq_n = 0
+                try:
+                    ts_n = int(m.get("time") or 0)
+                except Exception:
+                    ts_n = 0
+                return (seq_n, ts_n)
+
+            first_seq, first_ts = _ord_key(raw_list[0])
+            last_seq, last_ts = _ord_key(raw_list[-1])
+            if (first_seq > 0 and last_seq > 0 and first_seq > last_seq) or (
+                (first_seq <= 0 or last_seq <= 0) and first_ts > 0 and last_ts > 0 and first_ts > last_ts
+            ):
+                raw_list.reverse()
         formatted: list[dict[str, Any]] = []
-        for raw in raw_list or []:
-            if not isinstance(raw, dict):
-                continue
+        for raw in raw_list:
             sender = raw.get("sender") or {}
             sid = str(sender.get("user_id") or raw.get("user_id") or "")
             is_me = bool(config.app.onebot.account_id and sid == config.app.onebot.account_id)

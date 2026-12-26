@@ -355,6 +355,11 @@ def build_beta(
     elif engine == "napuketto":
         if napuketto_src is not None:
             _copy_napuketto(napuketto_src, user_data / "napuketto")
+            try:
+                from app.adapters.napuketto import NapukettoService
+                NapukettoService.ensure_kernel_reply_patch(user_data / "napuketto")
+            except Exception:
+                pass
             bundled_napuketto = True
         else:
             (user_data / "napuketto" / "data").mkdir(parents=True, exist_ok=True)

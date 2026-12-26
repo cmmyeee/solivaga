@@ -92,6 +92,72 @@ class QQOneBotAdapter:
         self._send_lock = asyncio.Lock()
         self._last_send_ts = 0.0
         self._last_steal_ts = 0.0
+        # Napuketto's MessageUnique resets cursor=1 on every restart; isolate ephemeral IDs per boot
+        # (`ob_n<6hex>_<id>`) so raw_messages INSERT OR IGNORE never silently drops messages after restart.
+        self._ob_session_tag: str = f"n{uuid.uuid4().hex[:6]}"
+        self._ob_boot_key: str = ""
+        self._use_ephemeral_ids: bool = False
+        self._backend_app_name: str = ""
+
+    def _should_namespace_msg_id(self) -> bool:
+        if self._use_ephemeral_ids:
+            return True
+        return str(getattr(self.config.app.onebot, "engine_mode", "") or "").strip().lower() == "napuketto"
+
+    def _probe_napuketto_boot_key(self) -> str:
+        """Read current Napuketto runtime (pid, startedAt) if local, to preserve tag across brief WS reconnects."""
+        try:
+            npk_cfg = getattr(getattr(self.config.app, "plugins", None), "napuketto", None)
+            data_dir = str(getattr(npk_cfg, "data_dir", "") or "").strip() if npk_cfg is not None else ""
+            if data_dir:
+                droot = Path(data_dir)
+                droot = droot if droot.is_absolute() else self.config.resolve_path(droot)
+            else:
+                droot = Path(getattr(self.config, "napuketto_dir", self.config.root_dir / "napuketto")) / "data"
+            sup = droot / "supervisor.json"
+            if sup.is_file():
+                j = json.loads(sup.read_text(encoding="utf-8-sig"))
+                if isinstance(j, dict) and j.get("pid"):
+                    return f"sup:{j.get('pid')}:{j.get('startedAt') or ''}"
+            uin = str((getattr(npk_cfg, "qq_uin", "") if npk_cfg else "") or self.config.app.onebot.account_id or "").strip()
+            if uin and (droot / uin / "runtime.json").is_file():
+                j = json.loads((droot / uin / "runtime.json").read_text(encoding="utf-8-sig"))
+                if isinstance(j, dict) and j.get("pid"):
+                    return f"acct:{j.get('pid')}:{j.get('startedAt') or ''}"
+        except Exception:
+            pass
+        return ""
+
+    def format_onebot_msg_id(self, raw_id: str) -> str:
+        """Normalize a OneBot wire message_id into a DB-safe `ob_...` ID (session-scoped for Napuketto)."""
+        s = str(raw_id or "").strip()
+        if not s:
+            return ""
+        bare = s[3:] if s.startswith("ob_") else s
+        if re.fullmatch(r"n[0-9a-f]{6}_\d+", bare):
+            return f"ob_{bare}"
+        if self._should_namespace_msg_id() and bare.isdigit():
+            return f"ob_{self._ob_session_tag}_{bare}"
+        return f"ob_{bare}"
+
+    def extract_onebot_wire_id(self, msg_id: str) -> str | None:
+        """Extract numeric OneBot wire message_id if valid for the active backend session; else None."""
+        s = str(msg_id or "").strip()
+        if not s:
+            return None
+        bare = s[3:] if s.startswith("ob_") else s
+        if bare.startswith(("poke_", "self_", "manual_", "recall_", "notice_")):
+            return None
+        m = re.fullmatch(r"(n[0-9a-f]{6})_(\d+)", bare)
+        if m:
+            # Session-namespaced Napuketto ID: ONLY valid within the exact same boot session.
+            return m.group(2) if m.group(1) == self._ob_session_tag else None
+        if bare.isdigit():
+            if self._should_namespace_msg_id() and int(bare) < 10_000_000:
+                # Un-namespaced small monotonic ID from before restart/upgrade -> do not send stale wire ID.
+                return None
+            return bare
+        return None
 
     def friend_name(self, user_id: str) -> str:
         return self.cache.friend_name(user_id)
@@ -332,6 +398,22 @@ class QQOneBotAdapter:
         if uid and not ob.account_id:
             ob.account_id = uid
         self.self_nickname = nick
+        # Detect Napuketto even in `external` mode via read-only `get_version_info`, and isolate ephemeral IDs per boot.
+        app_name = ""
+        try:
+            vinfo = await self.request("get_version_info", {}, handshake=True, timeout_sec=3.0)
+            if isinstance(vinfo, dict):
+                app_name = str(vinfo.get("app_name") or "").strip().lower()
+        except Exception:
+            app_name = ""
+        self._backend_app_name = app_name
+        is_npk = (str(getattr(ob, "engine_mode", "") or "").strip().lower() == "napuketto") or ("napuketto" in app_name)
+        self._use_ephemeral_ids = is_npk
+        if is_npk:
+            boot_key = self._probe_napuketto_boot_key()
+            if not boot_key or boot_key != self._ob_boot_key:
+                self._ob_boot_key = boot_key
+                self._ob_session_tag = f"n{uuid.uuid4().hex[:6]}"
         self.online = True
         self.status = "online"
         self.last_error = ""
@@ -469,11 +551,12 @@ class QQOneBotAdapter:
                 if self_id and target and target != self_id:
                     return
                 gid = str(payload.get("group_id") or "").strip()
-                if gid:
+                if gid and gid != "0":
                     if not ob.group_enabled or (ob.allowed_groups and gid not in ob.allowed_groups):
                         return
                     stream_id, chat_type = f"qq:group:{gid}", "group"
                 else:
+                    gid = ""
                     if not uid or (ob.allowed_private_users and uid not in ob.allowed_private_users and uid not in ob.owner_ids):
                         return
                     stream_id, chat_type = f"qq:private:{uid}", "private"
@@ -518,11 +601,12 @@ class QQOneBotAdapter:
                 if self_id and op_id == self_id and uid == self_id:
                     return
                 gid = str(payload.get("group_id") or "").strip() if ntype == "group_recall" else ""
-                if gid:
+                if gid and gid != "0":
                     if not ob.group_enabled or (ob.allowed_groups and gid not in ob.allowed_groups):
                         return
                     stream_id, chat_type = f"qq:group:{gid}", "group"
                 else:
+                    gid = ""
                     if not uid or (ob.allowed_private_users and uid not in ob.allowed_private_users and uid not in ob.owner_ids):
                         return
                     stream_id, chat_type = f"qq:private:{uid}", "private"
@@ -539,7 +623,7 @@ class QQOneBotAdapter:
                     or sender_name
                 )
                 recalled_mid = str(payload.get("message_id") or "").strip()
-                norm_mid = recalled_mid if recalled_mid.startswith("ob_") else (f"ob_{recalled_mid}" if recalled_mid else "")
+                norm_mid = self.format_onebot_msg_id(recalled_mid) if recalled_mid else ""
                 if gid and op_id and op_id != uid:
                     base_note = f"[{op_name} 撤回了 {sender_name} 的一条消息"
                 else:
@@ -576,7 +660,7 @@ class QQOneBotAdapter:
             # 真人在群聊里能直接看到的群动态：改群名片、贴表情回应、入退群、他人被禁言、群精华、群文件、荣誉/头衔/运气王。
             # 这些事件以 passive_notice=True 静默记入上下文流，绝不触发快通道或复读机，但下次发言时她能像真人一样看到前情。
             gid_n = str(payload.get("group_id") or "").strip()
-            if gid_n and ob.group_enabled and (not ob.allowed_groups or gid_n in ob.allowed_groups):
+            if gid_n and gid_n != "0" and ob.group_enabled and (not ob.allowed_groups or gid_n in ob.allowed_groups):
                 stream_id = f"qq:group:{gid_n}"
                 chat_name = self.cache.group_name(gid_n)
                 who_name = (
@@ -604,7 +688,7 @@ class QQOneBotAdapter:
                         if isinstance(item, dict) and item.get("emoji_id")
                     ]
                     if emojis:
-                        mid_hint = f"(id=ob_{mid_l})" if mid_l else ""
+                        mid_hint = f"(id={self.format_onebot_msg_id(mid_l)})" if mid_l else ""
                         passive_txt = f"[群动态: {who_name} 给消息{mid_hint}贴了 {' '.join(emojis)}]"
                 elif ntype == "group_increase":
                     passive_txt = f"[群动态: {who_name} 加入了群聊]"
@@ -618,10 +702,10 @@ class QQOneBotAdapter:
                     else:
                         mins = max(1, round(dur_s / 60))
                         passive_txt = f"[群动态: {who_name} 被管理员禁言了 {mins} 分钟]"
-                elif ntype == "essence":
+                elif ntype in ("essence", "group_essence"):
                     mid_e = str(payload.get("message_id") or "").strip()
                     verb = "移出了群精华" if sub == "delete" else "设为群精华"
-                    passive_txt = f"[群动态: 一条消息{f'(id=ob_{mid_e})' if mid_e else ''}被{verb}]"
+                    passive_txt = f"[群动态: 一条消息{f'(id={self.format_onebot_msg_id(mid_e)})' if mid_e else ''}被{verb}]"
                 elif ntype == "group_upload":
                     fobj = payload.get("file") if isinstance(payload.get("file"), dict) else {}
                     fname = _clean_label(fobj.get("name"), max_len=40) or "未知文件"
@@ -712,10 +796,91 @@ class QQOneBotAdapter:
             parser = OneBotMediaParser(self.firewall, self_account_id=self_id)
             raw_msg = payload.get("message")
             raw_str = str(payload.get("raw_message") or "")
-            parsed = parser.parse_message(raw_msg, raw_str, name_resolver=lambda q: self.cache.friend_name(q) or self.cache.member_name(q))
+            parsed = parser.parse_message(
+                raw_msg,
+                raw_str,
+                name_resolver=lambda q: self.cache.friend_name(q) or self.cache.member_name(q),
+                id_formatter=self.format_onebot_msg_id,
+            )
+
+            # Standard OneBot v11 (Napuketto / NapCat / Lagrange) sends bare `reply` segments `{id}` without
+            # inline text/name/images. Fail-soft resolve via `get_msg` so quoted text and quoted images are visible.
+            content_text = parsed.text
+            resolved_quote_meta: dict[str, Any] | None = None
+            if parsed.reply_refs and self.online:
+                for ref in parsed.reply_refs[:1]:
+                    raw_qid = str(ref.get("raw_id") or "").strip()
+                    norm_qid = str(ref.get("norm_id") or "").strip()
+                    if not raw_qid.isdigit() or not norm_qid:
+                        continue
+                    if ref.get("has_text") and ref.get("has_name"):
+                        continue
+                    try:
+                        q_res = await self.request("get_msg", {"message_id": int(raw_qid)}, timeout_sec=3.5)
+                    except Exception:
+                        q_res = None
+                    if not isinstance(q_res, dict) or not q_res:
+                        continue
+                    q_sender_obj = q_res.get("sender") if isinstance(q_res.get("sender"), dict) else {}
+                    q_uid = str(q_sender_obj.get("user_id") or q_res.get("user_id") or "").strip()
+                    q_sender = (
+                        _clean_label(q_sender_obj.get("remark") or q_sender_obj.get("card") or q_sender_obj.get("nickname"))
+                        or (self.cache.friend_name(q_uid) if q_uid else "")
+                        or (self.cache.member_name(q_uid) if q_uid else "")
+                    )
+                    q_raw_msg = q_res.get("message") if q_res.get("message") is not None else (q_res.get("raw_message") or "")
+                    q_parsed = parser.parse_message(
+                        q_raw_msg,
+                        str(q_res.get("raw_message") or ""),
+                        name_resolver=lambda q: self.cache.friend_name(q) or self.cache.member_name(q),
+                        id_formatter=self.format_onebot_msg_id,
+                    )
+                    q_full_text = q_parsed.text
+                    if q_parsed.images:
+                        existing_imgs = (
+                            self.image_cache.find_by_msg_id(norm_qid)
+                            if (self.image_cache is not None and hasattr(self.image_cache, "find_by_msg_id"))
+                            else []
+                        )
+                        if existing_imgs:
+                            reuse_tags = [
+                                (f"[图片#{rec.image_id}|{rec.summary}]" if rec.summary else f"[图片#{rec.image_id}]")
+                                for rec in existing_imgs[:2]
+                            ]
+                            q_full_text = f"{q_full_text} {' '.join(reuse_tags)}".strip()
+                        else:
+                            q_img_notes: list[str] = []
+                            for q_img in q_parsed.images[:2]:
+                                q_note = await self._inspect_image_and_maybe_steal(
+                                    q_img,
+                                    is_group=is_group,
+                                    is_at_bot=parsed.is_at_bot,
+                                    stream_id=stream_id,
+                                    chat_type=chat_type,
+                                    msg_id=norm_qid,
+                                )
+                                if q_note:
+                                    q_img_notes.append(q_note)
+                            if q_img_notes:
+                                q_full_text = f"{q_full_text} {' '.join(q_img_notes)}".strip()
+
+                    q_snip = re.sub(r"\s+", " ", q_parsed.text or "").strip()[:110]
+                    old_tok = str(ref.get("token") or "")
+                    who_tag = f" ({q_sender})" if q_sender else ""
+                    new_tok = f"[引用:{norm_qid}{who_tag} “{q_snip}”]" if q_snip else f"[引用:{norm_qid}{who_tag}]"
+                    if old_tok and new_tok != old_tok and old_tok in content_text:
+                        content_text = content_text.replace(old_tok, new_tok, 1)
+                    if q_full_text:
+                        resolved_quote_meta = {
+                            "msg_id": norm_qid,
+                            "stream_id": stream_id,
+                            "sender_name": q_sender or (f"QQ{q_uid[-4:]}" if q_uid else "群友"),
+                            "is_self": 1 if (self_id and q_uid == self_id) else 0,
+                            "content_text": q_full_text,
+                            "created_at": int(q_res.get("time") or 0) * 1000,
+                        }
 
             # Lazy resolve unresolved @qq names in groups
-            content_text = parsed.text
             for at_item in parsed.at_targets:
                 target_qq = at_item["qq"]
                 if at_item["name"] == target_qq and is_group and self.online and self.cache.can_lookup_member(target_qq):
@@ -733,6 +898,7 @@ class QQOneBotAdapter:
                     except Exception:
                         pass
 
+            norm_msg_id = self.format_onebot_msg_id(msg_id)
             # Enrich incoming images with vision_describe + safe auto-steal stickers
             if parsed.images:
                 img_notes: list[str] = []
@@ -743,7 +909,7 @@ class QQOneBotAdapter:
                         is_at_bot=parsed.is_at_bot,
                         stream_id=stream_id,
                         chat_type=chat_type,
-                        msg_id=str(msg_id),
+                        msg_id=norm_msg_id,
                     )
                     if desc_note:
                         img_notes.append(desc_note if idx == 0 else desc_note)
@@ -755,8 +921,12 @@ class QQOneBotAdapter:
                 self._log("warn", f"入站消息正文为空已忽略 ({stream_id} msg={msg_id})")
                 return
 
+            raw_meta_out: dict[str, Any] = {**payload, "at_targets": list(parsed.at_targets)}
+            if resolved_quote_meta is not None:
+                raw_meta_out["resolved_quote"] = resolved_quote_meta
+
             ev = UnifiedMessageEvent(
-                msg_id=msg_id if msg_id.startswith("ob_") else f"ob_{msg_id}",
+                msg_id=norm_msg_id,
                 stream_id=stream_id,
                 platform="qq",
                 chat_type=chat_type,  # type: ignore[arg-type]
@@ -767,7 +937,7 @@ class QQOneBotAdapter:
                 is_owner=(uid in ob.owner_ids),
                 is_at_bot=parsed.is_at_bot,
                 content_text=content_text,
-                raw_meta={**payload, "at_targets": list(parsed.at_targets)},
+                raw_meta=raw_meta_out,
                 created_at=int(payload.get("time") or time.time()) * 1000,
             )
             await self.on_event(ev)
@@ -855,6 +1025,24 @@ class QQOneBotAdapter:
                     if s_dir:
                         p_dir = Path(s_dir)
                         allowed_roots.append((p_dir if p_dir.is_absolute() else self.config.resolve_path(p_dir)).resolve())
+                # Also allow QQNT's recorded globalPath from Napuketto qq-ready.json (e.g. custom drive Tencent Files)
+                try:
+                    d_raw = str(getattr(npk_cfg, "data_dir", "") or "").strip()
+                    npk_droot = (
+                        (Path(d_raw) if Path(d_raw).is_absolute() else self.config.resolve_path(Path(d_raw)))
+                        if d_raw
+                        else (Path(getattr(self.config, "napuketto_dir", repo_root / "napuketto")) / "data")
+                    )
+                    uin_k = str(getattr(npk_cfg, "qq_uin", "") or self.config.app.onebot.account_id or "").strip()
+                    if uin_k and (npk_droot / uin_k / "qq-ready.json").is_file():
+                        qrj = json.loads((npk_droot / uin_k / "qq-ready.json").read_text(encoding="utf-8-sig"))
+                        gp = str((qrj or {}).get("globalPath") or "").strip()
+                        if gp:
+                            gp_path = Path(gp).resolve()
+                            if any(part.lower() in ("tencent files", "nt_qq") for part in gp_path.parts):
+                                allowed_roots.append(gp_path.parent if gp_path.name.lower() == "global" else gp_path)
+                except Exception:
+                    pass
             import os as _os
 
             for env_k in ("ANCHOR_HOME", "NAPUKETTO_HOME", "APPDATA", "LOCALAPPDATA"):
@@ -883,17 +1071,26 @@ class QQOneBotAdapter:
         _allowed_exts = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".mp4", ".webm", ".mov"}
         url_err = ""
 
-        # Anchor sets `path` and `url: "file://<fp>"` when it has already downloaded the media to disk.
-        local_candidates: list[Path] = []
-        if path_val:
-            local_candidates.append(Path(path_val))
-        if url.startswith("file://"):
-            from urllib.parse import unquote
+        # Anchor sets `path` and `url: "file://<fp>"`; Napuketto sets local path or `file://<fp>` in `file`.
+        def _decode_local_ref(raw_ref: str) -> Path | None:
+            s = str(raw_ref or "").strip()
+            if not s:
+                return None
+            if s.startswith("file://"):
+                from urllib.parse import unquote
 
-            raw_local = unquote(url[len("file://"):])
-            if re.match(r"^/[A-Za-z]:", raw_local):
-                raw_local = raw_local[1:]
-            local_candidates.append(Path(raw_local))
+                raw_local = unquote(s[len("file://"):])
+                if re.match(r"^/[A-Za-z]:", raw_local):
+                    raw_local = raw_local[1:]
+                return Path(raw_local)
+            p = Path(s)
+            return p if p.is_absolute() else None
+
+        local_candidates: list[Path] = []
+        for raw_cand in (path_val, url if url.startswith("file://") else "", file_val):
+            decoded = _decode_local_ref(raw_cand)
+            if decoded is not None:
+                local_candidates.append(decoded)
         for cand in local_candidates:
             try:
                 if self._is_allowed_local_media_path(cand, _allowed_exts, ob.max_media_bytes):
@@ -1152,10 +1349,9 @@ class QQOneBotAdapter:
             return DeliveryReceipt(ok=False, error="QQ OneBot 未在线")
 
         segments: list[dict[str, Any]] = []
-        rid = str(reply_to_msg_id or "").strip()
-        raw_rid = rid[3:] if rid.startswith("ob_") else rid
-        if raw_rid and not raw_rid.startswith(("poke_", "self_", "manual_")) and raw_rid.isdigit():
-            segments.append({"type": "reply", "data": {"id": raw_rid}})
+        wire_rid = self.extract_onebot_wire_id(reply_to_msg_id)
+        if wire_rid:
+            segments.append({"type": "reply", "data": {"id": wire_rid}})
         uid_at = str(mention_uid or "").strip()
         if uid_at:
             segments.append({"type": "at", "data": {"qq": uid_at}})
@@ -1176,22 +1372,32 @@ class QQOneBotAdapter:
                 "auto_escape": True,
             })
 
+        def _can_retry_without_reply(exc: Exception) -> bool:
+            if not (segments and segments[0].get("type") == "reply"):
+                return False
+            if self.risk_breaker.is_tripped() or isinstance(exc, asyncio.TimeoutError):
+                return False
+            err_s = str(exc)
+            if any(tok in err_s for tok in ("未连接", "断开", "队列已满", "尚未连接")):
+                return False
+            return True
+
         async with self._send_lock:
             await self._pace_outbound()
             try:
                 try:
                     res = await _dispatch(segments)
                 except Exception as first_exc:
-                    # Stale/card/recalled reply_to_msg_id occasionally makes Anchor return retcode=100;
+                    # Stale/recalled/cross-session reply IDs fail with retcode=100 (Anchor), 102/999 (Napuketto), etc.;
                     # retry once without the reply prefix instead of dropping the whole message.
-                    if segments and segments[0].get("type") == "reply" and "retcode=100" in str(first_exc):
+                    if _can_retry_without_reply(first_exc):
                         res = await _dispatch(segments[1:])
                     else:
                         raise
                 mid = str((res or {}).get("message_id") or "")
                 if not mid or mid == "0":
                     return DeliveryReceipt(ok=False, error="协议端未返回有效消息 ID（状态不确定）")
-                return DeliveryReceipt(ok=True, message_id=f"ob_{mid}")
+                return DeliveryReceipt(ok=True, message_id=self.format_onebot_msg_id(mid))
             except Exception as exc:
                 return DeliveryReceipt(ok=False, error=self._format_exc_error(exc))
 
@@ -1255,29 +1461,43 @@ class QQOneBotAdapter:
             b64 = base64.b64encode(image_bytes).decode("ascii")
             file_arg = f"base64://{b64}"
         segments: list[dict[str, Any]] = []
-        rid = str(reply_to_msg_id or "").strip()
-        raw_rid = rid[3:] if rid.startswith("ob_") else rid
-        if raw_rid and not raw_rid.startswith(("poke_", "self_", "manual_")) and raw_rid.isdigit():
-            segments.append({"type": "reply", "data": {"id": raw_rid}})
+        wire_rid = self.extract_onebot_wire_id(reply_to_msg_id)
+        if wire_rid:
+            segments.append({"type": "reply", "data": {"id": wire_rid}})
         seg_data: dict[str, Any] = {"file": file_arg, "sub_type": 1}
         if summary:
             seg_data["summary"] = summary[:20]
         segments.append({"type": "image", "data": seg_data})
 
+        async def _dispatch_meme(segs: list[dict[str, Any]]) -> Any:
+            if stream_id.startswith("qq:group:"):
+                gid = stream_id.split("qq:group:", 1)[1]
+                return await self.request("send_group_msg", {"group_id": int(gid) if gid.isdigit() else gid, "message": segs})
+            uid = stream_id.split("qq:private:", 1)[1] if stream_id.startswith("qq:private:") else stream_id
+            return await self.request("send_private_msg", {"user_id": int(uid) if uid.isdigit() else uid, "message": segs})
+
         async with self._send_lock:
             await self._pace_outbound()
             try:
-                if stream_id.startswith("qq:group:"):
-                    gid = stream_id.split("qq:group:", 1)[1]
-                    res = await self.request("send_group_msg", {"group_id": int(gid) if gid.isdigit() else gid, "message": segments})
-                else:
-                    uid = stream_id.split("qq:private:", 1)[1] if stream_id.startswith("qq:private:") else stream_id
-                    res = await self.request("send_private_msg", {"user_id": int(uid) if uid.isdigit() else uid, "message": segments})
+                try:
+                    res = await _dispatch_meme(segments)
+                except Exception as first_exc:
+                    err_s = str(first_exc)
+                    can_retry = (
+                        bool(segments and segments[0].get("type") == "reply")
+                        and not self.risk_breaker.is_tripped()
+                        and not isinstance(first_exc, asyncio.TimeoutError)
+                        and not any(tok in err_s for tok in ("未连接", "断开", "队列已满", "尚未连接"))
+                    )
+                    if can_retry:
+                        res = await _dispatch_meme(segments[1:])
+                    else:
+                        raise
                 mid = str((res or {}).get("message_id") or "")
                 if not mid or mid == "0":
                     # 与 send_message 对齐：协议端没回有效 message_id = 状态不确定，不能当成功，
                     # 否则会为一条没发出去的表情包写 SELF 消息并清未读。
                     return DeliveryReceipt(ok=False, error="协议端未返回有效消息 ID（状态不确定）")
-                return DeliveryReceipt(ok=True, message_id=f"ob_{mid}")
+                return DeliveryReceipt(ok=True, message_id=self.format_onebot_msg_id(mid))
             except Exception as exc:
                 return DeliveryReceipt(ok=False, error=self._format_exc_error(exc))

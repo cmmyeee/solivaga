@@ -340,13 +340,15 @@ def summarize_forward_segment(data: dict[str, Any], firewall: ContentFirewall | 
 
 @dataclass
 class ParsedMessage:
-    """OneBot 入站消息解析结果，额外保留被@目标的昵称（at_targets）。"""
+    """OneBot 入站消息解析结果，额外保留被@目标的昵称（at_targets）与引用信息（reply_refs）。"""
 
     text: str = ""
     is_at_bot: bool = False
     images: list[dict[str, Any]] = field(default_factory=list)
     # 每个被@的人: {"qq": "QQ号", "name": "目标昵称"}；@我 / @全体成员 不计入
     at_targets: list[dict[str, str]] = field(default_factory=list)
+    # 每个被引用段: {"raw_id": "57", "norm_id": "ob_...", "has_text": bool, "has_name": bool, "token": "[引用:...]"}
+    reply_refs: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _parse_kv(raw: str) -> dict[str, str]:
@@ -370,9 +372,10 @@ class OneBotMediaParser:
         message: Any,
         raw_fallback: str = "",
         name_resolver: Callable[[str], str] | None = None,
+        id_formatter: Callable[[str], str] | None = None,
     ) -> tuple[str, bool, list[dict[str, Any]]]:
         """Returns (clean_text, is_at_bot, image_refs). 需要 at_targets 时用 parse_message。"""
-        parsed = self.parse_message(message, raw_fallback, name_resolver=name_resolver)
+        parsed = self.parse_message(message, raw_fallback, name_resolver=name_resolver, id_formatter=id_formatter)
         return parsed.text, parsed.is_at_bot, parsed.images
 
     def parse_message(
@@ -380,9 +383,18 @@ class OneBotMediaParser:
         message: Any,
         raw_fallback: str = "",
         name_resolver: Callable[[str], str] | None = None,
+        id_formatter: Callable[[str], str] | None = None,
     ) -> ParsedMessage:
-        """解析消息为 ParsedMessage；@段渲染成 [@昵称] 并收集到 at_targets。"""
+        """解析消息为 ParsedMessage；@段渲染成 [@昵称] 并收集到 at_targets / reply_refs。"""
         parsed = ParsedMessage()
+
+        def _fmt_ref_id(raw_rid: str) -> str:
+            clean = re.sub(r"[^A-Za-z0-9_.-]", "", str(raw_rid or "").strip())[:48]
+            if not clean:
+                return ""
+            if id_formatter is not None:
+                return str(id_formatter(clean) or f"ob_{clean}")
+            return clean if clean.startswith("ob_") else f"ob_{clean}"
 
         if isinstance(message, str):
             raw_str = message
@@ -419,8 +431,19 @@ class OneBotMediaParser:
                 if ctype == "xml":
                     return summarize_xml_card(kv.get("data"), self.firewall)
                 if ctype == "reply":
-                    rid = str(kv.get("id") or "").strip()
-                    return f"[引用:ob_{rid}]" if rid else "[回复消息]"
+                    rid = re.sub(r"[^A-Za-z0-9_.-]", "", str(kv.get("id") or "").strip())[:48]
+                    if rid:
+                        norm_rid = _fmt_ref_id(rid)
+                        tok = f"[引用:{norm_rid}]"
+                        parsed.reply_refs.append({
+                            "raw_id": rid,
+                            "norm_id": norm_rid,
+                            "has_text": False,
+                            "has_name": False,
+                            "token": tok,
+                        })
+                        return tok
+                    return "[回复消息]"
                 if ctype == "record":
                     return _format_record_segment(kv)
                 if ctype == "video":
@@ -496,10 +519,17 @@ class OneBotMediaParser:
                 qname = re.sub(r"[\[\]()（）]", "", _clean_card_field(data.get("name"), 24)).strip()
                 qtxt = _clean_card_field(self.firewall.sanitize_text(str(data.get("text") or ""), strip_all_urls=True), 110)
                 who_tag = f" ({qname})" if qname else ""
-                if ref_id and qtxt:
-                    parts.append(f"[引用:ob_{ref_id}{who_tag} “{qtxt}”]")
-                elif ref_id:
-                    parts.append(f"[引用:ob_{ref_id}{who_tag}]")
+                if ref_id:
+                    norm_ref = _fmt_ref_id(ref_id)
+                    tok = f"[引用:{norm_ref}{who_tag} “{qtxt}”]" if qtxt else f"[引用:{norm_ref}{who_tag}]"
+                    parsed.reply_refs.append({
+                        "raw_id": ref_id,
+                        "norm_id": norm_ref,
+                        "has_text": bool(qtxt),
+                        "has_name": bool(qname),
+                        "token": tok,
+                    })
+                    parts.append(tok)
                 else:
                     parts.append(f"[回复{who_tag} “{qtxt}”]" if qtxt else f"[回复消息{who_tag}]")
             elif stype == "image":

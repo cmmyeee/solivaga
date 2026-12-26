@@ -136,9 +136,9 @@ class ParseResult:
     retryable: bool = False
 
 
-_PLAIN_SILENT_RE = re.compile(r"^(?:\[?SILENT\]?|\[沉默\])[。\.!！\s]*$", re.IGNORECASE)
-_PLAIN_TO_RE = re.compile(r"^\[to\s*[:：]\s*#?(\d{1,20}|ob_[0-9A-Za-z_]+)\]\s*", re.IGNORECASE)
-_PLAIN_AT_RE = re.compile(r"^\[@([^\]\n]{1,32})\]\s*")
+_PLAIN_SILENT_RE = re.compile(r"^(?:[\[【]?SILENT[\]】]?|[\[【]沉默[\]】])[。\.!！\s]*$", re.IGNORECASE)
+_PLAIN_TO_RE = re.compile(r"^[\[【]to\s*[:：]\s*#?(\d{1,20}|ob_[0-9A-Za-z_]+)[\]】]\s*", re.IGNORECASE)
+_PLAIN_AT_RE = re.compile(r"^[\[【]@([^\]】\n]{1,32})[\]】]\s*")
 _PLAIN_HTML_BREAK_RE = re.compile(r"<\s*/?\s*(?:br|hr)\s*/?\s*>", re.IGNORECASE)
 _THINK_BLOCK_RE = re.compile(r"<think>([\s\S]*?)</think>", re.IGNORECASE)
 _STRAY_THINK_OPEN_RE = re.compile(r"^[\s\S]*?</think>\s*", re.IGNORECASE)
@@ -149,9 +149,9 @@ _PLAIN_COT_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _BARE_AT_SEP_CHARS = frozenset(" \t,，:：/!?！？。…~～")
-_PLAIN_MEME_RE = re.compile(r"\[meme\s*[:：]\s*([^\]\n]{1,40})\]", re.IGNORECASE)
-_PLAIN_MOOD_RE = re.compile(r"\[mood\s*[:：]\s*([^\]\n]{1,20})\]", re.IGNORECASE)
-_PLAIN_MEM_RE = re.compile(r"\[mem\s*[:：]\s*([^\]\n]{1,60})\]", re.IGNORECASE)
+_PLAIN_MEME_RE = re.compile(r"[\[【]meme\s*[:：]\s*([^\]】\n]{1,40})[\]】]", re.IGNORECASE)
+_PLAIN_MOOD_RE = re.compile(r"[\[【]mood\s*[:：]\s*([^\]】\n]{1,20})[\]】]", re.IGNORECASE)
+_PLAIN_MEM_RE = re.compile(r"[\[【]mem\s*[:：]\s*([^\]】\n]{1,60})[\]】]", re.IGNORECASE)
 _MEME_ID_RE = re.compile(r"^m_[0-9A-Za-z_-]{4,}$")
 _FAKE_TRANSCRIPT_LINE_RE = re.compile(
     r"^(?:\[#\d+\s+\d{2}:\d{2}\]\s*"

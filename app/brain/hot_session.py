@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -49,10 +50,27 @@ def estimate_message_tokens(msg: dict[str, Any]) -> int:
     return total
 
 
+def _lookup_image_summary(image_id: str, lookup: Callable[[str], str] | Mapping[str, str] | None) -> str:
+    """Best-effort one-line summary lookup, bounded to 90 chars for hot-history stubs."""
+    if lookup is None:
+        return ""
+    try:
+        raw = lookup(image_id) if callable(lookup) else lookup.get(image_id, "")
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    text = " ".join(str(raw).split())
+    if len(text) > 90:
+        text = text[:89].rstrip() + "…"
+    return text
+
+
 def sanitize_message_for_hot_history(
     msg: dict[str, Any],
     *,
     tool_commit_max_chars: int = 0,
+    image_summary_lookup: Callable[[str], str] | Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Normalize a committed turn message for multi-turn storage:
     1. Strip DeepSeek intra-turn `reasoning_content` (official multi-turn rule).
@@ -85,8 +103,15 @@ def sanitize_message_for_hot_history(
             if role == "tool":
                 text_chunks.append(_TOOL_IMG_STUB_TEXT)
             elif seen_img_ids:
-                id_tag = "、".join(f"#{i}" for i in seen_img_ids[:4])
-                text_chunks.append(f"[历史附图 {id_tag} 已看过，为省流略去原图；需重看细节可调 vision_read]")
+                stub_items = []
+                for iid in seen_img_ids[:4]:
+                    cap = _lookup_image_summary(iid, image_summary_lookup)
+                    stub_items.append(f"#{iid}({cap})" if cap else f"#{iid}")
+                id_tag = "；".join(stub_items)
+                text_chunks.append(
+                    f"[历史附图 {id_tag} 已看过，为省流略去原图；看清小字/细节调 vision_read，"
+                    "查梗图含义/认脸/出处调 search_image（query 留空最准）]"
+                )
             else:
                 text_chunks.append(_IMAGE_STUB_TEXT)
         out["content"] = "\n".join(text_chunks)
@@ -388,6 +413,7 @@ class HotSessionManager:
         mood_sig: str = "",
         expected_turn_count: int | None = None,
         expected_session_id: str = "",
+        image_summary_lookup: Callable[[str], str] | Mapping[str, str] | None = None,
     ) -> bool:
         """Commit a completed turn (`user` + `assistant/tool*` + final `assistant`) into the hot window."""
         if not self.is_enabled():
@@ -427,7 +453,7 @@ class HotSessionManager:
             self._sessions[stream_id] = sess
 
         tool_cap = int(self._cfg("hot_session_tool_commit_max_chars", 3200) or 0)
-        sess.messages.append(sanitize_message_for_hot_history(user_msg))
+        sess.messages.append(sanitize_message_for_hot_history(user_msg, image_summary_lookup=image_summary_lookup))
         for m in turn_exchange:
             sess.messages.append(sanitize_message_for_hot_history(m, tool_commit_max_chars=tool_cap))
         sess.last_active_ms = now

@@ -60,6 +60,61 @@ def test_sanitize_strips_reasoning_and_downgrades_images():
     assert clean_t["tool_call_id"] == "call_1"
     assert "历史工具附图已看过" in clean_t["content"]
 
+def test_hot_session_image_stub_preserves_summary_and_dual_tool_hint():
+    user_mm = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "这张图什么意思 [图片#img_abc12345]"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        ],
+    }
+    clean = sanitize_message_for_hot_history(
+        user_mm, image_summary_lookup={"img_abc12345": "黑白\n婴儿张嘴流口水特写"}
+    )
+    text = clean["content"]
+    assert "#img_abc12345(黑白 婴儿张嘴流口水特写)" in text
+    assert "vision_read" in text and "search_image" in text and "query 留空最准" in text
+    assert "data:image" not in text
+
+    # 过长速记折成单行并截到 90 字；查询抛异常时优雅退化，不抛错。
+    long_out = sanitize_message_for_hot_history(
+        user_mm, image_summary_lookup={"img_abc12345": "长" * 150}
+    )["content"]
+    cap = long_out.split("#img_abc12345(", 1)[1].split(")", 1)[0]
+    assert len(cap) == 90 and cap.endswith("…") and cap.count("长") == 89
+
+    def _boom(_image_id: str) -> str:
+        raise RuntimeError("lookup failed")
+
+    fallback = sanitize_message_for_hot_history(user_mm, image_summary_lookup=_boom)["content"]
+    assert "#img_abc12345" in fallback and "#img_abc12345(" not in fallback
+    assert "search_image" in fallback
+    plain = sanitize_message_for_hot_history(user_mm)["content"]
+    assert "#img_abc12345" in plain and "#img_abc12345(" not in plain
+
+    # 第二轮 commit 不得回改第一轮已提交消息（KV-Cache 前缀字节不变）
+    mgr = HotSessionManager(None)
+    sys_msg = {"role": "system", "content": "sys"}
+    sys_hash = hash_system_prompt("sys")
+    assert mgr.commit_turn(
+        "qq:group:1", chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg=user_mm, turn_exchange=[{"role": "assistant", "content": "看懂了"}],
+        last_msg_id="m1", seen_msg_ids=["m1"],
+        image_summary_lookup={"img_abc12345": "黑白婴儿张嘴流口水特写"},
+        now_ms=1_700_000_000_000,
+    ) is True
+    sess = mgr.get("qq:group:1")
+    assert sess is not None and "#img_abc12345(黑白婴儿张嘴流口水特写)" in sess.messages[1]["content"]
+    before = json.loads(json.dumps(sess.messages, ensure_ascii=False))
+    assert mgr.commit_turn(
+        "qq:group:1", chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg={"role": "user", "content": "再问一句"},
+        turn_exchange=[{"role": "assistant", "content": "接着回"}],
+        last_msg_id="m2", seen_msg_ids=["m2"],
+        image_summary_lookup={"img_abc12345": "黑白婴儿张嘴流口水特写"},
+        now_ms=1_700_000_010_000,
+    ) is True
+    assert sess.messages[: len(before)] == before
 
 def test_hot_session_micro_compaction_rollover_and_idle_expiry():
     # Default config: 7200s TTL (DeepSeek multi-hour disk KV cache) + unlimited turns (0) + 50,000 token cap

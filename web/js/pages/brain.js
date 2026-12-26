@@ -104,7 +104,7 @@ export async function renderBrain(root, ctx) {
               <label class="field"><span>私聊防抖等待 (ms)</span><input id="hf-private-debounce" type="number" value="${hf.private_debounce_ms ?? 1000}" /></label>
               <label class="field"><span>群聊 @ 防抖窗 (ms)</span><input id="hf-debounce" type="number" value="${hf.fast_debounce_ms ?? 2000}" /></label>
               <label class="field"><span>刚说完专注跟聊窗 (秒)</span><input id="hf-followup" type="number" value="${hf.focus_followup_sec ?? 40}" /></label>
-              <label class="field"><span>追问回复冷却 (秒)</span><input id="hf-followup-gap" type="number" min="0" step="1" value="${hf.followup_min_gap_sec ?? 15}" title="仅限制普通 followup：接话回复后多少秒内不再连续接话；@ 和叫名字不受限" /></label>
+              <label class="field"><span>追问回复冷却 (秒)</span><input id="hf-followup-gap" type="number" min="0" step="1" value="${hf.followup_min_gap_sec ?? 15}" title="普通 followup 的最小间隔：接话回复后多少秒内不再次接话；期间有人接话会顺延到冷却结束再处理，不丢弃；@ 和叫名字不受限" /></label>
               <label class="field"><span>Planner 单轮工具上限</span><input id="hf-max-steps" type="number" value="${hf.max_planner_tool_steps ?? 8}" /></label>
             </div>
           </div>

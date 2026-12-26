@@ -613,3 +613,66 @@ def test_will_continue_hot_parity_with_prepare_turn(tmp_path: Path):
     sess, handover = hm.prepare_turn("qq:group:77", chat_type="group", system_hash="hash_v1", recent_msg_ids=["m_10"], now_ms=stale_ts)
     assert sess is None
     assert handover != ""
+
+
+@pytest.mark.asyncio
+async def test_vision_read_returns_search_image_hint_on_direct_attach_and_vlm(tmp_path: Path):
+    from app.plugins.vision_tools import register_vision_tools
+
+    cfg = _make_cfg(tmp_path, with_deepseek=True)
+    cfg.app.plugins.vision.enabled = True
+    cfg.app.plugins.vision.windows_ocr_fallback = False
+    cfg.app.plugins.vision.multimodal_tool_output = True
+    cache = ImageCache(tmp_path / "ivcache")
+    rec = cache.save(_png_bytes(), "image/png", stream_id="qq:group:1", summary="蓝色方块测试图")
+
+    class _VisionRouter:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def is_ready(self, role: str) -> bool:
+            return True
+
+        async def complete(self, role: str, messages: list[dict[str, Any]], **kwargs: Any):
+            self.calls += 1
+            return SimpleNamespace(content="图里是一张蓝色方块，写着测试文字")
+
+    router = _VisionRouter()
+    reg = ToolRegistry()
+    vr = register_vision_tools(reg, config=cfg, cache=cache, router=router)
+    register_surf_tools(reg, config=cfg, firewall=ContentFirewall(cfg), image_cache=cache)
+    vctx = ToolContext(stream_id="qq:group:1", platform="qq", chat_type="group", sender_uid="1", person_id="p1")
+
+    direct = await vr.read(rec.image_id, ctx=vctx)
+    assert direct["ok"] is True and direct["mode"] == "direct_attach"
+    assert "search_image" in direct["hint"] and "query=''" in direct["hint"] and "vision_read" in direct["hint"]
+
+    attached = await vr.read(
+        rec.image_id,
+        ctx=ToolContext(
+            stream_id="qq:group:1", platform="qq", chat_type="group", sender_uid="1", person_id="p1",
+            attached_image_ids=[rec.image_id],
+        ),
+    )
+    assert attached["ok"] is True and attached["mode"] == "already_attached"
+    assert "search_image" in attached["hint"]
+
+    rec2 = cache.save(_png_bytes((20, 20, 20)), "image/png", stream_id="qq:group:1")
+    assert cache.summary_for(rec2.image_id) == ""
+    vlm = await vr.read(rec2.image_id, ctx=vctx)
+    assert vlm["ok"] is True and vlm["mode"] == "vlm"
+    assert "search_image" in vlm["hint"] and "vision_read" in vlm["hint"]
+    assert router.calls == 1
+
+    ocr = await vr.read(rec2.image_id, ctx=vctx, text_only=True)
+    assert ocr["ok"] is True and "hint" not in ocr
+    assert router.calls == 2
+
+    specs = {s.name: s for s in reg.list_specs()}
+    sd = specs["search_image"].description
+    vd = specs["vision_read"].description
+    assert "无字表情包" in sd and "抽象梗图" in sd and "认脸" in sd and "出处" in sd
+    assert "尽量留空最准" in sd
+    qdesc = specs["search_image"].parameters["properties"]["query"]["description"]
+    assert "留空" in qdesc and "带偏" in qdesc
+    assert "search_image" in vd and "细节" in vd and "OCR" in vd

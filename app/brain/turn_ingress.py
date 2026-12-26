@@ -75,6 +75,25 @@ def merge_pending_focus(
     merged.reverse()
     return merged
 
+
+def followup_debounce_delay(
+    base_delay_sec: float,
+    *,
+    now_ms: int,
+    last_followup_spoke_at: int,
+    min_gap_sec: int,
+) -> float:
+    """接话冷却期内的消息不丢弃：把防抖截止时间顺延到冷却结束之后。"""
+    gap_ms = max(0, int(min_gap_sec or 0)) * 1000
+    last_ms = int(last_followup_spoke_at or 0)
+    if gap_ms <= 0 or last_ms <= 0:
+        return float(base_delay_sec)
+    remaining_ms = gap_ms - (int(now_ms) - last_ms)
+    if remaining_ms <= 0:
+        return float(base_delay_sec)
+    return max(float(base_delay_sec), remaining_ms / 1000.0 + 0.15)
+
+
 import re
 _REPEAT_WINDOW_SEC = 90
 _REPEAT_MIN_CHARS = 2
@@ -405,17 +424,13 @@ class TurnIngressMixin:
             and (now_ms - stream.last_spoke_at) <= hf_cfg.focus_followup_sec * 1000
         )
         # 群聊被动接话节流：仅按客观节奏冷却（followup_min_gap_sec），不再用关键词正则硬猜「水贴」或「闭嘴」代模型决定内容。
-        followup_gap_ms = max(0, int(getattr(hf_cfg, "followup_min_gap_sec", 15) or 0)) * 1000
+        # 冷却期内到达的接话**不丢弃**：仍然入队，只把防抖尾巴顺延到冷却结束（旧逻辑会静默少回一轮）。
         last_fu_ms = int(self._last_followup_spoke_at.get(ev.stream_id, 0) or 0)
-        followup_cooling = bool(
-            followup_gap_ms > 0 and last_fu_ms > 0 and (now_ms - last_fu_ms) < followup_gap_ms
-        )
         in_followup = bool(
             recently_spoke
             and not is_known_bot
             and not (mentions_other and not ev.is_at_bot and not name_called)
             and bool(plain_no_tags)
-            and not followup_cooling
         )
 
         # 0-Token 复读机：群里好几个人同时刷同一句短话时跟着复读一遍（不花任何模型 token）
@@ -479,7 +494,13 @@ class TurnIngressMixin:
                 # 是否真在叫我由模型结合上下文自己判断。
                 trigger, delay_sec = "name_mention", hf_cfg.fast_debounce_ms / 1000.0
             else:
-                trigger, delay_sec = "followup", max(3.2, hf_cfg.fast_debounce_ms / 1000.0)
+                trigger = "followup"
+                delay_sec = followup_debounce_delay(
+                    max(3.2, hf_cfg.fast_debounce_ms / 1000.0),
+                    now_ms=now_ms,
+                    last_followup_spoke_at=last_fu_ms,
+                    min_gap_sec=int(getattr(hf_cfg, "followup_min_gap_sec", 15) or 0),
+                )
 
             old = self._debounce_tasks.pop(ev.stream_id, None)
             prev_meta = self._pending_direct_meta.get(ev.stream_id)

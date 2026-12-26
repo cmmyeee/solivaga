@@ -609,6 +609,11 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                         mood_sig=str(hot_meta_out.get("mood_sig") or ""),
                         expected_turn_count=hot_expected_turns,
                         expected_session_id=str(hot_sess.session_id) if hot_sess is not None else "",
+                        image_summary_lookup=(
+                            self.image_cache.summary_for
+                            if getattr(self, "image_cache", None) is not None and hasattr(self.image_cache, "summary_for")
+                            else None
+                        ),
                     )
 
                 async def _apply_mood_now() -> None:

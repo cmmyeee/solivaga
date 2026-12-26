@@ -199,7 +199,7 @@ class HeartFlowConfig(BaseModel):
         return s if s in ("", "none", "low", "high", "max") else ""
     # 默认关闭静态 dialogue_demos 注入，改用节奏色板 + 动态 <turn> 防回声自检，避免模型克隆固定两段式句型
     dialogue_demos_enabled: bool = False
-    # 群聊被动接话（非 @我）最小间隔秒数，防 7 秒连续抢答
+    # 群聊被动接话（非 @我）最小间隔秒数，防连续抢答；冷却窗口内到达的接话会顺延到结束后处理，不丢消息
     followup_min_gap_sec: int = 15
     # 轻量化 Agent 短期热窗口：活跃对话期间按 stream_id 维持原生多轮 messages[]（保工具结果与思路连贯 + KV-Cache 前缀锁死），
     # 超水位自动微压缩/滚动换窗，闲置超时/撤回/改配置自动清零重建；关闭后秒回退单轮无状态模式。

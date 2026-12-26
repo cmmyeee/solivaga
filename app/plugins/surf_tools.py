@@ -770,13 +770,20 @@ def register_surf_tools(
     registry.register(
         ToolSpec(
             name="search_image",
-            description="DeepSeek 官方搜图：传 image_id 以图搜图认角色/查出处/找原图（可选 region 框选局部和辅助 query），或只传 query 以文搜图。",
+            description=(
+                "DeepSeek 官方搜图：传 image_id 以图搜图——适合查无字表情包/抽象梗图的网络含义与嘲讽玩梗意图、"
+                "认角色/认脸、查出处或找原图（以图搜图时 query 尽量留空最准，别塞猜测词带偏；可选 region 框选局部）；"
+                "也可只传 query 以文搜图。"
+            ),
             parameters={
                 "type": "object",
                 "properties": {
                     "image_id": {"type": "string", "description": "聊天图片缓存编号（如 img_xxxxxxxx），用于以图搜图"},
                     "image_url": {"type": "string", "description": "公开图片链接（无 image_id 时可选）"},
-                    "query": {"type": "string", "description": "辅助搜索词（图文混搜）或以文搜图关键词"},
+                    "query": {
+                        "type": "string",
+                        "description": "仅在以文搜图或有明确限定词时填写；纯以图搜图（查梗图/认脸/出处）请留空，避免主观猜测词带偏搜索结果",
+                    },
                     "region": {"type": "string", "description": "可选局部框选，0~1 相对坐标 'x_min,y_min,x_max,y_max'"},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 8},
                 },

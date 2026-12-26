@@ -32,6 +32,11 @@ _SCENE_PROMPT = (
     "4. 用中文，最多 {max_chars} 字。"
 )
 
+_SEARCH_IMAGE_HINT = (
+    "如仍不认得图中人物/角色，或不确定该图作为网络梗图/表情包的含义与出处，请直接调用 "
+    "search_image(image_id=..., query='') 以图搜图，不要重复调 vision_read。"
+)
+
 _STORYBOARD_JARGON_RE = re.compile(
     r"(?:在|从)?\s*#?1\s*(?:到|至|-|~|～)\s*#?[2-6]\s*(?:帧|格)?(?:中|里)?[，,、：:]?\s*"
     r"|[（(][^（）()\n]{0,16}#\d[^（）()\n]{0,16}[）)]"
@@ -504,6 +509,7 @@ class VisionReader:
                     "这张高清原图已经直接附在本轮消息末尾的 [附图] 里，请直接以你亲眼看到的原图为准，无需重复调用 vision_read；"
                     "仅在局部小字确实看不清时传 region 裁切放大，或传 text_only=True 走本机 OCR。"
                 ),
+                "hint": _SEARCH_IMAGE_HINT,
                 "elapsed_ms": 0,
             }
 
@@ -581,6 +587,7 @@ class VisionReader:
                     "is_animated": is_anim,
                     "n_frames": total_frames,
                     "text": base_txt,
+                    "hint": _SEARCH_IMAGE_HINT,
                     "_attach_images": attach_fast,
                     "elapsed_ms": int((time.time() - t0) * 1000),
                 }
@@ -694,6 +701,8 @@ class VisionReader:
             "text": text,
             "elapsed_ms": int((time.time() - t0) * 1000),
         }
+        if not text_only:
+            out["hint"] = _SEARCH_IMAGE_HINT
         attach_imgs = _pack_attach_images()
         if attach_imgs:
             out["_attach_images"] = attach_imgs
@@ -732,7 +741,10 @@ def register_vision_tools(
     registry.register(
         ToolSpec(
             name="vision_read",
-            description="重看历史原图细节/局部放大或 OCR（末尾已附原图时无需调）。",
+            description=(
+                "重看历史原图里的细节、小字、数值、局部裁切或 OCR（末尾已附原图时无需调；"
+                "若是认不出角色/人脸或不懂无字表情包/抽象梗图含义，请改调 search_image 而非重复看原图）。"
+            ),
             parameters={
                 "type": "object",
                 "properties": {

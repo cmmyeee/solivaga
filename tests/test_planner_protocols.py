@@ -97,6 +97,37 @@ def test_plain_parser_keeps_actual_plain_speech_and_utf8_json_like_text():
     assert '{"x":1}' in res2.decision.speech_plan.bubbles[0]
 
 
+def test_parse_plain_fullwidth_meme_and_meta_tags():
+    res = parse_plain_chat_output("不瞎也能看出来【meme:m_d0cb0a67a5a3】\n【mood:无奈】【mem:1】", _env())
+    assert res.decision.action == "speak"
+    sp = res.decision.speech_plan
+    assert sp is not None
+    assert sp.bubbles == ["不瞎也能看出来"]
+    assert "【" not in sp.bubbles[0] and "meme" not in sp.bubbles[0]
+    assert sp.meme_id == "m_d0cb0a67a5a3"
+    assert res.decision.mood_delta is not None and res.decision.mood_delta.label == "无奈"
+    assert res.decision.used_memory_ids == ["mem_1"]
+
+    single = parse_plain_chat_output("【meme:流汗黄豆】", _env())
+    assert single.decision.action == "speak" and single.decision.speech_plan is not None
+    assert single.decision.speech_plan.meme_only is True
+    assert single.decision.speech_plan.meme_query == "流汗黄豆"
+    assert single.decision.speech_plan.bubbles == []
+
+    refs = parse_plain_chat_output(
+        "【to:#12】【@某群友】收到",
+        _env(msg_index_map={12: "ob_xyz"}, person_refs={"某群友": "p_a"}),
+    )
+    assert refs.decision.action == "speak" and refs.decision.speech_plan is not None
+    assert refs.decision.speech_plan.reply_to_msg_id == "ob_xyz"
+    assert refs.decision.speech_plan.mention_person_id == "p_a"
+    assert refs.decision.speech_plan.bubbles == ["收到"]
+
+    # Fullwidth SILENT / 沉默 behave like their halfwidth forms.
+    assert parse_plain_chat_output("【SILENT】", _env()).decision.action == "silent"
+    assert parse_plain_chat_output("【沉默】", _env()).decision.action == "silent"
+
+
 def test_autonomy_compact_json_accepts_string_and_list_reply():
     env = _env()
     r1 = parse_autonomy_json_output(

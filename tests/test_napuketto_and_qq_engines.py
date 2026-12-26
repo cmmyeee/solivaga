@@ -672,7 +672,7 @@ def test_napuketto_qq_artifact_outdated_warning_and_managed_isolation(
     assert info["qq_artifact"]["active_version"] == "9.9.25-40000"
     assert info["qq_artifact"]["min_known_version"] == "9.9.33-51802"
     assert info["qq_artifact"]["recommended_version"] == "9.9.38-55723"
-    assert any("低于 Napuketto 已知最低兼容版本" in s for s in info["issues"])
+    assert any("低于兼容要求" in s for s in info["issues"])
 
     fake_doc_json = json.dumps({
         "status": "pass",
@@ -691,28 +691,17 @@ def test_napuketto_qq_artifact_outdated_warning_and_managed_isolation(
     assert any(c["id"] == "qq-version-compat" and c["status"] == "warn" for c in doc["checks"])
     assert "NAPUKETTO_QQ_FILES" not in doc_envs[-1]
 
-    # 2) Enable use_managed_qq WITHOUT cache -> managed_missing blocks launch clearly
-    cfg2 = cm.app.model_copy(deep=True)
-    cfg2.plugins.napuketto.use_managed_qq = True
-    cm.save_app(cfg2)
-    monkeypatch.setattr(svc, "ensure_config", lambda _root=None, validate=False: npk_root / "data" / "napuketto.toml")
-    assert svc.detect()["qq_artifact"]["status"] == "managed_missing"
-    with pytest.raises(RuntimeError, match="下载推荐 QQ 构件"):
-        svc.launch()
-
-    # 3) Populate managed cache -> status=ok, source=managed, doctor & launch inject NAPUKETTO_QQ_FILES
+    # 2) Outdated local QQ -> launch() transparently auto-downloads managed cache & injects NAPUKETTO_QQ_FILES
     droot = svc.data_root(npk_root)
-    managed_dir = _write_fake_managed_qq(droot, "9.9.38-55723", plat=plat, arch=arch)
-    info_m = svc.detect()
-    assert info_m["qq_artifact"]["status"] == "ok"
-    assert info_m["qq_artifact"]["source"] == "managed"
-    assert info_m["qq_artifact"]["active_version"] == "9.9.38-55723"
-    assert info_m["qq_artifact"]["managed_ready"] is True
+    monkeypatch.setattr(svc, "ensure_config", lambda _root=None, validate=False: npk_root / "data" / "napuketto.toml")
+    auto_dl_called: list[bool] = []
 
-    doc_m = svc.doctor()
-    assert doc_m["status"] == "pass"
-    assert doc_envs[-1].get("NAPUKETTO_QQ_FILES") == str(managed_dir)
+    def fake_sync_update(r, dr, ne, ent, *, enable_after=True):
+        auto_dl_called.append(True)
+        md = _write_fake_managed_qq(dr, "9.9.38-55723", plat=plat, arch=arch)
+        return {"ready": True, "version": "9.9.38-55723", "dir": str(md)}
 
+    monkeypatch.setattr(svc, "_run_qq_update_sync", fake_sync_update)
     seen_launch_envs: list[dict[str, str]] = []
     monkeypatch.setattr(svc, "stop", lambda: {"ok": True, "stopped": True})
     monkeypatch.setattr(svc, "_onebot_http_health", lambda *_a, **_kw: None)
@@ -739,7 +728,19 @@ def test_napuketto_qq_artifact_outdated_warning_and_managed_isolation(
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     lres = svc.launch(qr_only=True)
     assert lres["ok"] is True
+    assert auto_dl_called == [True], "launch() must auto-download compatible QQ artifact when local QQ is outdated"
+    managed_dir = droot / "qq-files" / f"{plat}-{arch}" / "9.9.38-55723"
     assert seen_launch_envs[-1].get("NAPUKETTO_QQ_FILES") == str(managed_dir)
+    # Also verify cached managed artifact is auto-preferred even without explicit use_managed_qq flag
+    info_m = svc.detect()
+    assert info_m["qq_artifact"]["status"] == "ok"
+    assert info_m["qq_artifact"]["source"] == "managed"
+    assert info_m["qq_artifact"]["active_version"] == "9.9.38-55723"
+    assert info_m["qq_artifact"]["managed_ready"] is True
+
+    doc_m = svc.doctor()
+    assert doc_m["status"] == "pass"
+    assert doc_envs[-1].get("NAPUKETTO_QQ_FILES") == str(managed_dir)
 
 
 @pytest.mark.asyncio
@@ -1065,3 +1066,57 @@ async def test_onebot_history_normalizes_newest_first_napuketto_order(tmp_path: 
     assert res["ok"] is True
     assert res["oldest_seq"] == "1009"
     assert [m["text"] for m in res["messages"]] == ["最旧一条", "中间一条", "最新一条"]
+
+
+@pytest.mark.asyncio
+async def test_napuketto_unified_reconcile_on_startup_and_shutdown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Unified lifecycle: stale napuketto.toml (nativeMediaPatch=false) auto-reloads on startup, and stop() shuts it down."""
+    npk_root = _make_fake_napuketto(tmp_path / "napuketto")
+    rt = SoulFlowRuntime(tmp_path)
+    cfg = rt.config.app.model_copy(deep=True)
+    cfg.onebot.enabled = True
+    cfg.onebot.engine_mode = "napuketto"
+    cfg.plugins.napuketto.install_dir = str(npk_root)
+    cfg.plugins.napuketto.qq_uin = "2000123456"
+    cfg.plugins.napuketto.auto_start = False  # even if legacy app.yaml had auto_start=false, drift must still reconcile!
+    rt.config.save_app(cfg)
+
+    rt.napuketto.resolve_node = lambda _root=None: ("/fake/node", "v24.16.0", True)  # type: ignore[method-assign]
+    droot = rt.napuketto.data_root(npk_root)
+    droot.mkdir(parents=True, exist_ok=True)
+    # Write stale v1.2.17 toml with nativeMediaPatch = false
+    stale_toml = rt.napuketto.render_toml(npk_root).replace("nativeMediaPatch = true", "nativeMediaPatch = false")
+    (droot / "napuketto.toml").write_text(stale_toml, encoding="utf-8")
+
+    drifted, reason = rt.napuketto.needs_reconcile()
+    assert drifted is True and "配置" in reason
+
+    # Simulate already-running stale Napuketto -> _autostart_qq_engine_if_needed auto-reloads & adopts ownership
+    launch_calls: list[dict] = []
+    stop_calls: list[bool] = []
+
+    async def fake_detect():
+        return {"installed": True, "node_ok": True, "qq_uin_valid": True, "engine_online": True, "serve_alive": True}
+
+    async def fake_launch(*, stop_desktop_qq=False, qr_only=False):
+        launch_calls.append({"stop_desktop_qq": stop_desktop_qq, "qr_only": qr_only})
+        (droot / "napuketto.toml").write_text(rt.napuketto.render_toml(npk_root), encoding="utf-8")
+        return {"ok": True, "qr_needed": False, "pid": 9999}
+
+    async def fake_stop():
+        stop_calls.append(True)
+        return {"ok": True, "stopped": True}
+
+    rt.napuketto.detect_async = fake_detect  # type: ignore[method-assign]
+    rt.napuketto.launch_async = fake_launch  # type: ignore[method-assign]
+    rt.napuketto.stop_async = fake_stop  # type: ignore[method-assign]
+
+    await rt._autostart_qq_engine_if_needed("napuketto")
+    assert len(launch_calls) == 1, "stale running Napuketto must be auto-reloaded on startup"
+    assert rt._qq_engine_launched_by_us == "napuketto"
+    assert rt.napuketto.needs_reconcile()[0] is False
+
+    # Even if onebot.enabled is later turned off, unified runtime.stop() still stops owned Napuketto cleanly
+    rt.config.app.onebot.enabled = False
+    await rt.stop()
+    assert len(stop_calls) == 1

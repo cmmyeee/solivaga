@@ -638,7 +638,10 @@ class SoulFlowRuntime:
                 mode = self.active_qq_engine_mode()
                 if mode == "napuketto":
                     npk_cfg = self.config.app.plugins.napuketto
-                    if bool(getattr(npk_cfg, "manage_lifecycle", True)) and bool(getattr(npk_cfg, "auto_start", False)):
+                    if bool(getattr(npk_cfg, "manage_lifecycle", True)):
+                        # Always run unified startup reconciler in managed Napuketto mode:
+                        # - If already running with stale toml/patch (e.g. after hot-update), auto-reloads seamlessly;
+                        # - If stopped and auto_start is enabled, launches automatically inside Solivaga's process tree.
                         self._anchor_autostart_task = asyncio.create_task(self._autostart_qq_engine_if_needed("napuketto"))
                 elif mode == "anchor":
                     anc_cfg = self.config.app.plugins.anchor
@@ -664,8 +667,8 @@ class SoulFlowRuntime:
         return None
 
     async def _autostart_qq_engine_if_needed(self, mode: str) -> None:
-        """Desktop-mode helper: launch managed QQ engine (napuketto or anchor) if installed and stopped."""
-        label = "Napuketto" if mode == "napuketto" else "锚 Anchor"
+        """Desktop-mode unified manager: launch or hot-reconcile the built-in QQ engine inside Solivaga."""
+        label = "内置 QQ 引擎 (Napuketto)" if mode == "napuketto" else "锚 Anchor"
         engine = self.napuketto if mode == "napuketto" else self.anchor
         try:
             info = await engine.detect_async()
@@ -673,23 +676,42 @@ class SoulFlowRuntime:
                 self.add_log("info", mode, f"桌面自动启动跳过：未检测到 {label} 安装目录")
                 return
             if mode == "napuketto" and (not info.get("node_ok") or not info.get("qq_uin_valid")):
-                self.add_log("info", mode, "桌面自动启动跳过：Napuketto 尚未就绪（需 Node >= 24.11 且已填 Bot QQ 号）")
+                self.add_log("info", mode, "桌面自动启动跳过：请先填好 Bot QQ 号")
                 return
             if info.get("engine_online") or info.get("serve_alive"):
-                self.add_log("info", mode, f"检测到 {label} 已在运行，直接复用现有 QQ 连接")
+                # Adopt lifecycle ownership so quitting Solivaga cleanly stops the engine too.
+                self._qq_engine_launched_by_us = mode
+                if mode == "napuketto" and hasattr(self.napuketto, "needs_reconcile"):
+                    drifted, reason = await asyncio.to_thread(self.napuketto.needs_reconcile)
+                    if drifted:
+                        self.add_log("info", mode, f"检测到{reason}，正在自动重载{label}使其立即生效...")
+                        res = await self.napuketto.launch_async(stop_desktop_qq=False)
+                        if res.get("ok"):
+                            phase = "等待扫码" if res.get("qr_needed") else "已在线"
+                            self.add_log("info", mode, f"{label}已自动重载（{phase}）")
+                            if not res.get("qr_needed") and self.config.app.onebot.enabled:
+                                try:
+                                    await self.qq_adapter.stop()
+                                    await self.qq_adapter.start()
+                                except Exception:
+                                    pass
+                        return
+                self.add_log("info", mode, f"检测到{label}已在运行，已自动接管连接")
                 return
-            self.add_log("info", mode, f"桌面端正在自动后台拉起 {label} QQ 引擎...")
+            if mode == "napuketto" and not bool(getattr(self.config.app.plugins.napuketto, "auto_start", True)):
+                return
+            self.add_log("info", mode, f"正在后台启动{label}...")
             res = await engine.launch_async(stop_desktop_qq=False)
             if res.get("ok"):
                 self._qq_engine_launched_by_us = mode
                 if mode == "anchor":
                     self._anchor_launched_by_us = True
                 phase = "等待扫码" if res.get("qr_needed") else "已在线"
-                self.add_log("info", mode, f"{label} 引擎已自动拉起（{phase}）")
+                self.add_log("info", mode, f"{label}已启动（{phase}）")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            self.add_log("warn", mode, f"桌面自动拉起 {label} 引擎失败（可稍后在通道页手动启动）: {exc}")
+            self.add_log("warn", mode, f"自动拉起{label}失败（可在通道页点击启动）: {exc}")
 
     async def _autostart_anchor_if_needed(self) -> None:
         """Backward-compatible wrapper for legacy Anchor desktop autostart."""
@@ -715,19 +737,20 @@ class SoulFlowRuntime:
         await self.gateway.close()
         await self.db.close()
         launched_mode = self._qq_engine_launched_by_us or ("anchor" if self._anchor_launched_by_us else "")
+        owns_napuketto = bool(getattr(self.napuketto, "has_owned_process", lambda: False)())
         should_stop_engine = (
             stop_anchor
             if stop_anchor is not None
-            else (bool(launched_mode) or os.environ.get("SOULFLOW_STOP_ANCHOR_ON_EXIT") == "1")
+            else (bool(launched_mode) or owns_napuketto or os.environ.get("SOULFLOW_STOP_ANCHOR_ON_EXIT") == "1")
         )
-        if should_stop_engine and self.config.app.onebot.enabled:
-            target_mode = launched_mode or self.active_qq_engine_mode()
+        if should_stop_engine:
+            target_mode = launched_mode or ("napuketto" if owns_napuketto else self.active_qq_engine_mode())
             if target_mode == "napuketto" and bool(getattr(self.config.app.plugins.napuketto, "manage_lifecycle", True)):
                 try:
                     await self.napuketto.stop_async()
                 except Exception:
                     pass
-            elif target_mode == "anchor" and bool(getattr(self.config.app.plugins.anchor, "manage_lifecycle", True)):
+            elif target_mode == "anchor" and self.config.app.onebot.enabled and bool(getattr(self.config.app.plugins.anchor, "manage_lifecycle", True)):
                 try:
                     await self.anchor.stop_async()
                 except Exception:

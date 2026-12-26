@@ -451,8 +451,8 @@ class NapukettoConfig(BaseModel):
     use_managed_qq: bool = False     # 优先使用 Napuketto 受管缓存的新版 QQ 构件（通过 NAPUKETTO_QQ_FILES 隔离本机旧 QQ）
     native_media_patch: bool = True  # Windows 入站图片自动落盘补丁（关闭会导致 Windows 下所有入站图片变成 [图片不可用]）
     launch_timeout_sec: float = 90.0
-    manage_lifecycle: bool = True    # 允许 SoulFlow 托管启停 Napuketto
-    auto_start: bool = False         # 桌面启动时自动拉起 Napuketto（新用户默认关，填好白名单后再开）
+    manage_lifecycle: bool = True    # 允许 SoulFlow 统一托管内置 QQ 引擎生命周期（随软件启停与热更重载）
+    auto_start: bool = True          # 启用 QQ 且已填 Bot QQ 号时，桌面启动自动后台拉起内置 QQ 引擎
     qr_ttl_sec: int = 150            # 扫码登录码有效期（秒）
 
 

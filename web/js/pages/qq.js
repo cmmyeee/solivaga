@@ -8,9 +8,9 @@ const engineBase = "/api/qq/engine";
 const engineApi = (path, opts) => api(engineBase + path, opts);
 
 const ENGINE_MODES = [
-  { id: "napuketto", label: "Napuketto (MIT 开源托管)" },
-  { id: "external", label: "外部自备 OneBot v11" },
-  { id: "anchor", label: "Anchor (本机兼容)" },
+  { id: "napuketto", label: "内置 QQ 引擎 (推荐)" },
+  { id: "external", label: "外部 OneBot v11" },
+  { id: "anchor", label: "旧版兼容 (Anchor)" },
 ];
 
 // 登录码有效期倒计时：QQ 扫码码约 2 分钟失效。
@@ -109,7 +109,7 @@ export async function renderQQ(root) {
       ((ob.ws_url && engInfo.ws_url && ob.ws_url !== engInfo.ws_url) || activeMode !== viewMode),
   );
   const topBannerCls = obStatus.online ? "ok" : needSwitch ? "warn" : ob.enabled ? "warn" : "info";
-  const modeDisplayName = viewMode === "napuketto" ? "Napuketto (MIT)" : viewMode === "external" ? "外部 OneBot v11" : "锚 Anchor";
+  const modeDisplayName = viewMode === "napuketto" ? "内置 QQ 引擎" : viewMode === "external" ? "外部 OneBot v11" : "旧版 Anchor";
   const topBannerTitle = obStatus.online
     ? `QQ 已连线 · ${esc(obStatus.self_nickname || engSelf.nickname || obStatus.account_id_masked || "")} (${esc(activeMode)} · ${esc(obStatus.connection_mode || ob.connection_mode)} → ${esc(ob.ws_url || "")})`
     : needSwitch
@@ -119,105 +119,87 @@ export async function renderQQ(root) {
   const renderNapukettoCard = () => {
     const d = engInfo || {};
     const docMatches = state.qqDoctorResult && state.qqDoctorResult.mode === "napuketto" ? state.qqDoctorResult : null;
-    const qqArt = d.qq_artifact || {};
     const qqUpd = d.qq_update || {};
-    const artStatus = qqArt.status || "ok";
-    const artBadgeCls = artStatus === "ok" ? "green" : artStatus === "outdated" ? "red" : "amber";
-    const artBadgeText =
-      artStatus === "outdated"
-        ? `QQ 构件过旧: ${qqArt.active_version || "旧版"} (需 >= ${qqArt.min_known_version || "9.9.33"})`
-        : artStatus === "managed_missing"
-          ? "受管 QQ 构件未下载"
-          : artStatus === "missing"
-            ? "未检测到本机 QQ (可下载推荐构件)"
-            : artStatus === "behind"
-              ? `QQ 构件: ${qqArt.active_version || ""} (可升 ${qqArt.recommended_version || ""})`
-              : qqArt.active_version
-                ? `QQ 构件: ${qqArt.active_version}${qqArt.source === "managed" ? " · 受管隔离" : ""}`
-                : "QQ 构件: 自动探测";
     const updRunning = Boolean(qqUpd.running);
-    const updBtnLabel = updRunning
-      ? "⏳ 正在下载 QQ 构件..."
-      : qqArt.managed_ready
-        ? `🔄 更新推荐 QQ 构件 (${qqArt.managed_version || "已缓存"})`
-        : `⬇️ 下载推荐 QQ 构件${qqArt.recommended_version ? ` (${qqArt.recommended_version})` : ""}`;
-    const showArtBanner =
-      updRunning ||
-      qqUpd.status === "error" ||
-      qqUpd.status === "done" ||
-      artStatus === "outdated" ||
-      artStatus === "managed_missing";
-    const artBannerCls =
-      qqUpd.status === "error" || artStatus === "outdated"
-        ? "warn"
-        : qqUpd.status === "done" && !updRunning
-          ? "ok"
-          : "info";
-    const artBannerHtml = showArtBanner
-      ? `<div class="alert-box ${artBannerCls} row-between" style="margin-bottom:10px;gap:10px;flex-wrap:wrap">
-          <div style="flex:1;min-width:220px">
-            ${
-              updRunning
-                ? `<strong>⏳ 正在准备受管推荐 QQ 构件（不影响本机桌面 QQ）</strong><div><small id="npk-qq-upd-stage">${esc(qqUpd.stage || "下载与 7z 解包中，请稍候…")}</small></div>`
-                : qqUpd.status === "error"
-                  ? `<strong>⚠️ 推荐 QQ 构件下载失败</strong><div><small>${esc(qqUpd.error || "请检查网络连接后重试")}</small></div>`
-                  : qqUpd.status === "done"
-                    ? `<strong>✅ ${esc(qqUpd.stage || `受管 QQ 构件 ${qqUpd.version || ""} 已就绪`)}</strong><div><small>启动 Napuketto 时将自动使用隔离的新版构件，无需改动你电脑上的桌面 QQ。</small></div>`
-                    : `<strong>${artStatus === "outdated" ? "⚠️ 本机 QQ 构件版本过旧" : "ℹ️ 受管 QQ 构件尚未下载"}</strong><div><small>${esc(qqArt.message || "")}</small></div>`
-            }
-          </div>
-          <button class="btn small ${artStatus === "outdated" || artStatus === "managed_missing" ? "primary" : "tonal"}" id="npk-qq-update-btn" ${updRunning ? "disabled" : ""}>${esc(updBtnLabel)}</button>
+    const phaseLabel = d.engine_online
+      ? `已在线 · ${engSelf.nickname || engSelf.user_id_masked || "就绪"}`
+      : d.login_phase === "waiting_qr"
+        ? "等待手机扫码"
+        : d.login_phase === "qr_expired"
+          ? "二维码已过期"
+          : d.login_phase === "starting"
+            ? "正在初始化..."
+            : "未启动";
+    const statusBannerHtml = updRunning
+      ? `<div class="alert-box info" style="margin-bottom:10px">
+          <strong>⏳ 正在自动准备兼容 QQ 运行环境（仅首次需要，不影响你电脑上的 QQ）</strong>
+          <div><small id="npk-qq-upd-stage">${esc(qqUpd.stage || "准备中，请稍候…")}</small></div>
         </div>`
-      : "";
+      : qqUpd.status === "error"
+        ? `<div class="alert-box warn" style="margin-bottom:10px">
+            <strong>⚠️ 自动准备 QQ 组件未完成</strong>
+            <div><small>${esc(qqUpd.error || "请检查网络连接后重新点击启动")}</small></div>
+          </div>`
+        : "";
+    const blockingNotice = !d.installed
+      ? `<div class="alert-box warn" style="margin-bottom:10px"><small>未检测到内置 QQ 引擎目录，请确认使用完整版发行包，或在高级选项中指定安装目录。</small></div>`
+      : !d.node_ok
+        ? `<div class="alert-box warn" style="margin-bottom:10px"><small>缺少运行环境 Node.js >= 24.11（当前：${esc(d.node_version || "未找到")}），请使用完整版发行包或在高级选项中指定路径。</small></div>`
+        : "";
     return `
       <div class="panel" style="margin-bottom:16px">
         <div class="panel-header">
           <div>
-            <h2>🧩 Napuketto 开源协议端 (MIT${d.version ? ` · v${esc(d.version)}` : ""})</h2>
-            <small>公开分发推荐 · Node.js >= 24.11 · HTTP :${esc(engHttpPort)} / WS :${esc(engPort)}</small>
+            <h2>💬 内置 QQ 引擎</h2>
+            <small>由 Solivaga 统一托管，随软件自动启停与更新（无需手动单独维护进程）</small>
           </div>
           <div class="row" style="flex-wrap:wrap;gap:6px">
             ${activeMode !== "napuketto" ? `<button class="btn small tonal" id="qq-set-active-mode">✅ 设为当前引擎</button>` : `<span class="badge green">当前生效</span>`}
-            <button class="btn small" id="npk-detect-btn">🔍 检测</button>
-            <button class="btn small" id="npk-doctor-btn">🩺 环境体检</button>
-            ${!showArtBanner ? `<button class="btn small" id="npk-qq-update-btn" ${updRunning ? "disabled" : ""}>${esc(updBtnLabel)}</button>` : ""}
-            <button class="btn small tonal" id="npk-connect-btn">🔌 接入引擎</button>
-            <button class="btn small primary" id="npk-launch-btn">🚀 启动 Napuketto</button>
-            <button class="btn small danger" id="npk-stop-btn">⏹ 停止</button>
+            <button class="btn small primary" id="npk-launch-btn" ${updRunning ? "disabled" : ""}>${d.engine_online || d.serve_alive ? "🔄 重启并重连" : "🚀 启动并连接 QQ"}</button>
+            ${d.engine_online || d.serve_alive ? `<button class="btn small danger" id="npk-stop-btn">⏹ 停止</button>` : ""}
           </div>
         </div>
         <div class="panel-body">
           <div class="row" style="margin-bottom:10px;flex-wrap:wrap;gap:6px">
-            <span class="badge ${d.installed ? "green" : "red"}">${d.installed ? `CLI 已安装 (${esc(d.install_dir)})` : "未安装 @napuketto/cli"}</span>
-            <span class="badge ${d.node_ok ? "green" : "red"}">${d.node_ok ? `Node ${esc(d.node_version || "OK")}` : `Node 不满足 (${esc(d.node_version || "未找到")}，需 >= 24.11)`}</span>
-            <span class="badge ${artBadgeCls}">${esc(artBadgeText)}</span>
-            <span class="badge ${d.qq_uin_valid ? "green" : "amber"}">${d.qq_uin_valid ? `Bot QQ: ${esc(d.qq_uin_masked)}` : "未填有效 Bot QQ 号"}</span>
-            <span class="badge ${d.engine_online ? "green" : "amber"}">${d.engine_online ? `在线 · ${esc(engSelf.nickname || engSelf.user_id_masked || "就绪")}` : `状态: ${esc(d.login_phase || "stopped")}`}</span>
+            <span class="badge ${d.engine_online ? "green" : d.login_phase === "waiting_qr" ? "amber" : ""}">${esc(phaseLabel)}</span>
+            <span class="badge ${d.qq_uin_valid ? "green" : "amber"}">${d.qq_uin_valid ? `Bot QQ: ${esc(d.qq_uin_masked)}` : "请先填写下方 Bot QQ 号"}</span>
           </div>
-          ${artBannerHtml}
+          ${blockingNotice}
+          ${statusBannerHtml}
 
           <div class="form-grid" style="margin-bottom:10px">
-            <label class="field"><span>Bot QQ 号 (必填，留 *** 不改)</span><input id="npk-qq-uin" placeholder="输入 5~11 位真实 QQ 小号" value="${esc(npkCfg.qq_uin || "")}" /></label>
-            <label class="field"><span>HTTP 端口</span><input id="npk-http-port" type="number" value="${esc(npkCfg.http_port ?? 3000)}" /></label>
-            <label class="field"><span>WS 端口</span><input id="npk-ws-port" type="number" value="${esc(npkCfg.ws_port ?? 3001)}" /></label>
-            <label class="field"><span>协议层 Token (127.0.0.1 可留空)</span><input id="npk-token" type="password" placeholder="留空表示本机免鉴权" value="${esc(npkCfg.token || "")}" /></label>
-            <label class="field"><span>安装目录 (留空自动探测)</span><input id="npk-install-dir" placeholder="默认 user_data/napuketto" value="${esc(npkCfg.install_dir || "")}" /></label>
-            <label class="field"><span>Node.js 路径 (留空自动探测)</span><input id="npk-node-path" placeholder="需 Node >= 24.11" value="${esc(npkCfg.node_path || "")}" /></label>
-            <label class="field"><span>QQNT 路径 (可选覆盖)</span><input id="npk-qq-path" placeholder="留空自动探测（开启受管隔离时无需填写）" value="${esc(npkCfg.qq_path || "")}" /></label>
+            <label class="field"><span>Bot QQ 号（填机器人小号，留 *** 不改）</span><input id="npk-qq-uin" placeholder="输入 5~11 位真实 QQ 小号" value="${esc(npkCfg.qq_uin || "")}" /></label>
             <div class="field" style="justify-content:center">
-              <div class="setting-row" style="margin:0;padding:4px 0"><span>桌面启动时自动拉起</span>${toggleSwitchHtml("npk-autostart", Boolean(npkCfg.auto_start))}</div>
+              <label class="row" style="font-size:12px;gap:6px;margin-top:16px"><input type="checkbox" id="npk-kill-desktop-qq" /> 启动时顺便关闭桌面 QQ（同号防互踢）</label>
             </div>
           </div>
 
-          <div class="row" style="gap:16px;flex-wrap:wrap;margin-bottom:8px">
-            <label class="row" style="font-size:12px;gap:6px"><input type="checkbox" id="npk-native-media-patch" ${npkCfg.native_media_patch !== false ? "checked" : ""} /> 启用 Windows 收图兼容补丁（推荐开启，否则收到的图片会显示「图片不可用」）</label>
-            <label class="row" style="font-size:12px;gap:6px"><input type="checkbox" id="npk-use-managed-qq" ${npkCfg.use_managed_qq ? "checked" : ""} /> 优先使用受管新版 QQ 构件（隔离本机旧 QQ，不改桌面 QQ）</label>
-            <label class="row" style="font-size:12px;gap:6px"><input type="checkbox" id="npk-kill-desktop-qq" /> 启动 Napuketto 时顺便关闭桌面 QQ（防同号互踢）</label>
-            <label class="row" style="font-size:12px;gap:6px"><input type="checkbox" id="npk-qr-only" /> 强制扫码登录（跳过快速登录直接出码；快速登录失败也会自动回退扫码）</label>
-          </div>
-          ${issues.length ? `<div class="list-stack" style="max-height:130px;margin-bottom:8px">${issues.map((msg) => `<div class="item-box"><small>${esc(msg)}</small></div>`).join("")}</div>` : ""}
-          ${renderQrCard(d, `${engineBase}/qr?mode=napuketto`, "Napuketto")}
-          ${renderDoctorPanel(docMatches)}
+          ${renderQrCard(d, `${engineBase}/qr?mode=napuketto`, "内置 QQ 引擎")}
+
+          <details style="margin-top:10px">
+            <summary style="cursor:pointer;font-size:12px;color:var(--muted);user-select:none">高级与排查选项（一般无需修改）</summary>
+            <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+              <div class="form-grid" style="margin-bottom:10px">
+                <label class="field"><span>HTTP 端口</span><input id="npk-http-port" type="number" value="${esc(npkCfg.http_port ?? 3000)}" /></label>
+                <label class="field"><span>WS 端口</span><input id="npk-ws-port" type="number" value="${esc(npkCfg.ws_port ?? 3001)}" /></label>
+                <label class="field"><span>协议层 Token（本机可留空）</span><input id="npk-token" type="password" placeholder="留空表示本机免鉴权" value="${esc(npkCfg.token || "")}" /></label>
+                <label class="field"><span>安装目录（留空自动探测）</span><input id="npk-install-dir" placeholder="默认 user_data/napuketto" value="${esc(npkCfg.install_dir || "")}" /></label>
+                <label class="field"><span>Node.js 路径（留空自动探测）</span><input id="npk-node-path" placeholder="需 Node >= 24.11" value="${esc(npkCfg.node_path || "")}" /></label>
+                <label class="field"><span>QQ 路径覆盖（留空自动兼容）</span><input id="npk-qq-path" placeholder="留空自动探测或隔离兼容" value="${esc(npkCfg.qq_path || "")}" /></label>
+                <div class="field" style="justify-content:center">
+                  <div class="setting-row" style="margin:0;padding:4px 0"><span>随软件启动自动拉起</span>${toggleSwitchHtml("npk-autostart", npkCfg.auto_start !== false)}</div>
+                </div>
+              </div>
+              <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px">
+                <button class="btn small" id="npk-detect-btn">🔍 刷新状态</button>
+                <button class="btn small" id="npk-doctor-btn">🩺 环境体检</button>
+                <button class="btn small tonal" id="npk-connect-btn">🔌 仅重新接入</button>
+                <button class="btn small" id="npk-qr-launch-btn">📱 强制扫码重登</button>
+              </div>
+              ${issues.length ? `<div class="list-stack" style="max-height:110px;margin-bottom:8px">${issues.map((msg) => `<div class="item-box"><small>${esc(msg)}</small></div>`).join("")}</div>` : ""}
+              ${renderDoctorPanel(docMatches)}
+            </div>
+          </details>
         </div>
       </div>
     `;
@@ -385,9 +367,9 @@ export async function renderQQ(root) {
       next.plugins.napuketto.install_dir = $("npk-install-dir").value.trim();
       next.plugins.napuketto.node_path = $("npk-node-path").value.trim();
       next.plugins.napuketto.qq_path = $("npk-qq-path").value.trim();
-      next.plugins.napuketto.native_media_patch = $("npk-native-media-patch") ? Boolean($("npk-native-media-patch").checked) : true;
-      next.plugins.napuketto.use_managed_qq = Boolean($("npk-use-managed-qq") && $("npk-use-managed-qq").checked);
-      next.plugins.napuketto.auto_start = Boolean($("npk-autostart") && $("npk-autostart").checked);
+      // Keep Windows media patch enabled silently; managed QQ isolation is resolved automatically by backend.
+      next.plugins.napuketto.native_media_patch = true;
+      next.plugins.napuketto.auto_start = $("npk-autostart") ? Boolean($("npk-autostart").checked) : true;
     }
     next.guard.paused_speaking = $("gd-paused").checked;
     next.guard.quiet_hours_enabled = $("gd-quiet-en").checked;
@@ -528,31 +510,9 @@ export async function renderQQ(root) {
   if ($("npk-detect-btn")) {
     $("npk-detect-btn").onclick = () => renderQQ(root);
   }
-  if ($("npk-qq-update-btn")) {
-    $("npk-qq-update-btn").onclick = async () => {
-      const rec = (engInfo && engInfo.qq_artifact && engInfo.qq_artifact.recommended_version) || "最新推荐版";
-      if (
-        !confirm(
-          `将从腾讯官方渠道下载并提取推荐 QQ 构件 (${rec}，安装包约 313 MB，仅提取运行所需的 wrapper.node/DLL，不会修改你电脑上已安装的桌面 QQ)，下载完成后自动开启隔离模式。确认继续？`,
-        )
-      ) {
-        return;
-      }
-      toast("已启动后台下载，请留意本页进度提示（约需 1~3 分钟）...");
-      try {
-        await engineApi("/qq-update", {
-          method: "POST",
-          body: JSON.stringify({ enable_after: true, mode: "napuketto" }),
-        });
-        renderQQ(root);
-      } catch (e) {
-        toast("启动下载失败: " + (e.message || e), true);
-      }
-    };
-  }
   if ($("npk-doctor-btn")) {
     $("npk-doctor-btn").onclick = async () => {
-      toast("正在运行 Napuketto 环境体检（只读，不切换当前引擎）...");
+      toast("正在运行环境体检（只读，不切换当前引擎）...");
       try {
         state.qqDoctorResult = await engineApi("/doctor?mode=napuketto");
         renderQQ(root);
@@ -566,37 +526,38 @@ export async function renderQQ(root) {
       try {
         await saveAllSettings("napuketto");
         await engineApi("/connect", { method: "POST", body: JSON.stringify({ mode: "napuketto" }) });
-        toast("已接入 Napuketto 开源协议端");
+        toast("已接入内置 QQ 引擎");
         setTimeout(() => renderQQ(root), 600);
       } catch (e) {
         toast(e.message || "接入失败", true);
       }
     };
   }
+  const doLaunchNapuketto = async ({ qrOnly = false } = {}) => {
+    const stopDesktop = Boolean($("npk-kill-desktop-qq") && $("npk-kill-desktop-qq").checked);
+    if (stopDesktop && !confirm("确认先关闭电脑上的桌面 QQ，再启动内置 QQ 引擎吗？")) return;
+    toast(qrOnly ? "正在以扫码方式重新启动内置 QQ 引擎..." : "正在保存并启动内置 QQ 引擎...");
+    try {
+      await saveAllSettings("napuketto");
+      const res = await engineApi("/launch", {
+        method: "POST",
+        body: JSON.stringify({ confirm: true, stop_desktop_qq: stopDesktop, qr_only: qrOnly, mode: "napuketto" }),
+      });
+      toast(
+        res.qr_needed
+          ? "内置 QQ 引擎已就绪，请用填写的 Bot 小号扫码登录"
+          : "QQ 已上线并自动接入！",
+      );
+      setTimeout(() => renderQQ(root), 800);
+    } catch (e) {
+      toast("启动失败: " + (e.message || e), true);
+    }
+  };
   if ($("npk-launch-btn")) {
-    $("npk-launch-btn").onclick = async () => {
-      const stopDesktop = Boolean($("npk-kill-desktop-qq") && $("npk-kill-desktop-qq").checked);
-      const qrOnly = Boolean($("npk-qr-only") && $("npk-qr-only").checked);
-      if (!confirm(`确认保存设置并启动「Napuketto (MIT)」吗？${stopDesktop ? "（将先关闭桌面 QQ）" : ""}${qrOnly ? "（直接出二维码扫码）" : ""}`)) return;
-      toast("正在保存配置并启动 Napuketto...");
-      try {
-        await saveAllSettings("napuketto");
-        const res = await engineApi("/launch", {
-          method: "POST",
-          body: JSON.stringify({ confirm: true, stop_desktop_qq: stopDesktop, qr_only: qrOnly, mode: "napuketto" }),
-        });
-        toast(
-          res.qr_needed
-            ? res.qr_fallback_used
-              ? "快速登录未获确认，已自动切换扫码登录，请用填写的 Bot 小号扫码"
-              : "Napuketto 已启动，请用填写的 Bot 小号扫码登录"
-            : "Napuketto 已上线并接入！",
-        );
-        setTimeout(() => renderQQ(root), 800);
-      } catch (e) {
-        toast("启动失败: " + (e.message || e), true);
-      }
-    };
+    $("npk-launch-btn").onclick = () => doLaunchNapuketto({ qrOnly: false });
+  }
+  if ($("npk-qr-launch-btn")) {
+    $("npk-qr-launch-btn").onclick = () => doLaunchNapuketto({ qrOnly: true });
   }
   if ($("npk-stop-btn")) {
     $("npk-stop-btn").onclick = async () => {
@@ -605,7 +566,7 @@ export async function renderQQ(root) {
         if (res && res.ok === false) {
           toast("停止失败: " + (res.error || "进程仍在运行"), true);
         } else {
-          toast("已停止 Napuketto 进程");
+          toast("已停止内置 QQ 引擎");
         }
       } catch (e) {
         toast("停止失败: " + (e.message || e), true);

@@ -52,9 +52,10 @@ plugins:
     install_dir: "napuketto"
     http_port: 3000
     ws_port: 3001
+    native_media_patch: true
     manage_lifecycle: true
-    # 首次启动默认不自动拉起 QQ 协议端，先在网页控制台配好模型并验证直聊，再去「03 通道与扩展 → QQ 与风控」填好白名单后手动启动。
-    auto_start: false
+    # 填好 Bot QQ 号并开启 QQ 通道后，桌面启动时自动托管内置 QQ 引擎，退出软件时同步关闭。
+    auto_start: true
   anchor:
     install_dir: ""
     http_port: 3000

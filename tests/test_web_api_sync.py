@@ -318,3 +318,19 @@ async def test_branding_upload_rejects_oversized_payload_before_decode(client):
     r = await client.post("/api/branding/asset/avatar", json={"content_base64": huge})
     assert r.status_code == 400
     assert "过大" in r.json()["detail"]
+
+
+def test_light_theme_declares_chat_bubble_and_terminal_palette():
+    """浅色主题 (:root) 必须自带气泡/终端配色，否则白字会落在白底上不可读。"""
+    from pathlib import Path as _Path
+
+    css = (_Path(__file__).resolve().parents[1] / "web" / "styles.css").read_text(encoding="utf-8")
+    root_match = re.search(r":root\s*\{(.*?)\}", css, flags=re.S)
+    assert root_match, "styles.css 缺少 :root 基础主题块"
+    root_vars = set(re.findall(r"(--[a-zA-Z0-9-]+)\s*:", root_match.group(1)))
+    required = {
+        "--bubble-self-bg", "--bubble-self-ink", "--bubble-self-muted", "--bubble-self-shadow",
+        "--bubble-other-bg", "--bubble-other-shadow",
+        "--term-bg", "--term-ink", "--term-line",
+    }
+    assert required <= root_vars, f"浅色主题缺少配色变量: {sorted(required - root_vars)}"

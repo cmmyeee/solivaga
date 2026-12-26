@@ -9,6 +9,7 @@ lifecycle start/stop, QR code inspection, and `doctor --json` diagnostics.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import os
 import platform as _platform
@@ -151,6 +152,7 @@ class NapukettoService:
     def __init__(self, config: ConfigManager) -> None:
         self.config = config
         self._node_ver_cache: dict[str, tuple[float, str, tuple[int, int, int] | None]] = {}
+        self._proc: subprocess.Popen[Any] | None = None
         self._qq_update_lock = threading.Lock()
         self._qq_update_state: dict[str, Any] = {
             "running": False,
@@ -163,6 +165,49 @@ class NapukettoService:
             "finished_at": 0.0,
             "auto_enabled": False,
         }
+        atexit.register(self._atexit_cleanup)
+
+    def has_owned_process(self) -> bool:
+        proc = self._proc
+        if proc is None:
+            return False
+        try:
+            return proc.poll() is None
+        except Exception:
+            return False
+
+    def _atexit_cleanup(self) -> None:
+        """Safety net: if Python exits unexpectedly while owning a real managed Napuketto subprocess, terminate it."""
+        proc = self._proc
+        self._proc = None
+        if not isinstance(proc, subprocess.Popen):
+            return
+        try:
+            if proc.poll() is None:
+                self._force_kill_pid(proc.pid)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _force_kill_pid(pid: int) -> None:
+        if pid <= 0:
+            return
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=8,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+            except Exception:
+                pass
+        else:
+            try:
+                os.kill(pid, 15)
+            except Exception:
+                pass
 
     @property
     def cfg(self):
@@ -469,6 +514,8 @@ class NapukettoService:
 
         acct_pid = 0
         acct_alive = False
+        self_host_pid = 0
+        self_host_alive = False
         acct_uin = uin
         acct_entries: list[Path] = []
         if uin and (droot / uin / "runtime.json").is_file():
@@ -480,24 +527,33 @@ class NapukettoService:
         for rt_file in acct_entries:
             rt = _read_json(rt_file)
             pid = int(rt.get("pid") or 0)
+            sh_pid = int(rt.get("selfHostPid") or 0)
             status = str(rt.get("status") or "")
-            if status == "running" and _pid_alive(pid):
+            pid_ok = _pid_alive(pid)
+            sh_ok = _pid_alive(sh_pid)
+            if (status == "running" and pid_ok) or sh_ok:
                 acct_pid = pid
-                acct_alive = True
+                acct_alive = pid_ok
+                self_host_pid = sh_pid
+                self_host_alive = sh_ok
                 acct_uin = str(rt.get("uin") or rt_file.parent.name)
                 break
             if not acct_pid and pid > 0:
                 acct_pid = pid
                 acct_uin = str(rt.get("uin") or rt_file.parent.name)
+            if not self_host_pid and sh_pid > 0:
+                self_host_pid = sh_pid
 
         return {
             "supervisor_pid": sup_pid,
             "supervisor_alive": sup_alive,
             "account_pid": acct_pid,
             "account_alive": acct_alive,
+            "self_host_pid": self_host_pid,
+            "self_host_alive": self_host_alive,
             "account_uin": acct_uin,
-            "serve_pid": acct_pid or sup_pid,
-            "serve_alive": bool(acct_alive or sup_alive),
+            "serve_pid": acct_pid or self_host_pid or sup_pid,
+            "serve_alive": bool(acct_alive or self_host_alive or sup_alive or self.has_owned_process()),
         }
 
     def _onebot_http_health(self, http_port: int, ws_port: int, token: str = "") -> dict[str, Any] | None:
@@ -924,30 +980,39 @@ class NapukettoService:
         active_dir = ""
         env_qq_files = ""
 
+        local_v = parse_qq_version(local["version"]) if local["found"] else None
+        managed_v = parse_qq_version(managed["version"]) if managed["ready"] else None
+        min_v = parse_qq_version(min_known)
+        rec_v = parse_qq_version(recommended)
+
+        # Auto-isolate with managed cache whenever it is explicitly enabled OR strictly newer/more compatible than local QQ
+        managed_preferred = bool(
+            managed["ready"]
+            and (
+                use_managed_qq
+                or not local["found"]
+                or (local_v is not None and min_v is not None and local_v < min_v)
+                or (local_v is not None and managed_v is not None and managed_v > local_v)
+            )
+        )
+
         if explicit_qq_path:
             source = "explicit"
             active_version = local["version"]
             active_dir = local["install_dir"] or explicit_qq_path
+        elif managed_preferred:
+            source = "managed"
+            active_version = managed["version"]
+            active_dir = managed["dir"]
+            env_qq_files = managed["dir"]
         elif use_managed_qq:
-            if managed["ready"]:
-                source = "managed"
-                active_version = managed["version"]
-                active_dir = managed["dir"]
-                env_qq_files = managed["dir"]
-            else:
-                source = "managed_missing"
+            source = "managed_missing"
         elif local["found"]:
             source = "local"
             active_version = local["version"]
             active_dir = local["install_dir"]
-        elif managed["ready"]:
-            source = "managed"
-            active_version = managed["version"]
-            active_dir = managed["dir"]
 
         cur_v = parse_qq_version(active_version)
-        min_v = parse_qq_version(min_known)
-        rec_v = parse_qq_version(recommended)
 
         status = "ok"
         message = ""
@@ -963,8 +1028,8 @@ class NapukettoService:
         elif cur_v is not None and min_v is not None and cur_v < min_v:
             status = "outdated"
             message = (
-                f"当前选中的 QQ 构件版本 ({active_version}) 低于 Napuketto 已知最低兼容版本 ({min_known})，"
-                f"极易导致登录/快速登录失败。建议升级桌面 QQ 到最新，或点击「下载推荐 QQ 构件 ({recommended})」隔离运行（不影响本机桌面 QQ）。"
+                f"检测到本机桌面 QQ 版本 ({active_version}) 低于兼容要求 ({min_known})，"
+                f"启动 QQ 时将自动准备内置兼容组件 ({recommended}) 隔离运行（不影响本机 QQ）。"
             )
         elif cur_v is not None and rec_v is not None and cur_v < rec_v:
             status = "behind"
@@ -1181,8 +1246,8 @@ class NapukettoService:
             else:
                 info["issues"].append("未检测到 Node.js (>= 24.11.0)，请安装 Node.js 24+ 并在设置中指定路径或加入 PATH。")
         if not uin_valid:
-            info["issues"].append("尚未填写有效的 Bot QQ 号（5~11 位真实数字 QQ 号）；请先填写并保存后再启动 Napuketto。")
-        if qq_art["status"] in ("outdated", "managed_missing") and qq_art.get("message"):
+            info["issues"].append("尚未填写有效的 Bot QQ 号（5~11 位真实数字 QQ 号）；请先填写并保存后再启动。")
+        if qq_art["status"] == "outdated" and qq_art.get("message"):
             info["issues"].append(qq_art["message"])
 
         health = self._onebot_http_health(http_port, ws_port, token)
@@ -1341,6 +1406,127 @@ class NapukettoService:
             "qq_artifact": {k: v for k, v in qq_art.items() if k != "env_qq_files"},
         }
 
+    def needs_reconcile(self) -> tuple[bool, str]:
+        """Detect whether a running Napuketto process has drifted from Solivaga's current config or kernel patch.
+
+        Used on app startup / after hot-update so the user never has to manually stop & restart Napuketto
+        when a new version updates `napuketto.toml` (e.g., `nativeMediaPatch = true`) or kernel patches.
+        """
+        root, entry = self._install_root_and_entry()
+        if root is None or entry is None:
+            return False, ""
+        _, _, node_ok = self.resolve_node(root)
+        if not node_ok or not is_valid_qq_uin(self.effective_qq_uin()):
+            return False, ""
+        if self.ensure_kernel_reply_patch(root):
+            return True, "内置 QQ 引擎引用补丁已更新"
+        toml_p = self.config_path(root)
+        try:
+            desired = self.render_toml(root).replace("\r\n", "\n").strip()
+        except Exception:
+            return False, ""
+        if not toml_p.is_file():
+            return True, "内置 QQ 引擎配置缺失"
+        try:
+            current = toml_p.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+        except Exception:
+            return True, "内置 QQ 引擎配置不可读"
+        if current != desired:
+            return True, "内置 QQ 引擎配置已同步更新"
+        return False, ""
+
+    def _run_qq_update_sync(self, root: Path, droot: Path, node_exe: str, entry: Path, *, enable_after: bool = True) -> dict[str, Any]:
+        """Synchronously download & extract Napuketto's recommended QQ artifact, updating live progress state."""
+        droot.mkdir(parents=True, exist_ok=True)
+        with self._qq_update_lock:
+            self._qq_update_state = {
+                "running": True,
+                "status": "running",
+                "stage": "检测到本机 QQ 版本偏旧，正在自动准备兼容运行组件（约 313 MB，仅首次需要）…",
+                "version": "",
+                "dir": "",
+                "error": "",
+                "started_at": time.time(),
+                "finished_at": 0.0,
+                "auto_enabled": False,
+            }
+        cmd = [node_exe, str(entry), "-d", str(droot), "qq", "update"]
+        env = dict(os.environ)
+        env["NAPUKETTO_NO_BANNER"] = "1"
+        tail_lines: list[str] = []
+        proc: subprocess.Popen[str] | None = None
+        try:
+            popen_kwargs: dict[str, Any] = {
+                "cwd": str(root),
+                "env": env,
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.STDOUT,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+            }
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+            deadline = time.time() + 600.0
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if line:
+                    tail_lines.append(line)
+                    if len(tail_lines) > 30:
+                        tail_lines.pop(0)
+                    with self._qq_update_lock:
+                        self._qq_update_state["stage"] = line[:200]
+                if time.time() > deadline:
+                    proc.kill()
+                    raise TimeoutError("准备兼容 QQ 运行组件超时（超过 10 分钟），请检查网络后重试")
+            rc = proc.wait(timeout=15)
+            if rc != 0:
+                err_txt = "\n".join(tail_lines[-6:]) or f"napuketto qq update 退出码 {rc}"
+                raise RuntimeError(err_txt[:400])
+            managed = self._find_managed_qq_cache(droot)
+            if not managed.get("ready"):
+                raise RuntimeError("兼容 QQ 组件下载结束但未检测到完整缓存")
+            auto_enabled = False
+            if enable_after:
+                try:
+                    next_cfg = self.config.app.model_copy(deep=True)
+                    next_cfg.plugins.napuketto.use_managed_qq = True
+                    self.config.save_app(next_cfg)
+                    auto_enabled = True
+                except Exception:
+                    auto_enabled = False
+            ver = managed["version"]
+            with self._qq_update_lock:
+                self._qq_update_state.update({
+                    "running": False,
+                    "status": "done",
+                    "stage": f"兼容 QQ 组件 {ver} 已就绪",
+                    "version": ver,
+                    "dir": managed["dir"],
+                    "error": "",
+                    "finished_at": time.time(),
+                    "auto_enabled": auto_enabled,
+                })
+            return managed
+        except Exception as exc:
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            with self._qq_update_lock:
+                self._qq_update_state.update({
+                    "running": False,
+                    "status": "error",
+                    "stage": "准备兼容 QQ 组件失败",
+                    "error": str(exc)[:400],
+                    "finished_at": time.time(),
+                })
+            raise
+
     def stop(self) -> dict[str, Any]:
         root, entry = self._install_root_and_entry()
         droot = self.data_root(root)
@@ -1393,7 +1579,34 @@ class NapukettoService:
             err = f"napuketto stop 执行异常：{type(exc).__name__}: {exc}"
 
         procs_after = self._read_runtime_processes(droot, uin)
-        still_alive = bool(procs_after.get("serve_alive") or procs_after.get("qq_alive"))
+        still_alive = bool(
+            procs_after.get("serve_alive")
+            or procs_after.get("qq_alive")
+            or procs_after.get("supervisor_alive")
+            or procs_after.get("self_host_alive")
+        )
+        # If CLI graceful stop succeeded (rc==0) or left our own managed child/recorded PIDs lingering,
+        # cleanly terminate the owned/recorded process tree so no zombie process survives stop().
+        if still_alive and (rc == 0 or self.has_owned_process()):
+            time.sleep(0.6)
+            for stray_pid in {
+                int(self._proc.pid) if self._proc is not None and self.has_owned_process() else 0,
+                int(procs_after.get("supervisor_pid") or 0),
+                int(procs_after.get("account_pid") or 0),
+                int(procs_after.get("self_host_pid") or 0),
+            }:
+                if stray_pid > 0 and _pid_alive(stray_pid):
+                    self._force_kill_pid(stray_pid)
+            time.sleep(0.3)
+            procs_after = self._read_runtime_processes(droot, uin)
+            still_alive = bool(
+                procs_after.get("serve_alive")
+                or procs_after.get("qq_alive")
+                or procs_after.get("supervisor_alive")
+                or procs_after.get("self_host_alive")
+            )
+        if not still_alive:
+            self._proc = None
         already_stopped_msg = any(tok in combined.lower() for tok in ("not running", "no running", "already stopped")) or ("未运行" in combined)
         ok = (not still_alive) and (not err or (rc not in (None, 0) and already_stopped_msg))
         res: dict[str, Any] = {
@@ -1431,11 +1644,15 @@ class NapukettoService:
         http_port, ws_port = self.ports()
         token = self.read_token()
         qq_art = self._inspect_qq_artifact(root, droot)
-        if qq_art["status"] == "managed_missing":
-            raise RuntimeError(
-                "已开启「优先使用受管新版 QQ 构件」，但本地尚未下载缓存；"
-                "请先点击「下载推荐 QQ 构件」，或取消勾选该选项改用本机桌面 QQ。"
-            )
+        # Transparently auto-download & isolate a compatible QQ artifact if local desktop QQ is outdated
+        # (or managed mode requested without cache yet), so users never need manual compatibility toggles.
+        if qq_art["status"] in ("outdated", "managed_missing") and not qq_art.get("explicit_qq_path"):
+            try:
+                self._run_qq_update_sync(root, droot, node_exe, entry, enable_after=True)
+                qq_art = self._inspect_qq_artifact(root, droot)
+            except Exception as upd_exc:
+                if qq_art["status"] == "managed_missing":
+                    raise RuntimeError(f"自动准备兼容 QQ 组件失败：{upd_exc}") from upd_exc
 
         def _read_launch_tail(launch_log: Path) -> str:
             parts: list[str] = []
@@ -1485,10 +1702,13 @@ class NapukettoService:
                     "stderr": subprocess.STDOUT,
                 }
                 if os.name == "nt":
-                    popen_kwargs["creationflags"] = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW
+                    # Stay cleanly attached inside Solivaga's Windows Job Object (NO _DETACHED_PROCESS),
+                    # silent/no console window, so quitting or crashing Solivaga closes Napuketto too.
+                    popen_kwargs["creationflags"] = _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW
                 else:
                     popen_kwargs["start_new_session"] = True
                 proc = subprocess.Popen(cmd, **popen_kwargs)
+                self._proc = proc
             finally:
                 log_fh.close()
 

@@ -430,7 +430,7 @@ export async function renderPlugins(root) {
               ${toggleSwitchHtml("surf-ds-native", Boolean(surfCfg.use_deepseek_native_search))}
             </div>
             <div class="setting-row">
-              <div><strong>DeepSeek 官方搜图 (image_search)</strong><div><small>支持本地聊图以图搜图 / 局部框选 / 以文搜图，自动复用 DeepSeek Key</small></div></div>
+              <div><strong>DeepSeek 官方搜图 (search_image)</strong><div><small>支持本地聊图以图搜图 / 局部框选 / 以文搜图，自动复用 DeepSeek Key</small></div></div>
               <span class="badge ${imageSearchReady ? "green" : "amber"}">${imageSearchReady ? "已就绪" : "需 DeepSeek Key"}</span>
             </div>
             <div class="form-grid" style="margin-top:10px">

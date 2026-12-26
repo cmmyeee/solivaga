@@ -485,7 +485,7 @@ class SoulFlowRuntime:
             if is_anim
             else ""
         )
-        # 角色/梗图识别已改由 DeepSeek 官方搜图 (`image_search`) 按需完成，首轮看图不再注入静态角色图鉴噪音
+        # 角色/梗图识别已改由 DeepSeek 官方搜图 (`search_image`) 按需完成，首轮看图不再注入静态角色图鉴噪音
         cheat_block = ""
         from app.brain.prompt_overrides import DEFAULT_VISION_FIRST_PASS, safe_render
         from app.llm.router import llm_stage

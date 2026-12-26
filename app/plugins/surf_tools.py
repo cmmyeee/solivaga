@@ -769,7 +769,7 @@ def register_surf_tools(
 
     registry.register(
         ToolSpec(
-            name="image_search",
+            name="search_image",
             description="DeepSeek 官方搜图：传 image_id 以图搜图认角色/查出处/找原图（可选 region 框选局部和辅助 query），或只传 query 以文搜图。",
             parameters={
                 "type": "object",

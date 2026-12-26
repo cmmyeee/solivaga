@@ -64,6 +64,12 @@ def _use_deepseek_native_search(config: ConfigManager, router: BrainModelRouter)
     return ("api.deepseek.com" in base) or model.startswith("deepseek")
 
 
+# DeepSeek native server-side tool mode reserves these exact function names and rejects HTTP 400 if present.
+_DEEPSEEK_NATIVE_RESERVED_FN_NAMES: frozenset[str] = frozenset(
+    {"image_search", "deepseek_web_search", "deepseek_read_url", "safety_check", "title"}
+)
+
+
 def resolve_tool_schemas(
     tools: Any,
     ctx: ToolContext,
@@ -73,7 +79,7 @@ def resolve_tool_schemas(
     unlocked_tools: set[str],
 ) -> list[dict[str, Any]]:
     use_native_ds = _use_deepseek_native_search(config, router)
-    exclude = {"web_search", "web_read"} if use_native_ds else None
+    exclude = ({"web_search", "web_read"} | set(_DEEPSEEK_NATIVE_RESERVED_FN_NAMES)) if use_native_ds else None
     fixed_native: list[dict[str, Any]] = []
     if use_native_ds:
         fixed_native.append({"type": "deepseek_web_search"})

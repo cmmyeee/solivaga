@@ -72,7 +72,7 @@ def register_plugins_routes(ctx: RouterContext) -> None:
                 {
                     "id": "vision",
                     "name": "聊天图片理解与高精度再读",
-                    "description": "首轮廉价描述收到即读；截图里的数值/报错/聊天记录看不清时，可主动 vision_read 放大、按区域或逐字 OCR；不认识角色/出处时可配合 DeepSeek 官方搜图 (image_search) 以图搜图。",
+                    "description": "首轮廉价描述收到即读；截图里的数值/报错/聊天记录看不清时，可主动 vision_read 放大、按区域或逐字 OCR；不认识角色/出处时可配合 DeepSeek 官方搜图 (search_image) 以图搜图。",
                     "enabled": runtime.config.app.plugins.vision.enabled,
                     "can_toggle": True,
                     "cache": runtime.image_cache.status(),
@@ -90,7 +90,7 @@ def register_plugins_routes(ctx: RouterContext) -> None:
                 {
                     "id": "surf",
                     "name": "联网搜索、官方搜图与安全读网页",
-                    "description": "DeepSeek / Bing / Brave / 搜狗 / 360 多引擎联网检索，支持 DeepSeek 官方以图搜图/以文搜图 (image_search) 与带安全防火墙的网页正文阅读。",
+                    "description": "DeepSeek / Bing / Brave / 搜狗 / 360 多引擎联网检索，支持 DeepSeek 官方以图搜图/以文搜图 (search_image) 与带安全防火墙的网页正文阅读。",
                     "enabled": runtime.config.app.plugins.surf.enabled,
                     "can_toggle": True,
                     "image_search_ready": bool(

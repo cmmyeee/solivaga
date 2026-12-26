@@ -569,7 +569,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                 "【前图速记】\n"
                 + "\n".join(older_notes[-4:])
             )
-    # 静态【视觉角色图鉴】已退役，不再注入上下文（认角色/找出处统一由 DeepSeek 官方搜图 image_search 按需完成）
+    # 静态【视觉角色图鉴】已退役，不再注入上下文（认角色/找出处统一由 DeepSeek 官方搜图 search_image 按需完成）
 
     last_spoke_str = (
         datetime.fromtimestamp(stream.last_spoke_at / 1000).strftime("%m-%d %H:%M")

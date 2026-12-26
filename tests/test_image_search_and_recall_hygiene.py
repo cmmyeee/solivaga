@@ -64,23 +64,37 @@ async def test_image_search_local_id_privacy_and_deepseek_payload(tmp_path: Path
     reg = ToolRegistry()
     register_surf_tools(reg, config=cfg, firewall=fw, image_cache=cache)
 
-    # image_search stays available even when use_deepseek_native_search=True (native tool cannot read local ImageCache)
+    # search_image stays available even when use_deepseek_native_search=True (and never uses DeepSeek's reserved name `image_search`)
     cfg.app.plugins.surf.use_deepseek_native_search = True
     fake_router = SimpleNamespace(resolve_provider=lambda _r: cfg.models.providers[0])
     ctx_g1 = ToolContext(stream_id="qq:group:100", platform="qq", chat_type="group", sender_uid="1001", person_id="p_1", trust_tier="group_social")
     schemas = resolve_tool_schemas(reg, ctx_g1, config=cfg, router=fake_router, unlocked_tools=set())
     fn_names = {s["function"]["name"] for s in schemas if s.get("type") == "function"}
-    assert "image_search" in fn_names
+    assert "search_image" in fn_names
     assert "web_search" not in fn_names
+    assert not (fn_names & {"image_search", "deepseek_web_search", "deepseek_read_url", "safety_check", "title"})
+
+    # Defense-in-depth: even if a third-party plugin registers a DeepSeek-reserved name, native search strips it
+    from app.plugins.registry import ToolSpec
+
+    async def _noop_handler(_a: dict[str, Any], _c: ToolContext) -> dict[str, Any]:
+        return {"ok": True}
+
+    reg.register(ToolSpec(name="image_search", description="conflict", parameters={"type": "object", "properties": {}}, handler=_noop_handler, read_only=True))
+    reg.register(ToolSpec(name="title", description="conflict", parameters={"type": "object", "properties": {}}, handler=_noop_handler, read_only=True))
+    guarded = resolve_tool_schemas(reg, ctx_g1, config=cfg, router=fake_router, unlocked_tools=set())
+    guarded_fn = {s["function"]["name"] for s in guarded if s.get("type") == "function"}
+    assert "search_image" in guarded_fn
+    assert "image_search" not in guarded_fn and "title" not in guarded_fn
 
     # Privacy isolation: group 200 and public_thread cannot reverse-search an image cached from group 100
     ctx_g2 = ToolContext(stream_id="qq:group:200", platform="qq", chat_type="group", sender_uid="1002", person_id="p_2", trust_tier="group_social")
-    denied = await reg.execute("image_search", {"image_id": rec.image_id}, ctx_g2)
+    denied = await reg.execute("search_image", {"image_id": rec.image_id}, ctx_g2)
     assert denied["ok"] is False
     assert "隐私保护" in denied["error"]
 
     ctx_pub = ToolContext(stream_id="bilibili:comment:bv1", platform="bilibili", chat_type="public_thread", sender_uid="999", person_id="p_pub", trust_tier="public_square")
-    denied_pub = await reg.execute("image_search", {"image_id": rec.image_id}, ctx_pub)
+    denied_pub = await reg.execute("search_image", {"image_id": rec.image_id}, ctx_pub)
     assert denied_pub["ok"] is False
     assert "隐私保护" in denied_pub["error"]
 
@@ -146,7 +160,7 @@ async def test_image_search_local_id_privacy_and_deepseek_payload(tmp_path: Path
 
     # 1) image_to_image with local image_id + region + query
     res1 = await reg.execute(
-        "image_search",
+        "search_image",
         {"image_id": f"#{rec.image_id}", "query": "这是什么角色", "region": "0.1,0.2,0.8,0.9", "limit": 3},
         ctx_g1,
     )
@@ -165,7 +179,7 @@ async def test_image_search_local_id_privacy_and_deepseek_payload(tmp_path: Path
     assert decoded[:2] == b"\xff\xd8"  # normalized JPEG
 
     # 2) text_to_image with query only
-    res2 = await reg.execute("image_search", {"query": "奶龙 表情包"}, ctx_g1)
+    res2 = await reg.execute("search_image", {"query": "奶龙 表情包"}, ctx_g1)
     assert res2["ok"] is True
     assert res2["search_type"] == "text_to_image"
     assert captured[1]["json"]["type"] == "text_to_image"

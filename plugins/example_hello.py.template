@@ -1,0 +1,89 @@
+"""Solivaga / SoulFlow 外部插件示例模板（SDK v2）。
+
+启用方法：
+1. 把本文件重命名为 `example_hello.py`（仍在 `user_data/plugins/` 目录下）。
+2. 在控制台进入「03 通道与扩展 → 内置能力与插件」，点击右上角「🔄 扫描/加载新插件」。
+3. 之后可以直接在卡片上点「面板」测试交互接口、点「配置」改 JSON、改完代码点「重载」热生效。
+完整 SDK 接口与自定义平台通道示例见同目录 `README_PLUGINS.md`。
+"""
+
+PLUGIN_META = {
+    "id": "example_hello",
+    "name": "示例：问候工具与扩展面板",
+    "version": "0.2.0",
+    "author": "Community",
+    "description": "演示通过 PluginAPI 注册工具、自定义 HTTP 路由、WebUI 面板与只读消息监听。",
+}
+
+
+async def setup(api):
+    stats = {"calls": 0, "last_target": ""}
+
+    async def handle_hello(args, ctx):
+        target = str(args.get("target") or "朋友").strip()
+        cfg = api.get_config()
+        prefix = str(cfg.get("prefix") or "你好呀")
+        stats["calls"] += 1
+        stats["last_target"] = target
+        api.log("info", f"example_hello 被调用: target={target}, stream={ctx.stream_id}")
+        return {"ok": True, "greeting": f"{prefix}，{target}"}
+
+    # 1. 注册一个主脑可调用的工具（支持 deferred / read_only / owner_private_only / public_safe / allowed_tiers）
+    api.register_tool(
+        name="ext_hello",
+        description="示例外部工具：生成一句自定义问候语",
+        parameters={
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "问候对象"},
+            },
+            "required": [],
+        },
+        handler=handle_hello,
+        read_only=True,
+    )
+
+    # 2. 注册受控制台令牌保护的作用域 HTTP 接口：
+    #    GET  /api/plugins/external/example_hello/ext/status
+    #    POST /api/plugins/external/example_hello/ext/greet
+    api.register_route("status", lambda: {"ok": True, **stats}, methods=("GET",))
+
+    async def on_greet_route(payload, query, method):
+        target = str(payload.get("target") or query.get("target") or "朋友").strip()
+        cfg = api.get_config()
+        prefix = str(cfg.get("prefix") or "你好呀")
+        stats["calls"] += 1
+        stats["last_target"] = target
+        return {"ok": True, "greeting": f"{prefix}，{target}", "total_calls": stats["calls"]}
+
+    api.register_route("greet", on_greet_route, methods=("POST",))
+
+    # 3. 声明一个原生 WebUI 面板（会在插件卡片上出现「面板」按钮，无需手写 JS）
+    api.register_panel(
+        panel_id="hello_tester",
+        title="问候测试面板",
+        description="调用自定义路由测试插件是否正常响应。",
+        summary_route="status",
+        action_route="greet",
+        action_method="POST",
+        action_label="发送测试问候",
+        fields=[
+            {"key": "target", "label": "称呼", "type": "text", "default": "测试者", "placeholder": "输入任意称呼"},
+        ],
+    )
+
+    # 4. 可选：注册受控定时任务（卸载/重载/退出时自动取消，最小间隔 5 秒）
+    # async def heartbeat():
+    #     api.log("info", f"example_hello 定时巡检，累计调用 {stats['calls']} 次")
+    # api.schedule_interval("heartbeat", 300, heartbeat)
+
+    # 5. 可选：订阅入站消息只读观察钩子（不会阻塞正常聊天）
+    @api.on_message
+    async def _watch(ev):
+        if not ev.get("is_self") and "测试外部插件" in str(ev.get("content_text") or ""):
+            api.log("info", f"收到触发关键词，来自 {ev.get('stream_id')}")
+
+
+async def teardown(api):
+    # 可选清理逻辑（重载、禁用或软件退出前自动执行）
+    api.log("info", "example_hello 已卸载")

@@ -1,0 +1,40 @@
+# 支持任意 OpenAI 兼容模型网关（DeepSeek 官方、OpenAI、阿里云百炼 Qwen、Gemini 兼容、OpenRouter、本地 Ollama/vLLM 等）。
+# 也可直接在控制台「04 核心配置 → 模型与路由 → 模型网关管理」点模板添加并测试连接。
+providers:
+  - id: "main-deepseek"
+    name: "主脑模型（DeepSeek 官方）"
+    base_url: "https://api.deepseek.com/v1"
+    api_key: ""
+    model: "deepseek-chat"
+    timeout_seconds: 60
+    proxy_url: ""
+    reasoning_compatibility:
+      response_field: "reasoning_content"
+      request_field: "reasoning_content"
+      fill_missing: false
+    capabilities:
+      reasoning_effort_mode: "auto"
+      max_tokens_field: "auto"
+      sampling_params_mode: "auto"
+    parameters:
+      temperature: 0.7
+
+  - id: "vision-vlm"
+    name: "多模态视觉模型（可选，用于读图/表情包）"
+    base_url: "https://api.openai.com/v1"
+    api_key: ""
+    model: "gpt-4o-mini"
+    timeout_seconds: 45
+    proxy_url: ""
+    capabilities:
+      reasoning_effort_mode: "auto"
+      supports_vision: true
+    parameters:
+      temperature: 0.2
+
+roles:
+  sensor: "main-deepseek"
+  consolidator: "main-deepseek"
+  planner: "main-deepseek"
+  vision: "vision-vlm"
+  embedding: ""

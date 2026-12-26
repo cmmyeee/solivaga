@@ -1,0 +1,63 @@
+# SoulFlow 内测默认配置（空白身份名 / 保守白名单 / 零后台惊喜）
+server:
+  host: "127.0.0.1"
+  port: 9300
+  cors_origins:
+    - "http://127.0.0.1:9300"
+    - "http://localhost:9300"
+
+persona:
+  name: "SoulBot"
+  file: "config/persona.md"
+  born_date: ""
+  owner_name: "主人"
+  aliases: []
+  other_bot_aliases: []
+
+memory:
+  strict_group_privacy: true
+
+guard:
+  # 首次试用默认关闭夜间静默，避免半夜调试时 QQ 回复被悄悄拦下；长期挂群建议在「03 通道与扩展 → QQ 与风控」打开 0~8 点静默。
+  quiet_hours_enabled: false
+
+autonomy:
+  # 首次启动默认关闭后台自主探索，避免刚填完 API Key 就在后台静默消耗额度；调顺直聊后再到「04 核心配置 → 自主生活」开启。
+  enabled: false
+  allow_qq_proactive: false
+
+growth:
+  proposal_review_required: true
+  critic_enabled: true
+
+onebot:
+  enabled: true
+  # QQ 协议引擎模式：napuketto (MIT 开源托管) | external (外部自备 OneBot v11) | anchor (本机旧版兼容)
+  engine_mode: "napuketto"
+  connection_mode: "forward"
+  ws_url: "ws://127.0.0.1:3001"
+  owner_ids: []
+  # 安全默认：非空占位列表会拦住所有私聊，请在控制台改成你自己的 QQ 号。
+  allowed_private_users:
+    - "请先填写你的QQ号"
+  # 注意：allowed_groups 为空表示“不限制全部群”！所以这里先关群聊开关，填好群号后再打开。
+  group_enabled: false
+  allowed_groups: []
+
+plugins:
+  vision:
+    # 默认关闭工具返回直塞原图，兼容 DeepSeek 官方 / OpenAI / 阿里云百炼 / 本地模型；仅使用支持多模态 tool 输出的中转时再开启。
+    multimodal_tool_output: false
+  napuketto:
+    install_dir: "napuketto"
+    http_port: 3000
+    ws_port: 3001
+    manage_lifecycle: true
+    # 首次启动默认不自动拉起 QQ 协议端，先在网页控制台配好模型并验证直聊，再去「03 通道与扩展 → QQ 与风控」填好白名单后手动启动。
+    auto_start: false
+  anchor:
+    install_dir: ""
+    http_port: 3000
+    ws_port: 3001
+    manage_lifecycle: true
+    auto_start: false

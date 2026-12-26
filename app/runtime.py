@@ -1,0 +1,778 @@
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+import os
+from pathlib import Path
+import time
+from typing import Any
+from app.adapters.qq_onebot.client import QQOneBotAdapter
+from app.adapters.anchor import AnchorService
+from app.adapters.napuketto import NapukettoService
+from app.adapters.web_chat import WebChatAdapter
+from app.channels import (
+    BilibiliChannelAdapter,
+    ChannelManager,
+    QQOneBotChannelAdapter,
+    WebChannelAdapter,
+)
+from app.brain.day_stream import DayStreamStore
+from app.brain.growth_proposals import GrowthProposalStore
+from app.brain.heartflow import HeartFlowEngine
+from app.brain.persona_store import PersonaEvolutionStore
+from app.brain.autonomy import IntentionStore, register_autonomy_tools
+from app.brain.planner import CognitivePlanner
+from app.brain.prompt_builder import PromptBuilder
+from app.brain.self_core import SelfCore
+from app.config import ConfigManager
+from app.db.sqlite import Database
+from app.guard.content_firewall import ContentFirewall
+from app.guard.delivery_guard import DeliveryGuard
+from app.guard.rate_limiter import RateLimiter
+from app.guard.risk_breaker import RiskBreaker
+from app.llm.gateway import LLMGateway
+from app.llm.router import BrainModelRouter
+from app.llm.usage import UsageTracker
+from app.memory.compaction import ContextCompactionEngine
+from app.memory.consolidator import MemoryConsolidator
+from app.memory.indexer import MemoryIndexer
+from app.memory.person_store import PersonStore
+from app.memory.recall import MemoryRecall
+from app.memory.self_note_store import SelfNoteStore
+from app.memory.vault import MemoryVault
+from app.plugins.bilibili_auth import BilibiliAuthManager
+from app.plugins.bilibili_tools import register_bilibili_tools
+from app.plugins.loader import ExternalPluginManager
+from app.plugins.mcp_client import MCPClientManager
+from app.plugins.meme_tools import register_meme_tools
+from app.plugins.meme_vault import MemeVault
+from app.plugins.memewiki import MemeWikiService, register_memewiki_tools
+from app.plugins.memory_tools import register_memory_tools
+from app.plugins.qq_tools import register_qq_tools
+from app.plugins.registry import ToolRegistry
+from app.skills import SkillStore, register_skill_tools
+from app.plugins.stream_vision.plugin import StreamVisionService, register_stream_vision_tools
+from app.plugins.surf_tools import register_surf_tools
+from app.plugins.vision_tools import register_vision_tools
+from app.sensory.image_cache import ImageCache
+from app.sensory.stream_manager import StreamManager
+from app.sensory.vision_clean import clean_screenshot_text, clean_vision_description
+from app.server.ws_hub import WSHub
+
+
+class SoulFlowRuntime:
+    """Assembles the unified single-ego SoulFlow runtime."""
+
+    def __init__(self, root_dir: Path | None = None, *, stream_vision_hooks: dict[str, Any] | None = None) -> None:
+        self.config = ConfigManager(root_dir)
+        data_dir = self.config.data_dir
+        data_dir.mkdir(parents=True, exist_ok=True)
+        self._anchor_launched_by_us: bool = False
+        self._qq_engine_launched_by_us: str = ""
+        self._anchor_autostart_task: asyncio.Task[None] | None = None
+
+        self.db = Database(data_dir / "brain.sqlite")
+        self.ws_hub = WSHub()
+        self.logs: deque[dict[str, Any]] = deque(maxlen=300)
+
+        # LLM layer
+        self.gateway = LLMGateway()
+        self.usage = UsageTracker(self.db)
+        self.router = BrainModelRouter(self.config, self.gateway, self.usage)
+        self.router.on_llm_call = self._on_llm_call
+
+        # Memory vault & unified 5-layer index
+        mem_root = self.config.resolve_path(self.config.app.memory.root_dir)
+        self.vault = MemoryVault(mem_root)
+        self.persona_store = PersonaEvolutionStore(self.vault)
+        from app.brain.self_model import SelfModelStore
+        self.self_model = SelfModelStore(
+            self.vault,
+            proposal_review_required_fn=lambda: bool(self.config.app.growth.proposal_review_required),
+        )
+        self.config.persona_extension_fn = self.persona_store.render_prompt_block
+        self.config.voice_style_extension_fn = self.persona_store.render_voice_style_block
+        self.persons = PersonStore(self.db, self.vault)
+        self.indexer = MemoryIndexer(self.db)
+        self.self_notes = SelfNoteStore(self.db, self.vault, max_active=self.config.app.memory.max_active_self_notes)
+        self.compaction = ContextCompactionEngine(self.config, self.db, self.vault, self.router, persons=self.persons)
+        self.recall = MemoryRecall(self.config, self.persons, self.indexer, self_notes=self.self_notes)
+        self.consolidator = MemoryConsolidator(
+            self.config,
+            self.db,
+            self.vault,
+            self.persons,
+            self.indexer,
+            self.router,
+            self_notes=self.self_notes,
+            persona_store=self.persona_store,
+            self_model=self.self_model,
+            compaction=self.compaction,
+        )
+
+        # Guard layer
+        self.firewall = ContentFirewall(self.config)
+        self.breaker = RiskBreaker()
+        self.limiter = RateLimiter()
+        self.guard = DeliveryGuard(self.config, self.breaker, self.limiter)
+
+        # Sensory layer
+        self.streams = StreamManager(self.db, self.config)
+
+        # Tool plugins
+        self.tools = ToolRegistry()
+        self.recent_mentions: dict[str, float] = {}
+        self.pending_profile_approvals: dict[str, dict[str, Any]] = {}
+
+        sv_hooks = stream_vision_hooks or {}
+        self.stream_vision = StreamVisionService(
+            self.config,
+            data_dir / "sv",
+            self.router,
+            capture_fn=sv_hooks.get("capture_fn"),
+            title_fn=sv_hooks.get("title_fn"),
+            ocr_hook=sv_hooks.get("ocr_hook"),
+        )
+
+        # 视觉角色图鉴：以图搜图无 Key 全废（A010），认脸只能靠外貌速查表 + 外貌词反搜
+        from app.plugins.visual_entities import VisualEntityStore
+
+        self.visual_entities = VisualEntityStore(data_dir / "visual_entities", config=self.config)
+
+        # 入站图片短期缓存：让 Planner 同窗直接看近期图，也能用 vision_read 回看老图
+        vcfg = self.config.app.plugins.vision
+        self.image_cache = ImageCache(
+            data_dir / "images",
+            max_files=int(vcfg.cache_max_files),
+            max_mb=int(vcfg.cache_max_mb),
+        )
+
+        # Brain layer
+        from app.memory.self_timeline import SelfTimelineStore
+
+        self.self_timeline = SelfTimelineStore(
+            self.vault,
+            born_date=str(getattr(self.config.app.persona, "born_date", "") or ""),
+            owner_name=str(getattr(self.config.app.persona, "owner_name", "") or "主人"),
+        )
+        self.self_core = SelfCore(self.db)
+        # P2A：24h 滚动的内在意识流（纯本地 JSON，零 LLM）
+        self.day_stream = DayStreamStore(mem_root)
+        self.meme_vault = MemeVault(data_dir / "memes", config=self.config)
+        self.prompt_builder = PromptBuilder(
+            self.config,
+            image_cache=self.image_cache,
+            visual_entities=self.visual_entities,
+            self_timeline=self.self_timeline,
+            self_model=self.self_model,
+            day_stream=self.day_stream,
+            meme_vault=self.meme_vault,
+        )
+        self.planner = CognitivePlanner(self.config, self.router, self.tools)
+        self.bili_auth = BilibiliAuthManager(self.config, data_dir / "bilibili_account.json")
+        self.memewiki = MemeWikiService(self.config, data_dir / "memewiki")
+        self.intentions = IntentionStore(mem_root)
+
+        # Channels / Adapters (Solivaga Multi-Platform Hub)
+        self.anchor = AnchorService(self.config)
+        self.napuketto = NapukettoService(self.config)
+        self.qq_adapter = QQOneBotAdapter(
+            self.config,
+            self.firewall,
+            self.breaker,
+            on_event=self._on_incoming_event,
+            on_status=self._on_onebot_status,
+            on_log=self.add_log,
+            vision_describe=self._describe_chat_image,
+            meme_vault=self.meme_vault,
+            image_cache=self.image_cache,
+        )
+        self.channels = ChannelManager(
+            db=self.db,
+            on_log=self.add_log,
+            broadcast=self.ws_hub.broadcast,
+        )
+        self.web_channel = WebChannelAdapter()
+        self.qq_channel = QQOneBotChannelAdapter(self.config, self.qq_adapter)
+        self.bilibili_channel = BilibiliChannelAdapter(
+            self.config,
+            self.bili_auth,
+            self.db,
+            on_event=self._on_incoming_event,
+            on_log=self.add_log,
+            day_stream=self.day_stream,
+        )
+        self.channels.register(self.web_channel)
+        self.channels.register(self.qq_channel)
+        self.channels.register(self.bilibili_channel)
+
+        # Phase 2: 受控成长提案箱 (PR 模式) + 按需加载 SKILL.md 软技能库 + 标准 MCP Client
+        self.growth_proposals = GrowthProposalStore(
+            self.db,
+            self.config,
+            router=self.router,
+            persons=self.persons,
+            on_log=self.add_log,
+            broadcast=self.ws_hub.broadcast,
+        )
+        self.consolidator.proposal_store = self.growth_proposals
+        self.skill_store = SkillStore(data_dir / "skills", db=self.db, config=self.config)
+        self.mcp_manager = MCPClientManager(
+            self.config,
+            self.tools,
+            firewall=self.firewall,
+            on_log=self.add_log,
+        )
+
+        self.heartflow = HeartFlowEngine(
+            config=self.config,
+            self_core=self.self_core,
+            streams=self.streams,
+            persons=self.persons,
+            recall=self.recall,
+            prompt_builder=self.prompt_builder,
+            planner=self.planner,
+            consolidator=self.consolidator,
+            firewall=self.firewall,
+            guard=self.guard,
+            send_handlers=self.channels.send_handlers_map(),
+            meme_handlers=self.channels.meme_handlers_map(),
+            meme_vault=self.meme_vault,
+            memewiki=self.memewiki,
+            intentions=self.intentions,
+            compaction=self.compaction,
+            broadcast=self.ws_hub.broadcast,
+            recent_mentions=self.recent_mentions,
+            image_cache=self.image_cache,
+            self_model=self.self_model,
+            self_notes=self.self_notes,
+            persona_store=self.persona_store,
+            day_stream=self.day_stream,
+            channel_manager=self.channels,
+            proposal_store=self.growth_proposals,
+            skill_store=self.skill_store,
+            on_log=self.add_log,
+        )
+
+        # Register tools
+        register_memory_tools(
+            self.tools,
+            config=self.config,
+            vault=self.vault,
+            indexer=self.indexer,
+            self_notes=self.self_notes,
+            persons=self.persons,
+            persona_store=self.persona_store,
+            self_timeline=self.self_timeline,
+            self_model=self.self_model,
+            proposal_store=self.growth_proposals,
+            compaction=self.compaction,
+            get_onebot=lambda: self.qq_adapter,
+            firewall=self.firewall,
+            router=self.router,
+            intentions=self.intentions,
+            on_memory_mutated=lambda ids, stream_id="", reason="memory_mutated": (
+                self.heartflow.hot_sessions.invalidate_if_contains_memory(
+                    ids, stream_id=stream_id, reason=reason
+                )
+                if getattr(self, "heartflow", None) is not None
+                else 0
+            ),
+        )
+        register_qq_tools(
+            self.tools,
+            config=self.config,
+            firewall=self.firewall,
+            get_onebot=lambda: self.qq_adapter,
+            recent_mentions=self.recent_mentions,
+            pending_approvals=self.pending_profile_approvals,
+        )
+        register_stream_vision_tools(self.tools, config=self.config, service=self.stream_vision)
+        self.vision_reader = register_vision_tools(
+            self.tools,
+            config=self.config,
+            cache=self.image_cache,
+            router=self.router,
+            entities=self.visual_entities,
+        )
+        register_surf_tools(self.tools, config=self.config, firewall=self.firewall)
+        self._stop_bili_watchers = register_bilibili_tools(
+            self.tools,
+            config=self.config,
+            auth_manager=self.bili_auth,
+            router=self.router,
+            on_watch_complete=self.heartflow.on_bili_watch_finished,
+        )
+        register_meme_tools(self.tools, config=self.config, vault=self.meme_vault)
+        register_memewiki_tools(self.tools, config=self.config, service=self.memewiki)
+        register_autonomy_tools(self.tools, config=self.config, intentions=self.intentions)
+        register_skill_tools(
+            self.tools,
+            config=self.config,
+            skill_store=self.skill_store,
+            proposal_store=self.growth_proposals,
+        )
+
+        # Semi-hot-pluggable external plugins directory (<data_root>/plugins)
+        self.external_plugins = ExternalPluginManager(
+            plugins_dir=self.config.plugins_dir,
+            data_dir=data_dir / "plugins",
+            tools=self.tools,
+            router=self.router,
+            streams=self.streams,
+            send_fn=self._send_from_plugin,
+            on_log=self.add_log,
+            register_channel_fn=self.register_external_channel,
+            unregister_channel_fn=self.unregister_external_channel,
+            emit_event_fn=self._on_incoming_event,
+        )
+
+    async def register_external_channel(self, adapter: Any) -> None:
+        pid = str(getattr(adapter, "platform_id", "") or "").strip().lower()
+        if pid in ("web", "qq", "bilibili"):
+            raise ValueError(f"不能覆盖内置核心通道: {pid}")
+        if self.channels.get(pid) is not None:
+            raise ValueError(f"通道 {pid} 已被注册")
+        self.channels.register(adapter)
+        self.heartflow.send_handlers[pid] = adapter.send_message
+        if getattr(getattr(adapter, "capabilities", None), "supports_meme", False):
+            self.heartflow.meme_handlers[pid] = adapter.send_meme
+        try:
+            await adapter.start()
+        except Exception:
+            self.channels.unregister(pid)
+            self.heartflow.send_handlers.pop(pid, None)
+            self.heartflow.meme_handlers.pop(pid, None)
+            raise
+
+    async def unregister_external_channel(self, platform_id: str) -> None:
+        pid = str(platform_id or "").strip().lower()
+        adapter = self.channels.unregister(pid)
+        self.heartflow.send_handlers.pop(pid, None)
+        self.heartflow.meme_handlers.pop(pid, None)
+        if adapter is not None:
+            try:
+                await adapter.stop()
+            except Exception as exc:
+                self.add_log("warn", "channels", f"停止外部插件通道 {pid} 异常: {exc}")
+
+    def _ocr_image_bytes(self, image_bytes: bytes, *, skip_top_ratio: float = 0.0) -> str:
+        """本机 Windows OCR：截图正文用它比视觉模型准得多（零 token、逐字、不会编）。
+
+        skip_top_ratio>0 时按行坐标丢掉图片最顶部那条（手机状态栏：时间/电量/信号），
+        这样不必写关键词黑名单，靠几何位置就能把界面噪声挡在外面。
+        """
+        import io as _io
+        import tempfile
+        from pathlib import Path as _Path
+
+        tmp: _Path | None = None
+        try:
+            from PIL import Image as _Image
+
+            from app.plugins.stream_vision.ocr import (
+                _run_windows_ocr_sync,
+                _run_windows_ocr_words_sync,
+            )
+
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                tmp = _Path(tf.name)
+            img_h = 0
+            with _Image.open(_io.BytesIO(image_bytes)) as im:
+                img_h = int(im.size[1] or 0)
+                im.convert("RGB").save(tmp, format="PNG")
+            # Windows OCR 常把整屏并成一行，所以按**词**的 y 坐标过滤顶部状态栏，并剔除半高图标/截断乱码行。
+            words = _run_windows_ocr_words_sync(tmp)
+            if words:
+                from app.sensory.vision_clean import filter_ocr_words_to_text
+
+                return filter_ocr_words_to_text(words, img_height=img_h, skip_top_ratio=skip_top_ratio)
+            return _run_windows_ocr_sync(tmp)
+        except Exception:
+            return ""
+        finally:
+            try:
+                if tmp is not None:
+                    tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    async def _describe_tall_screenshot(self, image_bytes: bytes) -> str:
+        """整屏长截图：直接走本机 OCR 抄字，比让视觉模型读整屏准得多也便宜得多。
+
+        1440x3200 的手机整屏截图压到 1536 长边只剩 48%，正文行高十几像素，视觉模型会直接丢掉
+        正文、只描述中间那张表情包（2026-11-30 群里 QQ空间 那张就是这么错的）。OCR 逐字识别，
+        顶部状态栏按行坐标剔掉，出来的就是「谁: 说了什么」的原文。
+        """
+        from app.sensory.vision_clean import clean_ocr_text, clean_screenshot_text
+
+        if not bool(getattr(self.config.app.plugins.vision, "screenshot_ocr", True)):
+            return ""
+        # 最顶上那条状态栏按坐标丢掉；剩下的就是正文。
+        ocr_raw = await asyncio.to_thread(self._ocr_image_bytes, image_bytes, skip_top_ratio=0.045)
+        ocr_txt = clean_ocr_text(ocr_raw, limit=900)
+        if len(ocr_txt) < 60:
+            return ""
+        # 不再让模型「整理」这一步：实测这类长文整理会把 max_tokens 全花在推理上、正文返回空，
+        # 既慢又不稳。OCR 原文本身就是逐字转录，按行整理成「谁: 说了什么」的连续一段就够了。
+        return clean_screenshot_text(ocr_txt, limit=600)
+
+    def _is_tall_screenshot(self, image_bytes: bytes, frames: int = 1) -> bool:
+        """整屏长截图判定：纯几何（够高够长、不是动图），不猜内容、不认关键词。"""
+        try:
+            if int(frames or 1) > 1:
+                return False
+            import io as _io
+
+            from PIL import Image as _Image
+
+            with _Image.open(_io.BytesIO(image_bytes)) as im:
+                w, h = im.size
+        except Exception:
+            return False
+        if not w or not h or w < 320:
+            return False
+        aspect = float(getattr(self.config.app.plugins.vision, "tall_aspect", 1.9) or 1.9)
+        return (h / float(w)) >= aspect and h >= 1400
+
+    async def _describe_chat_image(self, image_bytes: bytes, mime: str, summary: str = "") -> str:
+        if self.router.is_ready("vision"):
+            role = "vision"
+        elif self.router.is_ready("planner") and (
+            not hasattr(self.router, "supports_vision") or self.router.supports_vision("planner")
+        ):
+            role = "planner"
+        else:
+            role = ""
+        if not role:
+            return f"未配置可用的视觉理解模型{f' ({summary})' if summary else ''}"
+
+        import base64
+        from app.plugins.vision_tools import _prepare_image_with_meta, probe_media_meta, strip_storyboard_jargon
+
+        # 首轮只求快而便宜：按配置的最长边压一遍；如果是 GIF 动图（>1 帧），自动抽取 6 帧关键帧网格
+        edge = max(480, int(self.config.app.plugins.vision.first_pass_edge_px or 1536))
+        media_kind, probed_frames, dur_sec = probe_media_meta(image_bytes, mime or "")
+        tall_shot = self._is_tall_screenshot(image_bytes, probed_frames)
+        if tall_shot:
+            # 整屏长截图先走本机 OCR：逐字准、零 token、不会编。OCR 拿不到东西（截图里没有字/没装 OCR）
+            # 才退回视觉模型，那时也按更高的长边送（1536 会把正文压到十几像素高，读不出来）。
+            shot_desc = await self._describe_tall_screenshot(image_bytes)
+            if shot_desc:
+                return shot_desc
+            edge = max(edge, int(getattr(self.config.app.plugins.vision, "tall_edge_px", 2560) or 2560))
+        prepared, out_mime, is_anim, total_frames = _prepare_image_with_meta(image_bytes, max_edge=edge, prefer_jpeg=True)
+        total_frames = max(int(total_frames or 1), int(probed_frames or 1))
+        b64 = base64.b64encode(prepared).decode("ascii")
+
+        hint_parts = []
+        if tall_shot:
+            hint_parts.append("这是整屏长截图")
+        if summary:
+            hint_parts.append(f"QQ原图备注：{summary}")
+        if is_anim:
+            dur_note = f"、循环时长约 {dur_sec:.1f} 秒" if dur_sec > 0 else ""
+            kind_lbl = "短视频" if media_kind == "video" else f"共 {total_frames} 帧的循环 GIF 动图"
+            hint_parts.append(f"这是单张{kind_lbl}{dur_note}，为了看清动态变化才按时间展开为 6 格关键帧")
+        hint = f"（{'；'.join(hint_parts)}）" if hint_parts else ""
+        anim_rule = (
+            "真人在聊天里看到的是一张连续播放的动图/视频，请直接描述它在做什么连续动作或循环变化（例如不停点头、背景循环换色、快速鬼畜抖动），"
+            "严禁在描述里写出「#1到#6」「第1格」「六宫格」「拼图」这类抽帧术语；"
+            if is_anim
+            else ""
+        )
+        cheatsheet = ""
+        try:
+            cheatsheet = self.visual_entities.render_cheatsheet(limit=16)
+        except Exception:
+            cheatsheet = ""
+        cheat_block = (
+            "【已知角色速查（先比对这张图是不是其中之一，是就直接叫出名字）】\n" + cheatsheet + "\n"
+            if cheatsheet
+            else ""
+        )
+        from app.brain.prompt_overrides import DEFAULT_VISION_FIRST_PASS, safe_render
+        from app.llm.router import llm_stage
+
+        vision_tpl = (
+            self.config.get_prompt("vision_first_pass", DEFAULT_VISION_FIRST_PASS)
+            if hasattr(self.config, "get_prompt")
+            else DEFAULT_VISION_FIRST_PASS
+        )
+        # 截图模式：caption 的写法（25~90 字一句画面描述）对文字截图是错的——模型会去描述最显眼的
+        # 那张表情包、把整页正文丢掉。规则写在代码里而不是可覆盖的提示词里，保证一定生效。
+        shot_rule = ""
+        if tall_shot and not is_anim:
+            shot_rule = (
+                "\n这张图是整屏长截图（聊天记录 / 帖子评论区 / 网页 / 文档这类），主体是文字而不是画面：\n"
+                "1) 先用一句话说清这是哪儿的什么内容（谁发的什么帖、什么页面、大概什么事）；\n"
+                "2) 再从上到下把关键文字抄下来，尽量保留「谁: 说了什么」的原样，事件经过、时间、数字、结论不许漏；\n"
+                "3) 状态栏（时间/电量/信号/图标）、按钮、输入框这类界面元素一律忽略，表情包和头像不用描述；\n"
+                "4) 看不清的字写「…」，别猜也别编，不要总结氛围或分析笑点。"
+            )
+        prompt_txt = safe_render(
+            vision_tpl,
+            cheat_block=cheat_block,
+            media_label=("动图/视频关键帧" if is_anim else ("长截图" if tall_shot else "图片/表情包")),
+            hint=hint,
+            anim_rule=anim_rule,
+        ) + shot_rule
+        raw = ""
+        last_exc: Exception | None = None
+        raw_ve = str(getattr(self.config.app.plugins.vision, "reasoning_effort", "high") or "").strip().lower()
+        v_effort: str | None = raw_ve if raw_ve in ("none", "low", "high", "max") else None
+        for attempt in range(2):
+            try:
+                cur_effort = "none" if attempt > 0 else v_effort
+                cur_max = 800 if attempt > 0 else 4096
+                with llm_stage("vision_first_pass"):
+                    resp = await self.router.complete(
+                        role,
+                        [
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": prompt_txt},
+                                    {"type": "image_url", "image_url": {"url": f"data:{out_mime};base64,{b64}"}},
+                                ],
+                            }
+                        ],
+                        temperature=0.1,
+                        max_tokens=cur_max,
+                        reasoning_effort=cur_effort,
+                    )
+                raw = str(resp.content or "").strip()
+                if raw:
+                    break
+                # 严禁把 reasoning_content 当成画面描述：思考吃满 max_tokens 导致正文为空时，
+                # 下一拍自动关闭思考（reasoning_effort="none"）直出简短描述，防止思考链污染图库/表情库。
+                if attempt == 0:
+                    self.add_log(
+                        "warn",
+                        "onebot",
+                        "图片视觉首轮思考耗尽未出正文，自动降为无思考模式重试",
+                    )
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 0:
+                    await asyncio.sleep(0.35)
+                    continue
+                raise
+        if not raw and last_exc is not None:
+            raise last_exc
+        # 文字截图要保留「谁: 说了什么」的行结构（clean_vision_description 会把标签剥掉拼成一句）
+        if tall_shot and not is_anim:
+            desc = clean_screenshot_text(raw, limit=360)
+        else:
+            desc = clean_vision_description(raw, limit=130)
+        if is_anim and desc:
+            desc = strip_storyboard_jargon(desc)
+        if is_anim and desc and not desc.startswith(("【GIF", "【动图", "【视频")):
+            if media_kind == "video":
+                desc = f"【视频{f'·{dur_sec:.1f}秒' if dur_sec > 0 else ''}】{desc}"
+            else:
+                dur_tag = f"·{dur_sec:.1f}秒" if dur_sec > 0 else ""
+                desc = f"【GIF动图·{total_frames}帧{dur_tag}】{desc}"
+        if not desc and raw:
+            self.add_log(
+                "warn",
+                "onebot",
+                f"图片视觉模型只返回了推理过程/噪声，已丢弃（前60字：{raw[:60]}）",
+            )
+        return desc
+
+    async def _send_from_plugin(self, stream_id: str, text: str, reply_to_msg_id: str = "") -> dict[str, Any]:
+        st = await self.streams.get_stream(stream_id)
+        if not st or not st.enabled:
+            return {"ok": False, "error": "目标窗口不存在或未启用"}
+        handler = self.heartflow.send_handlers.get(st.platform)
+        if handler is None:
+            return {"ok": False, "error": f"平台 {st.platform} 无发送处理器"}
+        g = self.guard.can_send(stream_id, platform=st.platform, chat_type=st.chat_type, is_direct_trigger=False)
+        if not g.allowed:
+            return {"ok": False, "error": f"受风控/静音策略拦截: {g.reason}"}
+        receipt = await handler(stream_id, text, reply_to_msg_id or "")
+        if receipt.ok:
+            self.guard.record_sent(stream_id, st.platform)
+            await self.heartflow._record_self_message(st, text, msg_id=receipt.message_id or "")
+        return {"ok": receipt.ok, "message_id": receipt.message_id, "error": receipt.error}
+
+    async def _on_incoming_event(self, ev: Any) -> None:
+        await self.heartflow.on_incoming_event(ev)
+        await self.external_plugins.emit_message(ev)
+
+    async def _on_onebot_status(self, status: dict[str, Any]) -> None:
+        await self.ws_hub.broadcast("onebot_status", status)
+
+    async def start(self) -> None:
+        await self.db.connect()
+        await self.self_core.load()
+        try:
+            self.self_timeline.ensure_born_milestone()
+            planner_p = self.router.resolve_provider("planner")
+            if planner_p and getattr(planner_p, "model", ""):
+                self.self_timeline.record_model_if_changed(str(planner_p.model))
+        except Exception:
+            pass
+        try:
+            await self.self_model.ensure_bootstrapped(
+                persona_store=self.persona_store,
+                self_notes=self.self_notes,
+                self_timeline=self.self_timeline,
+                force=False,
+            )
+        except Exception:
+            pass
+        await self.streams.ensure_stream(
+            WebChatAdapter.STREAM_ID,
+            platform="web",
+            chat_type="web",
+            chat_name="网页控制台直聊",
+        )
+        # Sync paused flag from config if set
+        if self.config.app.guard.paused_speaking != self.self_core.state.paused_speaking:
+            await self.self_core.set_paused(self.config.app.guard.paused_speaking)
+        await self.heartflow.start()
+        if self.config.app.onebot.enabled:
+            if (
+                os.environ.get("SOULFLOW_DESKTOP") == "1"
+                and os.environ.get("SOULFLOW_DISABLE_ANCHOR_AUTOSTART", "") != "1"
+                and os.environ.get("SOULFLOW_DISABLE_QQ_ENGINE_AUTOSTART", "") != "1"
+            ):
+                mode = self.active_qq_engine_mode()
+                if mode == "napuketto":
+                    npk_cfg = self.config.app.plugins.napuketto
+                    if bool(getattr(npk_cfg, "manage_lifecycle", True)) and bool(getattr(npk_cfg, "auto_start", False)):
+                        self._anchor_autostart_task = asyncio.create_task(self._autostart_qq_engine_if_needed("napuketto"))
+                elif mode == "anchor":
+                    anc_cfg = self.config.app.plugins.anchor
+                    if bool(getattr(anc_cfg, "manage_lifecycle", True)) and bool(getattr(anc_cfg, "auto_start", True)):
+                        self._anchor_autostart_task = asyncio.create_task(self._autostart_qq_engine_if_needed("anchor"))
+            await self.qq_adapter.start()
+        if self.config.app.channels.bilibili.enabled:
+            await self.bilibili_channel.start()
+        if self.config.app.mcp.enabled and self.config.app.mcp.servers:
+            await self.mcp_manager.start_all()
+        await self.external_plugins.scan_and_load_all()
+
+    def active_qq_engine_mode(self) -> str:
+        mode = str(getattr(self.config.app.onebot, "engine_mode", "anchor") or "anchor").strip().lower()
+        return mode if mode in ("napuketto", "external", "anchor") else "anchor"
+
+    def active_qq_engine(self) -> NapukettoService | AnchorService | None:
+        mode = self.active_qq_engine_mode()
+        if mode == "napuketto":
+            return self.napuketto
+        if mode == "anchor":
+            return self.anchor
+        return None
+
+    async def _autostart_qq_engine_if_needed(self, mode: str) -> None:
+        """Desktop-mode helper: launch managed QQ engine (napuketto or anchor) if installed and stopped."""
+        label = "Napuketto" if mode == "napuketto" else "锚 Anchor"
+        engine = self.napuketto if mode == "napuketto" else self.anchor
+        try:
+            info = await engine.detect_async()
+            if not info.get("installed"):
+                self.add_log("info", mode, f"桌面自动启动跳过：未检测到 {label} 安装目录")
+                return
+            if mode == "napuketto" and (not info.get("node_ok") or not info.get("qq_uin_valid")):
+                self.add_log("info", mode, "桌面自动启动跳过：Napuketto 尚未就绪（需 Node >= 24.11 且已填 Bot QQ 号）")
+                return
+            if info.get("engine_online") or info.get("serve_alive"):
+                self.add_log("info", mode, f"检测到 {label} 已在运行，直接复用现有 QQ 连接")
+                return
+            self.add_log("info", mode, f"桌面端正在自动后台拉起 {label} QQ 引擎...")
+            res = await engine.launch_async(stop_desktop_qq=False)
+            if res.get("ok"):
+                self._qq_engine_launched_by_us = mode
+                if mode == "anchor":
+                    self._anchor_launched_by_us = True
+                phase = "等待扫码" if res.get("qr_needed") else "已在线"
+                self.add_log("info", mode, f"{label} 引擎已自动拉起（{phase}）")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.add_log("warn", mode, f"桌面自动拉起 {label} 引擎失败（可稍后在通道页手动启动）: {exc}")
+
+    async def _autostart_anchor_if_needed(self) -> None:
+        """Backward-compatible wrapper for legacy Anchor desktop autostart."""
+        await self._autostart_qq_engine_if_needed("anchor")
+
+    async def stop(self, *, stop_anchor: bool | None = None) -> None:
+        if self._anchor_autostart_task is not None and not self._anchor_autostart_task.done():
+            self._anchor_autostart_task.cancel()
+            try:
+                await self._anchor_autostart_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+        await self.external_plugins.unload_all()
+        await self.mcp_manager.stop_all()
+        if getattr(self, "_stop_bili_watchers", None) is not None:
+            await self._stop_bili_watchers()
+        await self.stream_vision.disarm()
+        await self.bilibili_channel.stop()
+        await self.qq_adapter.stop()
+        await self.heartflow.stop()
+        await self.gateway.close()
+        await self.db.close()
+        launched_mode = self._qq_engine_launched_by_us or ("anchor" if self._anchor_launched_by_us else "")
+        should_stop_engine = (
+            stop_anchor
+            if stop_anchor is not None
+            else (bool(launched_mode) or os.environ.get("SOULFLOW_STOP_ANCHOR_ON_EXIT") == "1")
+        )
+        if should_stop_engine and self.config.app.onebot.enabled:
+            target_mode = launched_mode or self.active_qq_engine_mode()
+            if target_mode == "napuketto" and bool(getattr(self.config.app.plugins.napuketto, "manage_lifecycle", True)):
+                try:
+                    await self.napuketto.stop_async()
+                except Exception:
+                    pass
+            elif target_mode == "anchor" and bool(getattr(self.config.app.plugins.anchor, "manage_lifecycle", True)):
+                try:
+                    await self.anchor.stop_async()
+                except Exception:
+                    pass
+
+    def _on_llm_call(self, summary: dict[str, Any]) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+            if not hasattr(self, "_ws_tasks"):
+                self._ws_tasks: set[asyncio.Task[Any]] = set()
+            task = loop.create_task(self.ws_hub.broadcast("llm_call", summary))
+            self._ws_tasks.add(task)
+            task.add_done_callback(self._ws_tasks.discard)
+        except Exception:
+            pass
+
+    def add_log(self, level: str, category: str, message: str) -> None:
+        self.logs.append(
+            {
+                "ts": int(time.time() * 1000),
+                "level": level,
+                "category": category,
+                "message": str(message)[:300],
+            }
+        )
+
+    def approve_profile_lookup(self, uid: str) -> bool:
+        clean = str(uid or "").strip()
+        if not clean:
+            return False
+        self.recent_mentions[clean] = time.time() + 900.0
+        self.pending_profile_approvals.pop(clean, None)
+        return True
+
+    def reject_profile_lookup(self, uid: str) -> bool:
+        """Drop a pending lookup request without granting the 15-minute approval window."""
+        clean = str(uid or "").strip()
+        if not clean:
+            return False
+        return self.pending_profile_approvals.pop(clean, None) is not None
+
+
+# 品牌平滑兼容别名（Solivaga Multi-Platform Living Agent）
+SolivagaRuntime = SoulFlowRuntime

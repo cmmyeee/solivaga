@@ -1,0 +1,48 @@
+# --- Runtime data, credentials & personal configs (never commit) ---
+data/
+user_data/
+config/app.yaml
+config/models.yaml
+config/prompts.yaml
+.env
+.env.*
+
+# --- Optional large offline meme encyclopedia (provided in Releases) ---
+app/plugins/memewiki_assets/memes.db
+
+# --- Python ---
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Node / QQ Engines ---
+node_modules/
+napuketto/
+anchor/
+
+# --- Build & Release artifacts ---
+/dist/
+/runtime/
+/versions/
+tmp_*
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# --- Tauri v2 desktop build artifacts ---
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+
+# --- Editor / OS / Logs ---
+.vscode/
+.idea/
+.wake/
+Thumbs.db
+desktop.ini
+*.log
+*.tmp

@@ -1,0 +1,397 @@
+export const ACCENT_PRESETS = [
+  { id: "starlit", label: "罗德岛青 (PRTS)", color: "#22c1dc" },
+  { id: "amber", label: "源石警戒黄", color: "#f2c400" },
+  { id: "sakura", label: "巴别塔绯红", color: "#e5485c" },
+  { id: "emerald", label: "莱茵生命绿", color: "#24c78a" },
+  { id: "aurora", label: "企鹅冰蓝", color: "#4ea8ff" },
+];
+
+export const MODEL_TEMPLATES = [
+  { id: "deepseek", label: "DeepSeek 官方", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", reasoning: true, temp: 0.7, capabilities: { reasoning_effort_mode: "auto", supports_vision: false } },
+  { id: "openai", label: "OpenAI (GPT-4o / o3)", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini", reasoning: false, temp: 0.7, capabilities: { reasoning_effort_mode: "auto" } },
+  { id: "bailian", label: "阿里云百炼 (Qwen)", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", reasoning: false, temp: 0.7, capabilities: { reasoning_effort_mode: "auto" } },
+  { id: "gemini", label: "Gemini (OpenAI 兼容)", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash", reasoning: false, temp: 0.7, capabilities: { reasoning_effort_mode: "openai", supports_vision: true } },
+  { id: "openrouter", label: "OpenRouter 聚合", base_url: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4", reasoning: false, temp: 0.7, capabilities: { reasoning_effort_mode: "auto" } },
+  { id: "ollama", label: "本地 Ollama / vLLM", base_url: "http://127.0.0.1:11434/v1", model: "qwen2.5:14b", reasoning: false, temp: 0.7, capabilities: { reasoning_effort_mode: "omit" } },
+  { id: "local", label: "自定义 OpenAI 中转", base_url: "http://127.0.0.1:8000/v1", model: "", reasoning: false, temp: 0.7, capabilities: { reasoning_effort_mode: "auto" } },
+];
+
+export const EFFORT_LABELS = {
+  none: "关闭 (none)",
+  low: "低 (low)",
+  medium: "中 (medium)",
+  high: "高 (high)",
+  max: "最大 (max)",
+};
+
+export const TRIGGER_LABELS = {
+  at_mention: "@我",
+  name_mention: "提到我名",
+  followup: "接话",
+  poke: "戳一戳",
+  private_dm: "私聊",
+  web_chat: "网页",
+  heartflow_tick: "旧版巡检（已停用）",
+  proactive: "自己起头",
+  bili_done: "视频看完",
+  sleep_consolidate: "睡眠整合",
+  comment_mention: "评论区@我",
+  comment_reply: "评论区回复",
+  channel_dm: "平台私信",
+};
+
+export function triggerLabel(v) {
+  const k = String(v || "");
+  return TRIGGER_LABELS[k] || k || "-";
+}
+
+export const ROLE_META = [
+  ["planner", "主脑 Planner（理解 + 决策 + 最终表达）", "单脑直出：直看聚焦原图/动图、读 [T] 线对话与记忆、按需调工具后直接写出最终气泡，无二次润色。"],
+  ["consolidator", "记忆与语感整理 (Consolidator)", "后台汇总 V2 事件池、执行人物槽位事实遗忘衰减、压缩经历日记与宪法审校人格提案。"],
+  ["vision", "入站存根 & 放大镜 (Vision)", "入站后台写客观视觉存根供长记忆/偷图使用，或响应 vision_read 细看历史图片与动图。"],
+];
+
+export const KNOB_GROUPS = [
+  {
+    title: "主脑直出 · 快通道与防复读",
+    fields: [
+      ["heartflow.planner_temperature", "主脑 Planner 温度 (非思考模式生效，0~1.5)", "number", 1.0],
+      ["heartflow.planner_top_p", "主脑 Planner top_p（可选，留空跟随模型默认）", "nullable_number", ""],
+      [
+        "heartflow.planner_reasoning_effort",
+        "主脑对话思考强度 (留空跟随模型配置默认)",
+        "select",
+        "",
+        [
+          ["", "跟随模型配置默认（推荐）"],
+          ["none", "关闭 (none)"],
+          ["low", "低 (low)"],
+          ["high", "高 (high)"],
+          ["max", "最大 (max)"],
+        ],
+      ],
+      ["heartflow.repeater_enabled", "0-Token 复读机", "bool", true],
+      ["heartflow.repeater_probability", "复读概率 (0~1)", "number", 0.3],
+      ["heartflow.repeater_cooldown_sec", "复读冷却 (秒)", "number", 120],
+      ["heartflow.pingpong_cooldown_sec", "Bot 互接统计窗口 (秒)", "number", 600],
+      ["heartflow.hot_session_enabled", "短期热窗口多轮会话（保留思路与工具结果 + 两级压缩）", "bool", true],
+      ["heartflow.hot_session_ttl_sec", "热窗口冷场超时 (秒，默认7200适配DeepSeek长缓存)", "number", 7200],
+      ["heartflow.hot_session_stale_cache_idle_sec", "短缓存模型提前换窗 (秒，0关闭；OpenAI/Claude可设360)", "number", 0],
+      ["heartflow.hot_session_max_tokens", "热窗口单窗上限 (tok，70%微压缩 / 100%换窗)", "number", 50000],
+      ["heartflow.hot_session_max_turns", "可选轮数上限（0=不限，仅按token与冷场结束）", "number", 0],
+    ],
+  },
+  {
+    title: "记忆分池与上下文压缩",
+    fields: [
+      ["memory.max_v2_recall", "V2 事件召回上限（1~8）", "number", 5],
+      ["memory.recall_topic_cap", "同题材最多注入（条）", "number", 2],
+      ["memory.rank_w_relevance", "排序权重 · 相关性", "number", 0.45],
+      ["memory.rank_w_importance", "排序权重 · 重要性", "number", 0.25],
+      ["memory.rank_w_strength", "排序权重 · 强度", "number", 0.15],
+      ["memory.rank_w_recency", "排序权重 · 新鲜度", "number", 0.10],
+      ["memory.max_active_self_notes", "活跃 SelfNote 上限", "number", 6],
+      [
+        "memory.private_self_policy",
+        "私域素材能否进全局自我层",
+        "select",
+        "abstracted",
+        [
+          ["abstracted", "脱敏（推荐）"],
+          ["isolated", "完全隔离"],
+          ["open", "放行"],
+        ],
+      ],
+      ["memory.thread_idle_close_sec", "话题静默收口 (秒)", "number", 480],
+      ["memory.supersede_window_sec", "事实覆盖窗口 (秒)", "number", 7200],
+      ["memory.group_max_verbatim_messages", "群聊原文触发压缩上限 (条)", "number", 120],
+      ["memory.group_keep_verbatim_messages", "群聊压缩后保留原文 (条)", "number", 64],
+    ],
+  },
+  {
+    title: "视觉理解与表情包策略",
+    fields: [
+      [
+        "plugins.vision.reasoning_effort",
+        "视觉理解思考强度",
+        "select",
+        "high",
+        [
+          ["", "跟随视觉模型默认"],
+          ["none", "关闭 (none)"],
+          ["low", "低 (low)"],
+          ["high", "高 (high · 推荐)"],
+          ["max", "最大 (max)"],
+        ],
+      ],
+      ["plugins.vision.multimodal_tool_output", "工具返回直塞原图（需主脑网关支持多模态 tool 消息）", "bool", true],
+      ["plugins.vision.first_pass_edge_px", "视觉首轮分辨率 (px)", "number", 1536],
+      ["plugins.vision.tall_edge_px", "长截图首轮分辨率 (px)", "number", 2560],
+      ["plugins.vision.tall_aspect", "长截图判定高宽比", "number", 1.9],
+      ["plugins.vision.first_pass_max_tokens", "视觉首轮 token", "number", 2800],
+      ["plugins.vision.detail_max_tokens", "细看 vision_read 上限", "number", 4096],
+      ["plugins.vision.cache_max_files", "图片缓存上限 (张)", "number", 400],
+      ["plugins.memes.auto_steal", "自动偷群友表情", "bool", true],
+      ["plugins.memes.send_probability", "随机盲附概率 (0关闭)", "number", 0],
+      ["plugins.memes.cooldown_turns", "配图冷却 (轮)", "number", 2],
+      ["plugins.memes.max_library_size", "表情库上限 (张)", "number", 350],
+    ],
+  },
+  {
+    title: "自主节奏与拟真延迟",
+    fields: [
+      ["autonomy.proactive_min_idle_sec", "主动插话冷场门槛 (秒)", "number", 1800],
+      ["autonomy.self_evolution_prob", "证据复盘权重 (0~1)", "number", 0.35],
+      [
+        "autonomy.explore_reasoning_effort",
+        "自主探索 / 反刍思考强度",
+        "select",
+        "",
+        [
+          ["", "跟随主脑模型默认（推荐）"],
+          ["none", "关闭 (none)"],
+          ["low", "低 (low)"],
+          ["high", "高 (high)"],
+          ["max", "最大 (max)"],
+        ],
+      ],
+      [
+        "autonomy.sleep_reasoning_effort",
+        "睡眠期 SELF.md 整合思考强度",
+        "select",
+        "high",
+        [
+          ["", "跟随模型默认"],
+          ["none", "关闭 (none)"],
+          ["low", "低 (low)"],
+          ["high", "高 (high · 推荐)"],
+          ["max", "最大 (max · 深度思考)"],
+        ],
+      ],
+      ["guard.typing_delay_min_ms", "打字延迟下限 (ms)", "number", 300],
+      ["guard.typing_delay_max_ms", "打字延迟上限 (ms)", "number", 1200],
+      ["guard.split_delay_min_ms", "拆气泡下限 (ms)", "number", 300],
+      ["guard.split_delay_max_ms", "拆气泡上限 (ms)", "number", 900],
+    ],
+  },
+];
+
+
+export const STAGE_LABELS = {
+  planner: "① 主脑 Planner",
+  vision_first_pass: "② 入站看图",
+  vision_read: "③ 放大重读",
+  consolidator: "④ 记忆整编",
+  compaction_diary: "⑤ 日记压缩",
+  autonomy: "⑥ 自主探索",
+  constitution_gate: "⑦ 宪法审校",
+};
+
+export const STAGE_TO_PROMPT_KEY = {
+  planner: "planner_rules",
+  vision_first_pass: "vision_first_pass",
+  vision_read: "vision_detail_scene",
+  consolidator: "consolidator_side_products",
+  compaction_diary: "compaction_diary",
+  autonomy: "autonomy_system",
+  constitution_gate: "constitution_gate",
+};
+
+// 6 个清晰一级工作台（含 00 指挥中枢总览）
+export const PAGE_CODES = {
+  home: "00",
+  chat: "01",
+  memory: "02",
+  channels: "03",
+  brain: "04",
+  debug: "05",
+};
+
+export const PAGE_TITLES = {
+  home: "指挥中枢",
+  chat: "对话现场",
+  memory: "角色与记忆",
+  channels: "通道与扩展",
+  brain: "核心配置",
+  debug: "观测与日志",
+};
+
+// 极简精炼的二级子导航（每个工作台仅 3~4 项，拒绝散碎；children 为同类页内分段切换）
+export const WORKSPACE_SUBTABS = {
+  home: [],
+  chat: [],
+  memory: [
+    { id: "growth", label: "成长与技能", defaultTab: "growth", children: [] },
+    {
+      id: "self_group",
+      label: "人设与自我",
+      defaultTab: "self_model",
+      children: [
+        ["self_model", "活体自我 SELF.md"],
+        ["identity", "核心主干 persona.md"],
+        ["voice", "常驻对话示范"],
+        ["self_notes", "自我草稿 (L4)"],
+      ],
+    },
+    { id: "persons", label: "人物关系", defaultTab: "persons", children: [] },
+    {
+      id: "archive_group",
+      label: "记忆档案",
+      defaultTab: "units",
+      children: [
+        ["units", "事件池 V2"],
+        ["diaries", "日记与线程"],
+        ["routes", "分池审计"],
+      ],
+    },
+  ],
+  channels: [
+    {
+      id: "platform_group",
+      label: "平台与草稿",
+      defaultTab: "hub",
+      children: [
+        ["hub", "多平台总览 & 草稿箱"],
+        ["qq", "QQ 与风控"],
+      ],
+    },
+    {
+      id: "ext_group",
+      label: "MCP 与插件",
+      defaultTab: "mcp",
+      children: [
+        ["mcp", "标准 MCP 扩展"],
+        ["overview", "内置能力与插件"],
+        ["network", "B站 · 联网 · 梗库"],
+      ],
+    },
+    {
+      id: "media_group",
+      label: "表情与视觉",
+      defaultTab: "media",
+      children: [
+        ["media", "图鉴与表情库"],
+        ["desktop", "桌面视觉"],
+      ],
+    },
+  ],
+  brain: [
+    {
+      id: "model_group",
+      label: "模型与路由",
+      defaultTab: "routing",
+      children: [
+        ["routing", "脑区路由与心流"],
+        ["models", "模型网关管理"],
+      ],
+    },
+    { id: "prompts", label: "提示词工作室", defaultTab: "prompts", children: [] },
+    {
+      id: "auto_group",
+      label: "自主与参数",
+      defaultTab: "autonomy",
+      children: [
+        ["autonomy", "自主探索与意图"],
+        ["knobs", "运行时高级参数"],
+      ],
+    },
+  ],
+  debug: [
+    {
+      id: "live_group",
+      label: "遥测与控制",
+      defaultTab: "live",
+      children: [
+        ["live", "实时控制与遥测"],
+        ["raw", "原始状态 JSON"],
+      ],
+    },
+    { id: "flow", label: "LLM 调用流", defaultTab: "flow", children: [] },
+    { id: "traces", label: "轨迹与日志", defaultTab: "traces", children: [] },
+  ],
+};
+
+// 向下兼容全部历史 URL hash（不破坏任何书签/跳转）
+export const PAGE_ALIASES = {
+  terminal: "home",
+  dashboard: "home",
+  overview: "debug",
+  logs: "debug",
+  flow: "debug",
+  prompts: "brain",
+  models: "brain",
+  bindings: "brain",
+  persona: "memory",
+  personas: "memory",
+  qq: "channels",
+  plugins: "channels",
+};
+
+export const state = {
+  page: "home",
+  debugTab: "live",         // live | flow | traces | raw
+  brainTab: "routing",      // routing | models | prompts | knobs | autonomy
+  promptsTab: "studio",     // kept for backward compatibility
+  personaTab: "self_model", // self_model | identity | voice
+  selfModelPreview: true,
+  lastSleepResult: null,
+  memTab: "growth",         // growth | self_model | units | persons | identity | self_notes | diaries | routes
+  channelsTab: "hub",       // hub | qq | mcp | overview | media | network | desktop
+  pluginsTab: "overview",   // overview | media | network | desktop
+  pendingProposalsCount: 0,
+  pendingOutboxCount: 0,
+  mcpConnectedCount: 0,
+  outboxStatusFilter: "pending",
+  growthProposalFilter: "pending",
+  debugDrawerOpen: false,
+  lastDebugAction: null,
+  activePromptKey: "planner_rules",
+  promptFilter: "",
+  showDefaultDiff: false,
+  flowStageFilter: "",
+  activeFlowTurnId: "",
+  memViewMode: "preview",   // preview | edit | split
+  memPreviewText: "",
+  memEditable: false,
+  memRoutePoolFilter: "",
+  memFilters: { category: "", status: "active", visibility: "", stream: "", offset: 0 },
+  personaPreview: false,
+  personaDemoView: "cards",
+  streamFilter: "",
+  streamTypeFilter: "all",  // all | group | private | web
+  expFilter: "",
+  memeFilter: "",
+  logLevelFilter: "all",
+  logQuery: "",
+  livePaused: false,
+  branding: null,
+  brain: null,
+  appCfg: null,
+  modelsCfg: null,
+  usage: null,
+  streams: [],
+  activeStreamId: "web:main",
+  chatDiaryExpanded: false,
+  chatTracesExpanded: false,
+  currentMemRef: "",
+  currentPersonId: "",
+  personsCache: {},
+  memPane: "md",            // md | facts
+  memResizeHandler: null,
+  memSeq: 0,
+  memPersonSeq: 0,
+  lastAutonomyResult: null,
+  probeResult: null,
+  anchorInfo: null,
+  qqEngineInfo: null,
+  qqEngineViewMode: "",
+  qqDoctorResult: null,
+  _anchorQrTimer: null,
+  biliQrKey: "",
+  biliQrImg: "",
+  biliQrSvg: "",
+  biliQrMsg: "",
+  _biliPollTimer: null,
+  liveEvents: [],
+  onboardingStep: 0,
+};

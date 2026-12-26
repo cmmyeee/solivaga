@@ -1,0 +1,2819 @@
+[
+  {
+    "kind": "http",
+    "path": "/api/health",
+    "methods": [
+      "GET"
+    ],
+    "name": "health",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "health"
+  },
+  {
+    "kind": "http",
+    "path": "/api/desktop/info",
+    "methods": [
+      "GET"
+    ],
+    "name": "desktop_info",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "desktop_info"
+  },
+  {
+    "kind": "http",
+    "path": "/api/desktop/settings",
+    "methods": [
+      "PUT"
+    ],
+    "name": "put_desktop_settings",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "put_desktop_settings"
+  },
+  {
+    "kind": "http",
+    "path": "/api/ui/prefs",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_ui_prefs",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_ui_prefs"
+  },
+  {
+    "kind": "http",
+    "path": "/api/ui/prefs",
+    "methods": [
+      "PUT"
+    ],
+    "name": "put_ui_prefs",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "put_ui_prefs"
+  },
+  {
+    "kind": "http",
+    "path": "/api/desktop/action",
+    "methods": [
+      "POST"
+    ],
+    "name": "desktop_action",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "desktop_action"
+  },
+  {
+    "kind": "http",
+    "path": "/api/desktop/shutdown",
+    "methods": [
+      "POST"
+    ],
+    "name": "desktop_shutdown",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "desktop_shutdown"
+  },
+  {
+    "kind": "websocket",
+    "path": "/ws/live",
+    "methods": [],
+    "name": "ws_live",
+    "signature": [
+      [
+        "ws",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "WebSocket"
+      ]
+    ],
+    "returns": "None",
+    "endpoint": "ws_live"
+  },
+  {
+    "kind": "websocket",
+    "path": "/onebot/v11/ws",
+    "methods": [],
+    "name": "ws_onebot_reverse",
+    "signature": [
+      [
+        "ws",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "WebSocket"
+      ]
+    ],
+    "returns": "None",
+    "endpoint": "ws_onebot_reverse"
+  },
+  {
+    "kind": "websocket",
+    "path": "/ws/onebot",
+    "methods": [],
+    "name": "ws_onebot_reverse",
+    "signature": [
+      [
+        "ws",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "WebSocket"
+      ]
+    ],
+    "returns": "None",
+    "endpoint": "ws_onebot_reverse"
+  },
+  {
+    "kind": "http",
+    "path": "/api/brain/state",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_brain_state",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_brain_state"
+  },
+  {
+    "kind": "http",
+    "path": "/api/brain/control",
+    "methods": [
+      "POST"
+    ],
+    "name": "brain_control",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "ControlActionBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "brain_control"
+  },
+  {
+    "kind": "http",
+    "path": "/api/streams",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_streams",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_streams"
+  },
+  {
+    "kind": "http",
+    "path": "/api/streams/{stream_id:path}",
+    "methods": [
+      "PATCH"
+    ],
+    "name": "patch_stream",
+    "signature": [
+      [
+        "stream_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "StreamPatchBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "patch_stream"
+  },
+  {
+    "kind": "http",
+    "path": "/api/images/{image_id}/raw",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_cached_image_raw",
+    "signature": [
+      [
+        "image_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "Response",
+    "endpoint": "get_cached_image_raw"
+  },
+  {
+    "kind": "http",
+    "path": "/api/streams/{stream_id:path}/timeline",
+    "methods": [
+      "GET"
+    ],
+    "name": "stream_timeline",
+    "signature": [
+      [
+        "stream_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "stream_timeline"
+  },
+  {
+    "kind": "http",
+    "path": "/api/streams/{stream_id:path}/intervene",
+    "methods": [
+      "POST"
+    ],
+    "name": "intervene_stream",
+    "signature": [
+      [
+        "stream_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "InterveneBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "intervene_stream"
+  },
+  {
+    "kind": "http",
+    "path": "/api/messages/{msg_id:path}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_raw_message",
+    "signature": [
+      [
+        "msg_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "delete_raw_message"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/units",
+    "methods": [
+      "GET"
+    ],
+    "name": "memory_units",
+    "signature": [
+      [
+        "q",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "visibility",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "category",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "status",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "stream",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ],
+      [
+        "offset",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "memory_units"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/threads",
+    "methods": [
+      "GET"
+    ],
+    "name": "memory_threads",
+    "signature": [
+      [
+        "state",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "q",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "memory_threads"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/overview",
+    "methods": [
+      "GET"
+    ],
+    "name": "memory_overview",
+    "signature": [
+      [
+        "q",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "scope",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "memory_overview"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/units/{memory_id}",
+    "methods": [
+      "PATCH"
+    ],
+    "name": "patch_memory_unit",
+    "signature": [
+      [
+        "memory_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "MemoryUnitPatchBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "patch_memory_unit"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/units/{memory_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_memory_unit",
+    "signature": [
+      [
+        "memory_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "delete_memory_unit"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/compaction",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_memory_compaction",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_memory_compaction"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/compaction/run",
+    "methods": [
+      "POST"
+    ],
+    "name": "run_memory_compaction",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "dict[str, Any] | None"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "run_memory_compaction"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/file",
+    "methods": [
+      "GET"
+    ],
+    "name": "read_memory_file",
+    "signature": [
+      [
+        "ref",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "read_memory_file"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/file",
+    "methods": [
+      "PUT"
+    ],
+    "name": "write_memory_file",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "MemoryFileSaveBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "write_memory_file"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/pointers/{pointer_id}",
+    "methods": [
+      "PATCH"
+    ],
+    "name": "patch_pointer",
+    "signature": [
+      [
+        "pointer_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "PointerPatchBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "patch_pointer"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/hot_episodes/{episode_id}",
+    "methods": [
+      "PATCH"
+    ],
+    "name": "patch_hot_episode",
+    "signature": [
+      [
+        "episode_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "HotEpisodePatchBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "patch_hot_episode"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/compaction/diaries/{diary_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_compaction_diary",
+    "signature": [
+      [
+        "diary_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "delete_compaction_diary"
+  },
+  {
+    "kind": "http",
+    "path": "/api/persons",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_persons",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_persons"
+  },
+  {
+    "kind": "http",
+    "path": "/api/persons/facts/{fact_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "forget_person_fact",
+    "signature": [
+      [
+        "fact_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "forget_person_fact"
+  },
+  {
+    "kind": "http",
+    "path": "/api/persons/forget_decay",
+    "methods": [
+      "POST"
+    ],
+    "name": "trigger_persons_forget_decay",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "trigger_persons_forget_decay"
+  },
+  {
+    "kind": "http",
+    "path": "/api/persons/{person_id}",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_person",
+    "signature": [
+      [
+        "person_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_person"
+  },
+  {
+    "kind": "http",
+    "path": "/api/persons/{person_id}",
+    "methods": [
+      "PATCH"
+    ],
+    "name": "patch_person",
+    "signature": [
+      [
+        "person_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "PersonPatchBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "patch_person"
+  },
+  {
+    "kind": "http",
+    "path": "/api/persons/{person_id}/identities",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_person_identities",
+    "signature": [
+      [
+        "person_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_person_identities"
+  },
+  {
+    "kind": "http",
+    "path": "/api/persons/{person_id}/identities/link",
+    "methods": [
+      "POST"
+    ],
+    "name": "link_person_identity",
+    "signature": [
+      [
+        "person_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "link_person_identity"
+  },
+  {
+    "kind": "http",
+    "path": "/api/persons/{person_id}/identities/unlink",
+    "methods": [
+      "POST"
+    ],
+    "name": "unlink_person_identity",
+    "signature": [
+      [
+        "person_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "unlink_person_identity"
+  },
+  {
+    "kind": "http",
+    "path": "/api/persons/merge",
+    "methods": [
+      "POST"
+    ],
+    "name": "merge_persons_api",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "merge_persons_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/stream_vision",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_stream_vision",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_stream_vision"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/stream_vision/control",
+    "methods": [
+      "POST"
+    ],
+    "name": "control_stream_vision",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "StreamVisionControlBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "control_stream_vision"
+  },
+  {
+    "kind": "http",
+    "path": "/api/guard/status",
+    "methods": [
+      "GET"
+    ],
+    "name": "guard_status",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "guard_status"
+  },
+  {
+    "kind": "http",
+    "path": "/api/guard/approvals/{approval_id}/approve",
+    "methods": [
+      "POST"
+    ],
+    "name": "approve_profile",
+    "signature": [
+      [
+        "approval_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "approve_profile"
+  },
+  {
+    "kind": "http",
+    "path": "/api/guard/approvals/{approval_id}/reject",
+    "methods": [
+      "POST"
+    ],
+    "name": "reject_profile",
+    "signature": [
+      [
+        "approval_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "reject_profile"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/app",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_app_config",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_app_config"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/app",
+    "methods": [
+      "PUT"
+    ],
+    "name": "put_app_config",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "put_app_config"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/models",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_models_config",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_models_config"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/models",
+    "methods": [
+      "PUT"
+    ],
+    "name": "put_models_config",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "put_models_config"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/models/fetch",
+    "methods": [
+      "POST"
+    ],
+    "name": "fetch_available_models",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "ModelFetchBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "fetch_available_models"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/models/test",
+    "methods": [
+      "POST"
+    ],
+    "name": "test_model_role",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "ModelTestBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "test_model_role"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/persona",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_persona",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_persona"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/persona",
+    "methods": [
+      "PUT"
+    ],
+    "name": "put_persona",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "PersonaSaveBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "put_persona"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/persona/timeline",
+    "methods": [
+      "PUT"
+    ],
+    "name": "put_persona_timeline",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "PersonaSaveBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "put_persona_timeline"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/persona/timeline/append",
+    "methods": [
+      "POST"
+    ],
+    "name": "append_persona_timeline",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "append_persona_timeline"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/prompts",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_prompts",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_prompts"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/prompts/{prompt_key}",
+    "methods": [
+      "PUT"
+    ],
+    "name": "put_prompt",
+    "signature": [
+      [
+        "prompt_key",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "PromptSaveBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "put_prompt"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/prompts/{prompt_key}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "reset_prompt",
+    "signature": [
+      [
+        "prompt_key",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "reset_prompt"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/prompts/reset_all",
+    "methods": [
+      "POST"
+    ],
+    "name": "reset_all_prompts",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "reset_all_prompts"
+  },
+  {
+    "kind": "http",
+    "path": "/api/brain/social_outcomes",
+    "methods": [
+      "GET"
+    ],
+    "name": "social_outcomes",
+    "signature": [
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ],
+      [
+        "days",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "social_outcomes"
+  },
+  {
+    "kind": "http",
+    "path": "/api/brain/day_stream",
+    "methods": [
+      "GET"
+    ],
+    "name": "day_stream_list",
+    "signature": [
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "day_stream_list"
+  },
+  {
+    "kind": "http",
+    "path": "/api/brain/day_stream/{entry_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "day_stream_delete",
+    "signature": [
+      [
+        "entry_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "day_stream_delete"
+  },
+  {
+    "kind": "http",
+    "path": "/api/brain/llm_flows",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_llm_flows",
+    "signature": [
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ],
+      [
+        "stage",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "turn_id",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_llm_flows"
+  },
+  {
+    "kind": "http",
+    "path": "/api/brain/llm_flows/clear",
+    "methods": [
+      "POST"
+    ],
+    "name": "clear_llm_flows",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "clear_llm_flows"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/dialogue_demos",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_dialogue_demos",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_dialogue_demos"
+  },
+  {
+    "kind": "http",
+    "path": "/api/config/dialogue_demos",
+    "methods": [
+      "PUT"
+    ],
+    "name": "put_dialogue_demos",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "Any"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "put_dialogue_demos"
+  },
+  {
+    "kind": "http",
+    "path": "/api/persona/evolution",
+    "methods": [
+      "POST"
+    ],
+    "name": "mutate_persona_evolution",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "mutate_persona_evolution"
+  },
+  {
+    "kind": "http",
+    "path": "/api/self_model",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_self_model",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_self_model"
+  },
+  {
+    "kind": "http",
+    "path": "/api/self_model",
+    "methods": [
+      "PUT"
+    ],
+    "name": "put_self_model",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "put_self_model"
+  },
+  {
+    "kind": "http",
+    "path": "/api/self_model/consolidate",
+    "methods": [
+      "POST"
+    ],
+    "name": "consolidate_self_model",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "dict[str, Any] | None"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "consolidate_self_model"
+  },
+  {
+    "kind": "http",
+    "path": "/api/self_model/rollback",
+    "methods": [
+      "POST"
+    ],
+    "name": "rollback_self_model",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "rollback_self_model"
+  },
+  {
+    "kind": "http",
+    "path": "/api/self_model/beliefs/{belief_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_self_model_belief",
+    "signature": [
+      [
+        "belief_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "delete_self_model_belief"
+  },
+  {
+    "kind": "http",
+    "path": "/api/self_model/beliefs/{belief_id}/restore",
+    "methods": [
+      "POST"
+    ],
+    "name": "restore_self_model_belief",
+    "signature": [
+      [
+        "belief_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "restore_self_model_belief"
+  },
+  {
+    "kind": "http",
+    "path": "/api/brain/expressions",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_expression_patterns",
+    "signature": [
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_expression_patterns"
+  },
+  {
+    "kind": "http",
+    "path": "/api/brain/expressions",
+    "methods": [
+      "POST"
+    ],
+    "name": "add_expression_pattern",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "add_expression_pattern"
+  },
+  {
+    "kind": "http",
+    "path": "/api/brain/expressions/{pattern_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_expression_pattern",
+    "signature": [
+      [
+        "pattern_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "delete_expression_pattern"
+  },
+  {
+    "kind": "http",
+    "path": "/api/usage",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_usage",
+    "signature": [
+      [
+        "hours",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_usage"
+  },
+  {
+    "kind": "http",
+    "path": "/api/logs",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_logs",
+    "signature": [
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_logs"
+  },
+  {
+    "kind": "http",
+    "path": "/api/logs/clear",
+    "methods": [
+      "POST"
+    ],
+    "name": "clear_logs",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "clear_logs"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_plugins",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_plugins"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/external/rescan",
+    "methods": [
+      "POST"
+    ],
+    "name": "rescan_external_plugins",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "rescan_external_plugins"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/external/{plugin_id}/reload",
+    "methods": [
+      "POST"
+    ],
+    "name": "reload_external_plugin",
+    "signature": [
+      [
+        "plugin_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "reload_external_plugin"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/external/{plugin_id}/unload",
+    "methods": [
+      "POST"
+    ],
+    "name": "unload_external_plugin",
+    "signature": [
+      [
+        "plugin_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "unload_external_plugin"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/external/{plugin_id}/config",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_external_plugin_config",
+    "signature": [
+      [
+        "plugin_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_external_plugin_config"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/external/{plugin_id}/config",
+    "methods": [
+      "PUT"
+    ],
+    "name": "save_external_plugin_config",
+    "signature": [
+      [
+        "plugin_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "save_external_plugin_config"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/external/{plugin_id}/ext/{subpath:path}",
+    "methods": [
+      "DELETE",
+      "GET",
+      "POST",
+      "PUT"
+    ],
+    "name": "dispatch_external_plugin_route",
+    "signature": [
+      [
+        "plugin_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "subpath",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "request",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "Request"
+      ]
+    ],
+    "returns": "JSONResponse",
+    "endpoint": "dispatch_external_plugin_route"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/{plugin_id}/toggle",
+    "methods": [
+      "POST"
+    ],
+    "name": "toggle_plugin",
+    "signature": [
+      [
+        "plugin_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "toggle_plugin"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/bilibili/status",
+    "methods": [
+      "GET"
+    ],
+    "name": "bilibili_status",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "bilibili_status"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/bilibili/login/start",
+    "methods": [
+      "POST"
+    ],
+    "name": "bilibili_qr_start",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "bilibili_qr_start"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/bilibili/login/poll",
+    "methods": [
+      "POST"
+    ],
+    "name": "bilibili_qr_poll",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "bilibili_qr_poll"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/bilibili/login/import",
+    "methods": [
+      "POST"
+    ],
+    "name": "bilibili_cookie_import",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "bilibili_cookie_import"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/bilibili/logout",
+    "methods": [
+      "POST"
+    ],
+    "name": "bilibili_logout",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "bilibili_logout"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/memewiki/state",
+    "methods": [
+      "GET"
+    ],
+    "name": "memewiki_state",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "memewiki_state"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/memewiki/config",
+    "methods": [
+      "POST"
+    ],
+    "name": "memewiki_config",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "memewiki_config"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/memewiki/entries",
+    "methods": [
+      "GET"
+    ],
+    "name": "memewiki_entries",
+    "signature": [
+      [
+        "q",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ],
+      [
+        "offset",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "memewiki_entries"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/memewiki/entries",
+    "methods": [
+      "POST"
+    ],
+    "name": "memewiki_save_entry",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "memewiki_save_entry"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/memewiki/entries/delete",
+    "methods": [
+      "POST"
+    ],
+    "name": "memewiki_delete_entry",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "memewiki_delete_entry"
+  },
+  {
+    "kind": "http",
+    "path": "/api/plugins/memewiki/feedback/claim",
+    "methods": [
+      "POST"
+    ],
+    "name": "memewiki_feedback_claim",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "memewiki_feedback_claim"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/routes",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_memory_routes",
+    "signature": [
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ],
+      [
+        "pool",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_memory_routes"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/self_notes",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_self_notes",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_self_notes"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/self_notes",
+    "methods": [
+      "POST"
+    ],
+    "name": "add_self_note",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "add_self_note"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memory/self_notes/{note_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_self_note",
+    "signature": [
+      [
+        "note_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "delete_self_note"
+  },
+  {
+    "kind": "http",
+    "path": "/api/onebot/reconnect",
+    "methods": [
+      "POST"
+    ],
+    "name": "onebot_reconnect",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "onebot_reconnect"
+  },
+  {
+    "kind": "http",
+    "path": "/api/qq/engine",
+    "methods": [
+      "GET"
+    ],
+    "name": "qq_engine_state",
+    "signature": [
+      [
+        "mode",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "qq_engine_state"
+  },
+  {
+    "kind": "http",
+    "path": "/api/qq/engine/qr",
+    "methods": [
+      "GET"
+    ],
+    "name": "qq_engine_qr",
+    "signature": [
+      [
+        "mode",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ]
+    ],
+    "returns": "Response",
+    "endpoint": "qq_engine_qr"
+  },
+  {
+    "kind": "http",
+    "path": "/api/qq/engine/doctor",
+    "methods": [
+      "GET"
+    ],
+    "name": "qq_engine_doctor",
+    "signature": [
+      [
+        "mode",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "qq_engine_doctor"
+  },
+  {
+    "kind": "http",
+    "path": "/api/qq/engine/stop",
+    "methods": [
+      "POST"
+    ],
+    "name": "qq_engine_stop",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "QQEngineActionBody | None"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "qq_engine_stop"
+  },
+  {
+    "kind": "http",
+    "path": "/api/qq/engine/connect",
+    "methods": [
+      "POST"
+    ],
+    "name": "qq_engine_connect",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "QQEngineActionBody | None"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "qq_engine_connect"
+  },
+  {
+    "kind": "http",
+    "path": "/api/qq/engine/launch",
+    "methods": [
+      "POST"
+    ],
+    "name": "qq_engine_launch",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "QQEngineActionBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "qq_engine_launch"
+  },
+  {
+    "kind": "http",
+    "path": "/api/backends/anchor",
+    "methods": [
+      "GET"
+    ],
+    "name": "anchor_state",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "anchor_state"
+  },
+  {
+    "kind": "http",
+    "path": "/api/backends/anchor/qr",
+    "methods": [
+      "GET"
+    ],
+    "name": "anchor_qr_image",
+    "signature": [],
+    "returns": "Response",
+    "endpoint": "anchor_qr_image"
+  },
+  {
+    "kind": "http",
+    "path": "/api/backends/anchor/stop",
+    "methods": [
+      "POST"
+    ],
+    "name": "anchor_stop",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "anchor_stop"
+  },
+  {
+    "kind": "http",
+    "path": "/api/backends/anchor/connect",
+    "methods": [
+      "POST"
+    ],
+    "name": "anchor_connect",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "anchor_connect"
+  },
+  {
+    "kind": "http",
+    "path": "/api/backends/anchor/launch",
+    "methods": [
+      "POST"
+    ],
+    "name": "anchor_launch",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "AnchorActionBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "anchor_launch"
+  },
+  {
+    "kind": "http",
+    "path": "/api/onebot/probe",
+    "methods": [
+      "POST"
+    ],
+    "name": "probe_onebot",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "probe_onebot"
+  },
+  {
+    "kind": "http",
+    "path": "/api/autonomy/state",
+    "methods": [
+      "GET"
+    ],
+    "name": "autonomy_state",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "autonomy_state"
+  },
+  {
+    "kind": "http",
+    "path": "/api/autonomy/trigger",
+    "methods": [
+      "POST"
+    ],
+    "name": "autonomy_trigger",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "dict[str, Any] | None"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "autonomy_trigger"
+  },
+  {
+    "kind": "http",
+    "path": "/api/autonomy/intentions",
+    "methods": [
+      "POST"
+    ],
+    "name": "autonomy_add_intention",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "autonomy_add_intention"
+  },
+  {
+    "kind": "http",
+    "path": "/api/autonomy/intentions/{intention_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "autonomy_delete_intention",
+    "signature": [
+      [
+        "intention_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "autonomy_delete_intention"
+  },
+  {
+    "kind": "http",
+    "path": "/api/visual_entities",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_visual_entities",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_visual_entities"
+  },
+  {
+    "kind": "http",
+    "path": "/api/visual_entities",
+    "methods": [
+      "POST"
+    ],
+    "name": "upsert_visual_entity",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "upsert_visual_entity"
+  },
+  {
+    "kind": "http",
+    "path": "/api/visual_entities/{entity_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_visual_entity",
+    "signature": [
+      [
+        "entity_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "delete_visual_entity"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memes",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_memes",
+    "signature": [
+      [
+        "q",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_memes"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memes/{meme_id}/raw",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_meme_raw",
+    "signature": [
+      [
+        "meme_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "Response",
+    "endpoint": "get_meme_raw"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memes/upload",
+    "methods": [
+      "POST"
+    ],
+    "name": "upload_meme",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "upload_meme"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memes/{meme_id}",
+    "methods": [
+      "PATCH"
+    ],
+    "name": "patch_meme",
+    "signature": [
+      [
+        "meme_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "patch_meme"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memes/{meme_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_meme",
+    "signature": [
+      [
+        "meme_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "delete_meme"
+  },
+  {
+    "kind": "http",
+    "path": "/api/memes/{meme_id}/send",
+    "methods": [
+      "POST"
+    ],
+    "name": "send_meme_to_stream",
+    "signature": [
+      [
+        "meme_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "dict[str, Any] | None"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "send_meme_to_stream"
+  },
+  {
+    "kind": "http",
+    "path": "/api/branding",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_branding",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_branding"
+  },
+  {
+    "kind": "http",
+    "path": "/api/branding",
+    "methods": [
+      "PUT"
+    ],
+    "name": "put_branding",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "put_branding"
+  },
+  {
+    "kind": "http",
+    "path": "/api/branding/asset/{slot}",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_branding_asset",
+    "signature": [
+      [
+        "slot",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "Response",
+    "endpoint": "get_branding_asset"
+  },
+  {
+    "kind": "http",
+    "path": "/api/branding/asset/{slot}",
+    "methods": [
+      "POST"
+    ],
+    "name": "upload_branding_asset",
+    "signature": [
+      [
+        "slot",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "upload_branding_asset"
+  },
+  {
+    "kind": "http",
+    "path": "/api/branding/asset/{slot}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_branding_asset",
+    "signature": [
+      [
+        "slot",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "delete_branding_asset"
+  },
+  {
+    "kind": "http",
+    "path": "/api/channels",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_channels_hub",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_channels_hub"
+  },
+  {
+    "kind": "http",
+    "path": "/api/channels/{platform_id}/toggle",
+    "methods": [
+      "POST"
+    ],
+    "name": "toggle_channel",
+    "signature": [
+      [
+        "platform_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "toggle_channel"
+  },
+  {
+    "kind": "http",
+    "path": "/api/channels/bilibili/config",
+    "methods": [
+      "PUT"
+    ],
+    "name": "update_bilibili_channel_config",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "update_bilibili_channel_config"
+  },
+  {
+    "kind": "http",
+    "path": "/api/channels/bilibili/poll",
+    "methods": [
+      "POST"
+    ],
+    "name": "poll_bilibili_channel_now",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "poll_bilibili_channel_now"
+  },
+  {
+    "kind": "http",
+    "path": "/api/channels/outbox",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_channel_outbox",
+    "signature": [
+      [
+        "status",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "platform",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_channel_outbox"
+  },
+  {
+    "kind": "http",
+    "path": "/api/channels/outbox/{draft_id}/approve",
+    "methods": [
+      "POST"
+    ],
+    "name": "approve_channel_outbox",
+    "signature": [
+      [
+        "draft_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "dict[str, Any] | None"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "approve_channel_outbox"
+  },
+  {
+    "kind": "http",
+    "path": "/api/channels/outbox/{draft_id}/discard",
+    "methods": [
+      "POST"
+    ],
+    "name": "discard_channel_outbox",
+    "signature": [
+      [
+        "draft_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "discard_channel_outbox"
+  },
+  {
+    "kind": "http",
+    "path": "/api/growth/config",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_growth_config",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "get_growth_config"
+  },
+  {
+    "kind": "http",
+    "path": "/api/growth/config",
+    "methods": [
+      "PUT"
+    ],
+    "name": "put_growth_config",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "put_growth_config"
+  },
+  {
+    "kind": "http",
+    "path": "/api/growth/proposals",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_growth_proposals",
+    "signature": [
+      [
+        "status",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "kind",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "str"
+      ],
+      [
+        "limit",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "int"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_growth_proposals"
+  },
+  {
+    "kind": "http",
+    "path": "/api/growth/proposals",
+    "methods": [
+      "POST"
+    ],
+    "name": "create_growth_proposal",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "create_growth_proposal"
+  },
+  {
+    "kind": "http",
+    "path": "/api/growth/proposals/{proposal_id}/approve",
+    "methods": [
+      "POST"
+    ],
+    "name": "approve_growth_proposal",
+    "signature": [
+      [
+        "proposal_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "dict[str, Any] | None"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "approve_growth_proposal"
+  },
+  {
+    "kind": "http",
+    "path": "/api/growth/proposals/{proposal_id}/reject",
+    "methods": [
+      "POST"
+    ],
+    "name": "reject_growth_proposal",
+    "signature": [
+      [
+        "proposal_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "dict[str, Any] | None"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "reject_growth_proposal"
+  },
+  {
+    "kind": "http",
+    "path": "/api/skills",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_skills_api",
+    "signature": [
+      [
+        "include_archived",
+        "POSITIONAL_OR_KEYWORD",
+        true,
+        "bool"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_skills_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/skills",
+    "methods": [
+      "POST"
+    ],
+    "name": "save_skill_api",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "save_skill_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/skills/seed_templates",
+    "methods": [
+      "POST"
+    ],
+    "name": "seed_starter_skills_api",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "seed_starter_skills_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/skills/{skill_id}/status",
+    "methods": [
+      "POST"
+    ],
+    "name": "set_skill_status_api",
+    "signature": [
+      [
+        "skill_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "set_skill_status_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/skills/{skill_id}/feedback",
+    "methods": [
+      "POST"
+    ],
+    "name": "feedback_skill_api",
+    "signature": [
+      [
+        "skill_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "feedback_skill_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/skills/{skill_id}/rollback",
+    "methods": [
+      "POST"
+    ],
+    "name": "rollback_skill_api",
+    "signature": [
+      [
+        "skill_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ],
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "rollback_skill_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/mcp/servers",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_mcp_servers_api",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "list_mcp_servers_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/mcp/enabled",
+    "methods": [
+      "PUT"
+    ],
+    "name": "toggle_mcp_global_api",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "toggle_mcp_global_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/mcp/servers",
+    "methods": [
+      "POST"
+    ],
+    "name": "upsert_mcp_server_api",
+    "signature": [
+      [
+        "payload",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "dict[str, Any]"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "upsert_mcp_server_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/mcp/servers/{server_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_mcp_server_api",
+    "signature": [
+      [
+        "server_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "delete_mcp_server_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/mcp/servers/{server_id}/connect",
+    "methods": [
+      "POST"
+    ],
+    "name": "connect_mcp_server_api",
+    "signature": [
+      [
+        "server_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "connect_mcp_server_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/mcp/servers/{server_id}/disconnect",
+    "methods": [
+      "POST"
+    ],
+    "name": "disconnect_mcp_server_api",
+    "signature": [
+      [
+        "server_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "disconnect_mcp_server_api"
+  },
+  {
+    "kind": "http",
+    "path": "/",
+    "methods": [
+      "GET"
+    ],
+    "name": "web_index",
+    "signature": [],
+    "returns": "Response",
+    "endpoint": "web_index"
+  },
+  {
+    "kind": "mount",
+    "path": "/static",
+    "methods": [],
+    "name": "static"
+  }
+]

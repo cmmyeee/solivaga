@@ -1,0 +1,172 @@
+"""Autonomy prompt rendering (moved from PromptBuilder.build_autonomy_messages)."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from app.memory.recall import RecallBundle
+from app.memory.scopes import scope_is_private
+from app.schemas import SelfState
+
+from .prompt_types import PromptRuntimeEnv
+from .prompt_static import (
+    day_stream_block as render_day_stream_block,
+    render_self_existence_block,
+    self_days_online_hint,
+)
+from .prompt_overrides import DEFAULT_AUTONOMY_SYSTEM, safe_render
+from .thread_graph import escape_xml_delimiters
+
+
+def _render_v2_today_memories(memories: list[Any], *, now_ms: int | None = None) -> list[str]:
+    """V2 统一事件池里「今天记得」的行（自主巡检用）。
+
+    默认引擎是 v2，此时 recall.hot_episodes 恒为 []：只看 V1 热记忆会让自主巡检完全看不见
+    今天刚发生/刚学过的事，于是要么失忆重复、要么凭空找话题。
+    近 24h 内的记忆按 event_ts 降序取最多 6 条；24h 内一条都没有时，退回最近 3 条 active 记忆。
+    """
+    rows = [m for m in (memories or []) if m is not None]
+    now = int(now_ms if now_ms is not None else datetime.now().timestamp() * 1000)
+    cutoff = now - 24 * 3_600_000
+
+    def _ts(m: Any) -> int:
+        try:
+            return int(getattr(m, "event_ts", 0) or getattr(m, "created_at", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    fresh = [m for m in rows if _ts(m) >= cutoff and str(getattr(m, "summary", "") or "").strip()]
+    fresh.sort(key=_ts, reverse=True)
+    picked = fresh[:6]
+    if not picked:
+        active = [
+            m
+            for m in rows
+            if str(getattr(m, "status", "active") or "active") == "active"
+            and str(getattr(m, "summary", "") or "").strip()
+        ]
+        active.sort(key=_ts, reverse=True)
+        picked = active[:3]
+
+    out: list[str] = []
+    for m in picked:
+        ts = _ts(m)
+        stamp = datetime.fromtimestamp(ts / 1000).strftime("%m-%d %H:%M") if ts > 0 else "--:--"
+        out.append(f"- [{stamp}] {escape_xml_delimiters(str(getattr(m, 'summary', '') or '')[:100])}")
+    return out
+
+def build_autonomy_messages(
+    env: PromptRuntimeEnv,
+    *,
+    self_state: SelfState,
+    recall: RecallBundle,
+    intentions_snapshot: str,
+    candidate_streams: list[dict[str, Any]],
+    recent_traces: list[dict[str, Any]],
+    mode_hint: str = "auto",
+    quiet_hours_active: bool = False,
+    recent_proactive_lines: list[str] | None = None,
+    day_stream_block: str = "",
+    recent_outcomes_block: str = "",
+    incubate_digest: str = "",
+    recent_chat_topics: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    config = env.config
+    persona_text = config.read_persona_text()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
+
+    _auto_priv_policy = str(getattr(config.app.memory, "private_self_policy", "abstracted") or "abstracted")
+    _auto_has_group = any(str(s.get("chat_type") or "") == "group" for s in (candidate_streams or []))
+    sn_lines = [
+        f"- {n['narrative']}"
+        for n in getattr(recall, "self_notes", [])
+        if str(n.get("source_stream") or "") != "dsh_evolution"
+        and not (
+            _auto_has_group
+            and _auto_priv_policy == "isolated"
+            and scope_is_private(str(n.get("origin_scope") or ""))
+        )
+    ]
+    hot_lines = _render_v2_today_memories(getattr(recall, "memories", None) or [])
+    stream_lines = [
+        f"- {s['stream_id']} ({s.get('chat_name') or s['stream_id']} | {s.get('chat_type')} | 上次发言:{s.get('last_spoke_rel') or '无'})"
+        for s in candidate_streams
+    ]
+    trace_lines = [
+        f"- [{tr.get('decision')}] {tr.get('stream_id')}: {(tr.get('expressor_out') or tr.get('planner_out') or '')[:80]}"
+        for tr in recent_traces[-5:]
+    ]
+
+    quiet_rule = (
+        "现在是夜间休息时段，可以自己刷B站看新闻，尽量别主动往QQ发消息吵人。"
+        if quiet_hours_active
+        else "现在不是休息时段，可以自己冲浪看乐子，真遇到新鲜好玩的才去挑个窗口冒句泡，没话就 silent。"
+    )
+
+    from app.brain.prompt_overrides import DEFAULT_AUTONOMY_SYSTEM, safe_render
+
+    auto_tpl = (
+        config.get_prompt("autonomy_system", DEFAULT_AUTONOMY_SYSTEM)
+        if hasattr(config, "get_prompt")
+        else DEFAULT_AUTONOMY_SYSTEM
+    )
+    # dsh_rule 仍传空串：老版本用户在 #prompts 里存过带 {dsh_rule} 的模板时，
+    # 这里能把它替换成空，避免旧占位符原样漏进提示词。
+    auto_body = safe_render(auto_tpl, quiet_rule=quiet_rule, dsh_rule="")
+    self_existence_block = render_self_existence_block(config, env.self_timeline)
+    living_self_md = ""
+    if env.self_model is not None and hasattr(env.self_model, "render_prompt_block"):
+        try:
+            living_self_md = str(env.self_model.render_prompt_block() or "").strip()
+        except Exception:
+            living_self_md = ""
+    if living_self_md:
+        core_only = (
+            config.read_core_persona_text()
+            if hasattr(config, "read_core_persona_text")
+            else persona_text
+        )
+        auto_identity = (
+            f"{core_only}\n\n"
+            f"【活体自我模型（SELF.md · 经睡眠期证据整合持续演化）】\n{living_self_md}"
+        )
+    else:
+        auto_identity = persona_text
+    system_content = f"{auto_identity}\n\n{self_existence_block}\n\n---\n{auto_body}"
+
+    parts = [f"【状态】{now_str}{self_days_online_hint(config, env.self_timeline)} | 心情:{self_state.mood_label} | 聚焦:{mode_hint}"]
+    chat_topics = [str(x).strip() for x in (recent_chat_topics or []) if str(x).strip()]
+    if chat_topics:
+        parts.append("【近期群聊余波（可顺手查没听懂的新梗或话题）】\n" + "\n".join(f"- {x}" for x in chat_topics[:6]))
+    if intentions_snapshot and intentions_snapshot.strip() != "（暂无未完成念头）":
+        parts.append(f"【小念头】\n{intentions_snapshot}")
+    ds_txt = str(day_stream_block or "").strip() or render_day_stream_block(env.day_stream)
+    if ds_txt:
+        parts.append(ds_txt)
+    elif hot_lines:
+        # 避免与 day_stream 双重灌入同一批今日所见，只有 day_stream 为空时才附精简今天记得
+        parts.append("【今天记得】\n" + "\n".join(hot_lines[:3]))
+    pro_dedup = [str(x).strip()[:64] for x in (recent_proactive_lines or []) if str(x).strip()]
+    if pro_dedup:
+        parts.append(
+            "【近24小时已主动发过（同题不重发）】\n"
+            + "\n".join(f"- {x}" for x in pro_dedup[:8])
+        )
+    if str(mode_hint or "") == "incubate":
+        if recent_outcomes_block:
+            parts.append("【近24小时社交体感反馈】\n" + str(recent_outcomes_block).strip())
+        incubate_txt = str(incubate_digest or "").strip()
+        if incubate_txt:
+            parts.append(
+                "【刚散场的公开对话余温（静心反刍用，不急着打扰人；有未完之事记小念头，否则 silent）】\n" + incubate_txt
+            )
+    has_group_cand = any(str(s.get("chat_type") or "") == "group" for s in candidate_streams)
+    cand_body = "\n".join(stream_lines) if stream_lines else "（暂无）"
+    if has_group_cand:
+        cand_body += "\n（隐私边界：若挑公开群发言，只分享公开趣闻/冲浪收获，绝不泄露私聊或主人专属内容）"
+    parts.append("【可发言窗口】\n" + cand_body)
+
+    return [
+        {"role": "system", "content": system_content},
+        {"role": "user", "content": "\n\n".join(parts)},
+    ]

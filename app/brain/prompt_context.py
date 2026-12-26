@@ -1,0 +1,837 @@
+"""Planner user-context assembly: history, memory, people, hints, images and delta turns."""
+from __future__ import annotations
+
+import base64
+from datetime import datetime
+import re
+from typing import Any
+
+from app.db.sqlite import to_search_tokens
+from app.memory.compaction import select_kv_stable_tail_start
+from app.memory.indexer import clip_memory_summary
+from app.memory.person_store import clean_person_aliases
+from app.memory.scopes import scope_is_private, scope_is_public_thread
+from app.schemas import format_time_gap
+from .prompt_types import PromptRuntimeEnv, TurnPromptInput
+from .prompt_static import (
+    build_planner_system_prompt,
+    day_stream_block,
+    self_days_online_hint,
+    v1_memory_enabled,
+)
+from .prompt_dialogue import (
+    _IMG_TOKEN_RE,
+    _collapse_bot_template_spam,
+    _collapse_consecutive_sticker_spam,
+    _looks_tall_screenshot,
+    trigger_label,
+)
+from .thread_graph import escape_xml_delimiters, format_causal_group_dialogue
+
+
+def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> list[dict[str, Any]]:
+    """Build the two planner messages from typed input; mutates caller output dicts in place."""
+    config = env.config
+    self_state = prompt.self_state
+    window = prompt.window
+    hints = prompt.recall_hints
+    recall = hints.recall
+    hot = prompt.hot
+    channel_hints = prompt.channel_hints
+    outputs = prompt.outputs
+    stream = window.stream
+    recent_messages = window.recent_messages
+    trigger_type = window.trigger_type
+    sensor_summary = hints.sensor_summary
+    sensor_hint = hints.sensor_hint
+    compacted_diaries = window.compacted_diaries
+    memewiki_hint = hints.memewiki_hint
+    sticker_hint = hints.sticker_hint
+    intentions_snapshot = hints.intentions_snapshot
+    quote_map = window.quote_map
+    bot_person_ids = window.bot_person_ids
+    image_cache = hints.image_cache
+    focus_person_id = window.focus_person_id
+    focus_msg_id = window.focus_msg_id
+    mem_index_out = outputs.mem_index_out
+    focus_msg_ids = window.focus_msg_ids
+    focus_addressee = window.focus_addressee
+    other_streams = hints.other_streams
+    global_recent_notes = hints.global_recent_notes
+    local_prefetch_note = hints.local_prefetch_note
+    focus_out = outputs.focus_out
+    skip_memory_ids = hints.skip_memory_ids
+    mem_index_start = hints.mem_index_start
+    hot_since_msg_id = hot.hot_since_msg_id
+    skip_delta_msg_ids = hot.skip_delta_msg_ids
+    hot_handover_note = hot.hot_handover_note
+    hot_meta_out = outputs.hot_meta_out
+    hot_visual_cheatsheet_sent = hot.hot_visual_cheatsheet_sent
+    hot_seen_image_ids = hot.hot_seen_image_ids
+    hot_last_global_notes_sig = hot.hot_last_global_notes_sig
+    hot_last_mood_sig = hot.hot_last_mood_sig
+    focus_is_bot = window.focus_is_bot
+    bot_exchange_turns = window.bot_exchange_turns
+    hot_msg_index_map = hot.hot_msg_index_map
+    channel_style_hint = channel_hints.channel_style_hint
+    thread_context = window.thread_context
+    skill_index = channel_hints.skill_index
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
+    is_public_thread = stream.chat_type == "public_thread"
+    # Cache-prefix ordering: static/append-only blocks first (<history>: window,
+    # compacted diaries, immutable chat log), volatile per-turn context (<context>)
+    # and recency anchor (<turn>) last so KV-cache prefixes stay warm across turns.
+    history_blocks: list[str] = [f"【窗口】{stream.chat_name or stream.stream_id}({stream.chat_type})"]
+    blocks: list[str] = []
+
+    if is_public_thread and isinstance(thread_context, dict) and thread_context:
+        tc_lines: list[str] = []
+        if thread_context.get("title"):
+            tc_lines.append(f"主题/视频：{escape_xml_delimiters(str(thread_context['title'])[:120])}")
+        if thread_context.get("author"):
+            tc_lines.append(f"作者/UP：{escape_xml_delimiters(str(thread_context['author'])[:48])}")
+        if thread_context.get("source_url"):
+            tc_lines.append(f"链接：{str(thread_context['source_url'])[:160]}")
+        if thread_context.get("root_comment"):
+            tc_lines.append(f"主楼评论：{escape_xml_delimiters(str(thread_context['root_comment'])[:260])}")
+        if thread_context.get("parent_comment"):
+            tc_lines.append(f"上一条父评论：{escape_xml_delimiters(str(thread_context['parent_comment'])[:260])}")
+        if tc_lines:
+            history_blocks.append("【公开评论现场】\n" + "\n".join(tc_lines))
+
+    shown_diaries = list(compacted_diaries or [])
+    max_shown_diaries = 2 if stream.chat_type == "group" else 4
+    if len(shown_diaries) > max_shown_diaries:
+        shown_diaries = shown_diaries[-max_shown_diaries:]
+
+    if shown_diaries:
+        d_chunks = [
+            f"<compacted-diary id=\"{d.get('diary_id')}\" range=\"{d.get('time_range_label')}\" count=\"{d.get('source_count')}\""
+            + (f" ref=\"{d.get('file_ref')}\"" if d.get("file_ref") else "")
+            + ">\n"
+            f"{escape_xml_delimiters(str(d.get('diary_text') or '').strip())}\n"
+            f"</compacted-diary>"
+            for d in shown_diaries
+        ]
+        history_blocks.append("【前情】\n" + "\n\n".join(d_chunks))
+
+    m_cfg = config.app.memory
+    single_cap = max(1_000, int(m_cfg.single_msg_max_chars or 1_200))
+    # char_budget 按 2.8 chars/token 兜底，避免与 compaction 的真实 token 预算打架；
+    # 真触顶时按 16 条块边界裁剪，避免逐条滑动把整段【近期对话】KV Cache 逐轮击穿。
+    char_budget = max(16_000, int((m_cfg.context_budget_tokens or 10_000) * 2.8))
+    fit_count = 0
+    rem_budget = char_budget
+    for m in reversed(recent_messages):
+        raw_txt = str(m.get("content_text") or "")
+        cost = min(len(raw_txt), single_cap) + 48
+        if fit_count > 0 and rem_budget - cost < 0:
+            break
+        rem_budget -= cost
+        fit_count += 1
+    first_fit_idx = max(0, len(recent_messages) - fit_count)
+    start_idx = select_kv_stable_tail_start(len(recent_messages), first_fit_idx, block=16, min_keep=12)
+    kept_msgs: list[dict[str, Any]] = list(recent_messages[start_idx:])
+
+    # 短期热窗口增量定位：若 hot_since_msg_id 仍在 kept_msgs 中，本轮仅发送该游标之后的增量消息，
+    # 前文对话、前情日记与静态人物底档均已锁在热会话前半段，不再重复占用 token。
+    hot_since_idx: int | None = None
+    if hot_since_msg_id:
+        for _i in range(len(kept_msgs) - 1, -1, -1):
+            if str(kept_msgs[_i].get("msg_id") or "") == hot_since_msg_id:
+                hot_since_idx = _i
+                break
+    is_hot_delta = hot_since_idx is not None
+    _skip_dids = {str(x) for x in (skip_delta_msg_ids or ()) if x}
+    delta_msgs: list[dict[str, Any]] = (
+        [
+            m
+            for m in kept_msgs[hot_since_idx + 1 :]
+            if not (m.get("is_self") and str(m.get("msg_id") or "") in _skip_dids)
+        ]
+        if is_hot_delta
+        else []
+    )
+
+    # 跨轮稳定的消息序号（#N）：冷启动 #1..#K；热窗口增量轮从已有最大编号严格顺延。
+    # 编号在折叠刷屏之前分配，折叠行保留末条 msg_id → 看到的 #N 就是真消息的稳定编号。
+    msg_index_map: dict[int, str] = {}
+    if is_hot_delta:
+        for _k, _v in (hot_msg_index_map or {}).items():
+            if str(_v or ""):
+                msg_index_map[int(_k)] = str(_v)
+        _next_no = (max(msg_index_map.keys()) + 1) if msg_index_map else 1
+        _mapped_ids = set(msg_index_map.values())
+        for _m in delta_msgs:
+            _mid = str(_m.get("msg_id") or "")
+            if _mid and _mid not in _mapped_ids:
+                msg_index_map[_next_no] = _mid
+                _mapped_ids.add(_mid)
+                _next_no += 1
+    else:
+        _n = 1
+        for _m in kept_msgs:
+            _mid = str(_m.get("msg_id") or "")
+            if _mid:
+                msg_index_map[_n] = _mid
+                _n += 1
+
+    # 聚焦图（A019）：只认和目标消息真正相关的图，路人表情包不进 image_url。
+    from app.brain.focus_images import pick_target_idx, resolve_focus_images
+
+    target_idx = pick_target_idx(kept_msgs, focus_msg_id, focus_person_id)
+    # 只在焦点落在尾部时才"保护"它：尾部每轮都在变，不额外破坏前缀；焦点在历史中间时
+    # 若也保护，同一段历史会随焦点在「折叠/不折叠」两种形态间抖动，KV 前缀从那行起失效。
+    _protect_idx = (
+        target_idx
+        if (target_idx is not None and target_idx >= max(0, len(kept_msgs) - 6))
+        else None
+    )
+    from app.brain.person_ref import build_display_names
+
+    window_display_names = build_display_names(kept_msgs, bot_person_ids)
+    display_msgs = _collapse_consecutive_sticker_spam(kept_msgs, protected_idx=_protect_idx)
+    display_msgs = _collapse_bot_template_spam(display_msgs, protected_idx=_protect_idx)
+    if is_hot_delta:
+        # 热增量轮的历史块不进入本轮 user 文本，仅用于前图速记等辅助信息；用独立编号
+        # 避免给窗口边缘的旧消息补号而打乱增量编号的严格顺延。
+        chat_lines, unread_count = format_causal_group_dialogue(
+            display_msgs,
+            quote_map=quote_map,
+            bot_person_ids=bot_person_ids,
+            single_cap=single_cap,
+            gap_formatter=format_time_gap,
+            last_spoke_at=stream.last_spoke_at,
+            display_names=window_display_names,
+        )
+    else:
+        chat_lines, unread_count = format_causal_group_dialogue(
+            display_msgs,
+            quote_map=quote_map,
+            bot_person_ids=bot_person_ids,
+            single_cap=single_cap,
+            gap_formatter=format_time_gap,
+            last_spoke_at=stream.last_spoke_at,
+            msg_index_map=msg_index_map,
+            display_names=window_display_names,
+        )
+    # 群里才有「路人图干扰」问题；私聊/网页 1:1 放宽窗口，免得追问时突然瞎了
+    focus_imgs = resolve_focus_images(
+        kept_msgs,
+        target_idx,
+        quote_map,
+    )
+    cache = image_cache if image_cache is not None else env.image_cache
+    ordered_tail_imgs: list[str] = list(focus_imgs.ids)
+
+    live_media_parts: list[dict[str, Any]] = []
+    attached_ids: set[str] = set()
+    if cache is not None and ordered_tail_imgs:
+        from app.plugins.vision_tools import _prepare_image_with_meta, format_anim_attachment_note
+
+        prepare = getattr(cache, "prepare_for_model", None)
+        for iid in ordered_tail_imgs:
+            if prepare is not None:
+                packed = prepare(iid, max_edge=1280, prefer_jpeg=True)
+                if packed is None:
+                    continue
+                rec, b64, out_mime, is_anim = packed
+            else:
+                got = cache.get(iid)
+                if got is None:
+                    continue
+                rec, raw_bytes = got
+                try:
+                    prepared, out_mime, is_anim, _ = _prepare_image_with_meta(
+                        raw_bytes, max_edge=1280, prefer_jpeg=True
+                    )
+                    b64 = base64.b64encode(prepared).decode("ascii")
+                except Exception:
+                    continue
+            if stream.chat_type == "group":
+                vis_fn = getattr(rec, "visible_in_stream", None)
+                if callable(vis_fn):
+                    if not vis_fn(stream.stream_id):
+                        continue
+                elif rec.stream_id and rec.stream_id != stream.stream_id:
+                    continue
+            attached_ids.add(iid)
+            anim_note = (
+                format_anim_attachment_note(
+                    getattr(rec, "media_kind", "gif"),
+                    int(getattr(rec, "n_frames", 1) or 1),
+                    float(getattr(rec, "duration_sec", 0.0) or 0.0),
+                )
+                if is_anim
+                else ""
+            )
+            hash_hit_note = ""
+            if env.visual_entities is not None and hasattr(env.visual_entities, "lookup_by_hash"):
+                try:
+                    raw_got = cache.get(iid) if hasattr(cache, "get") else None
+                    if raw_got is not None:
+                        hit = env.visual_entities.lookup_by_hash(raw_got[1])
+                        if hit and hit.get("name"):
+                            hash_hit_note = f" · 图鉴指纹命中:{hit['name']}"
+                except Exception:
+                    hash_hit_note = ""
+            live_media_parts.append({"type": "text", "text": f"\n[附图 #{iid}{anim_note}{hash_hit_note} · 高清原图已附，直接看原图，勿轻信旧文字速记]"})
+            live_media_parts.append({"type": "image_url", "image_url": {"url": f"data:{out_mime};base64,{b64}"}})
+
+    if focus_out is not None:
+        focus_out["ids"] = list(focus_imgs.ids)
+        focus_out["attached_ids"] = [iid for iid in ordered_tail_imgs if iid in attached_ids]
+        focus_out["mode"] = focus_imgs.mode
+        focus_out["reason"] = focus_imgs.reason
+
+    # 历史行保持原样：以前这里会把「本轮重新附图」那条历史消息改写成
+    # 「|旧速记参考:」，改动落在稳定段中间，于是同一行在两种形态间逐轮抖动、KV 前缀从那里失效。
+    # 现在只在后面的易变段补一句说明，历史文本一个字节都不动。
+    rendered_chat_lines = list(chat_lines)
+
+    history_blocks.append("【近期对话】\n" + ("\n".join(rendered_chat_lines) if rendered_chat_lines else "（暂无消息）"))
+    if attached_ids:
+        blocks.append(
+            "【本轮直传原图】" + "、".join(f"#{iid}" for iid in sorted(attached_ids)[:4])
+        )
+
+    if is_hot_delta:
+        prev_pids = {
+            str(m.get("person_id") or "")
+            for m in kept_msgs[: (hot_since_idx or 0) + 1]
+            if m.get("person_id") and m.get("person_id") not in ("SELF", "UNKNOWN")
+        }
+        delta_pids = {
+            str(m.get("person_id") or "")
+            for m in delta_msgs
+            if m.get("person_id") and m.get("person_id") not in ("SELF", "UNKNOWN")
+        }
+        new_delta_pids = delta_pids - prev_pids
+        filtered_persons = [p for p in recall.persons if p.person_id in new_delta_pids] if new_delta_pids else []
+    else:
+        active_pids = {
+            str(m.get("person_id") or "")
+            for m in kept_msgs[-16:]
+            if m.get("person_id") and m.get("person_id") not in ("SELF", "UNKNOWN")
+        }
+        filtered_persons = [p for p in recall.persons if not active_pids or p.person_id in active_pids] or recall.persons
+    facts_map = getattr(recall, "person_facts", None) or {}
+    is_public_surface = (
+        stream.chat_type == "public_thread" or scope_is_public_thread(stream.stream_id)
+    )
+    person_lines = []
+    for p in filtered_persons[:6]:
+        rel_txt = "机器人" if p.relationship == "bot" else p.relationship
+        if is_public_surface:
+            # 公开广场（轨 A）：仅提供「认得出熟人/主人」的称呼与关系底色，
+            # 绝不渲染无可见域隔离的 short_gist、私/群别名或细粒度事实。
+            if p.relationship == "stranger":
+                continue
+            person_lines.append(
+                f"- {escape_xml_delimiters(p.display_name)}(id={p.person_id}, {rel_txt})"
+            )
+            continue
+        gist_txt = (p.short_gist or "").strip()
+        # 临时状态（"下周考科目三"）不是性格，别塞进人物画像抢注意力；
+        # [性格] 槽单独提前，人物块才有"这个人是什么样"的一行。
+        p_facts_all = [str(f).strip() for f in (facts_map.get(p.person_id) or []) if str(f).strip()]
+        p_facts_all = [f for f in p_facts_all if not f.startswith("[临时")]
+        p_personality = [f for f in p_facts_all if f.startswith("[性格]")][:2]
+        p_facts = [f for f in p_facts_all if not f.startswith("[性格]")][:3]
+        if p_personality:
+            p_facts = [*p_personality, *p_facts][:4]
+        clean_al = clean_person_aliases(
+            p.aliases,
+            display_name=p.display_name,
+            platform_uid=p.platform_uid,
+            limit=2,
+        )
+        is_bare_stranger = p.relationship == "stranger" and not gist_txt and not p_facts and not clean_al
+        if is_bare_stranger:
+            continue
+        aliases_txt = escape_xml_delimiters("/".join(clean_al))
+        gist = escape_xml_delimiters(gist_txt or "刚混个脸熟")
+        meta = f"{rel_txt}" + (f", 别名:{aliases_txt}" if aliases_txt else "")
+        safe_facts = [escape_xml_delimiters(f) for f in p_facts]
+        fact_suffix = f" | 记住: {'；'.join(safe_facts)}" if safe_facts else ""
+        # 不再注入 social_outcome 用 Python 正则算出来的括号态度指令 stance_hint，只给客观关系与事实。
+        person_lines.append(
+            f"- {escape_xml_delimiters(p.display_name)}(id={p.person_id}, {meta}): {gist}{fact_suffix}"
+        )
+    if person_lines:
+        blocks.append("【认得的人】\n" + "\n".join(person_lines))
+
+    # V2：`bot_meta` 槽位单独进行为微调区，不混进人物生平（以前它会把称呼和喜好全挤掉）
+    bot_rule_lines: list[str] = []
+    for pid, rules in (getattr(recall, "person_bot_rules", None) or {}).items():
+        who = escape_xml_delimiters(next((p.display_name for p in recall.persons if p.person_id == pid), ""))
+        for r in list(rules or [])[:2]:
+            txt = escape_xml_delimiters(str(r or "").strip())
+            if txt:
+                bot_rule_lines.append(f"- {f'{who}: ' if who else ''}{txt}")
+    if bot_rule_lines and not is_hot_delta:
+        blocks.append("【相处规矩】\n" + "\n".join(bot_rule_lines[:4]))
+
+    raw_self_notes = list(getattr(recall, "self_notes", []) or [])
+    living_self_preview = ""
+    if env.self_model is not None and hasattr(env.self_model, "render_prompt_block"):
+        try:
+            living_self_preview = str(env.self_model.render_prompt_block() or "").strip()
+        except Exception:
+            living_self_preview = ""
+    living_self_norm = re.sub(r"[\s，。！？、,.!?]", "", living_self_preview.lower()) if living_self_preview else ""
+    # 单一自我：自我层不按窗口切分；已被吸收进静态 SELF.md 的短期草稿自动去重，不重复占上下文。
+    note_lines: list[str] = []
+    # 隐私档位＝完全隔离时，私域来源的自我认识不进其它窗口（历史遗留笔记也有 origin_scope 可查）
+    _self_policy = str(getattr(config.app.memory, "private_self_policy", "abstracted") or "abstracted").strip().lower()
+    for n in raw_self_notes:
+        _n_src = str(n.get("source_stream") or "")
+        if _n_src == "dsh_evolution":
+            continue
+        # 独处冲浪攒下的长篇反思/科普笔记留在网页与独处窗口，不灌进 QQ 群聊拉偏语风
+        if stream.chat_type == "group" and _n_src == "autonomy:self":
+            continue
+        if (
+            _self_policy == "isolated"
+            and stream.chat_type != "web"
+            and scope_is_private(str(n.get("origin_scope") or ""))
+        ):
+            continue
+        narr_txt = str(n.get("narrative") or "").strip()
+        if living_self_norm and narr_txt:
+            probe = re.sub(r"[\s，。！？、,.!?]", "", narr_txt.lower())[:18]
+            if len(probe) >= 8 and probe in living_self_norm:
+                continue
+        note_lines.append(
+            f"- [self:{n.get('note_id')}] {narr_txt}"
+            + (f"（起因：{n.get('trigger_text')}）" if str(n.get("trigger_text") or "").strip() else "")
+        )
+    if stream.chat_type == "group":
+        # 群聊只做预算裁剪（最多 3 条）；来源过滤只由 private_self_policy=isolated 触发（见上）
+        sn_lines = note_lines[:3]
+    else:
+        sn_lines = note_lines
+    if not is_hot_delta and not is_public_thread and intentions_snapshot and intentions_snapshot.strip() not in ("", "（暂无未完成念头）", "（暂无）"):
+        blocks.append(
+            "【没闭环的事】\n"
+            + intentions_snapshot.strip()
+        )
+    if not is_hot_delta and not is_public_thread and sn_lines:
+        sn_title = (
+            "【自己攒下的心得】"
+            if stream.chat_type == "group"
+            else "【近况备忘】"
+        )
+        blocks.append(f"{sn_title}\n" + "\n".join(sn_lines))
+
+    kept_ts_list = [int(m.get("created_at") or 0) for m in kept_msgs if m.get("created_at")]
+    min_kept_ts = min(kept_ts_list) if kept_ts_list else 0
+    max_kept_ts = max(kept_ts_list) if kept_ts_list else 0
+    diary_ranges = [
+        (int(d.get("start_ts") or 0), int(d.get("end_ts") or 0))
+        for d in shown_diaries
+        if d.get("start_ts") and d.get("end_ts")
+    ]
+
+    def _hot_ep_visible(ep: Any) -> bool:
+        if stream.chat_type != "group":
+            return True
+        if ep.visibility_scope == "private_confidential" and config.app.memory.strict_group_privacy:
+            return False
+        if ep.source_stream == stream.stream_id:
+            ep_ts = int(ep.created_at or 0)
+            if min_kept_ts and (min_kept_ts - 60_000) <= ep_ts <= (max_kept_ts + 60_000):
+                return False
+            for d_start, d_end in diary_ranges:
+                if (d_start - 60_000) <= ep_ts <= (d_end + 60_000):
+                    return False
+        return True
+
+    # V2：概要用于定位，同时附原话铁证防整编摘要幻觉误导主脑
+    mem_items = list(getattr(recall, "memories", None) or [])
+    mem_evid_map = getattr(recall, "memory_evidence", None) or {}
+    if mem_items:
+        kept_msg_ids = {str(m.get("msg_id") or "") for m in kept_msgs if m.get("msg_id")}
+        skip_mids = {str(x) for x in (skip_memory_ids or ()) if x}
+        idx_base = max(1, int(mem_index_start or 1))
+        mem_lines: list[str] = []
+        for mu in mem_items:
+            if skip_mids and str(mu.memory_id) in skip_mids:
+                continue
+            src_ids = [str(x) for x in (getattr(mu, "source_msg_ids", None) or [])]
+            # 已经被【近期对话】原样呈现过的消息不再重复占预算
+            if src_ids and kept_msg_ids and set(src_ids) <= kept_msg_ids:
+                continue
+            ts_val = int(getattr(mu, "event_ts", 0) or 0)
+            when = datetime.fromtimestamp(ts_val / 1000).strftime("%m-%d %H:%M") if ts_val else ""
+            vis = str(getattr(mu, "visibility", "") or "")
+            if str(getattr(mu, "source_scope", "")) == "autonomy":
+                where = "独处所见"
+            elif vis.startswith("private:"):
+                where = "私聊"
+            elif vis == "owner_only":
+                where = "私下"
+            elif vis.startswith("stream:") and ":group:" in vis:
+                where = "群聊"
+            else:
+                where = "别处"
+            # 让模型填"编号"而不是抄 24 位 id：抄 id 是模型最容易放弃的动作，
+            # 线上实测 0/1148 条记忆被回执过，反馈强化因此整条链路空转。
+            mem_no = idx_base + len(mem_lines)
+            if mem_index_out is not None:
+                mem_index_out.setdefault("map", {})[mem_no] = str(mu.memory_id)
+            tag = f"[#{mem_no}]"
+            line = f"- {tag} ({when} · {where}) {escape_xml_delimiters(clip_memory_summary(mu.summary, 420))}"
+            evid_list = mem_evid_map.get(mu.memory_id) or []
+            if evid_list:
+                ev_str = " / ".join(
+                    f"{escape_xml_delimiters(str(e.get('who') or '群友'))}:「{escape_xml_delimiters(str(e.get('text') or '').replace('[', '〔').replace(']', '〕'))}」"
+                    for e in evid_list[:2]
+                    if e.get("text")
+                )
+                if ev_str:
+                    line += f"\n  原话：{ev_str}"
+            mem_lines.append(line)
+            if len(mem_lines) >= max(1, min(8, int(getattr(config.app.memory, "max_v2_recall", 5) or 5))):
+                break
+        if mem_index_out is not None:
+            mem_index_out["ids"] = [v for _, v in sorted((mem_index_out.get("map") or {}).items())]
+        if mem_lines:
+            blocks.append(
+                "【背景记忆】\n"
+                + "\n".join(mem_lines)
+            )
+
+
+    l1_summary = sensor_summary or (stream.vibe_summary if (not compacted_diaries and not is_hot_delta) else "")
+    if l1_summary:
+        blocks.append(
+            f"【刚聊到哪】{escape_xml_delimiters(l1_summary)}"
+            + (f" ({escape_xml_delimiters(sensor_hint)})" if sensor_hint else "")
+        )
+
+    if memewiki_hint and memewiki_hint.strip():
+        blocks.append(memewiki_hint.strip())
+
+    if channel_style_hint and channel_style_hint.strip():
+        blocks.append(f"【当前场合分寸】{escape_xml_delimiters(channel_style_hint.strip()[:200])}")
+
+    if not is_hot_delta and skill_index and skill_index.strip():
+        blocks.append(skill_index.strip())
+
+
+    if not is_hot_delta and not is_public_thread and sticker_hint and sticker_hint.strip():
+        blocks.append(f"【可用表情包】{sticker_hint.strip()}")
+
+    # Older unattached images inside the window get a brief cache caption near the bottom
+    # so 【近期对话】 stays append-only immutable for KV-cache prefix hits.
+    # 纯动画表情在退出当前焦点后只属于过眼云烟，不塞进【前图速记】，避免误把旧表情当吵架配图。
+    target_raw_txt = str(kept_msgs[target_idx].get("content_text") or "") if target_idx is not None else ""
+    from app.brain.focus_images import has_strong_visual_reference
+
+    target_has_vref = has_strong_visual_reference(target_raw_txt)
+    _hot_seen_imgs = {str(x) for x in (hot_seen_image_ids or ()) if x}
+    emitted_older_img_ids: set[str] = set()
+    if cache is not None and chat_lines:
+        older_notes: list[str] = []
+        seen_older: set[str] = set()
+        # 热增量轮且本轮未明确提到图时，只扫描本轮新增消息里的图，避免 10 分钟前路人图异步补完速记后突然插队
+        _scan_img_lines = (
+            [str(m.get("content_text") or "") for m in delta_msgs]
+            if (is_hot_delta and not target_has_vref)
+            else chat_lines[-20:]
+        )
+        for ln in _scan_img_lines:
+            if not target_has_vref and ("[动画表情" in ln or "[表情:" in ln):
+                continue
+            for iid in _IMG_TOKEN_RE.findall(ln):
+                if iid in seen_older:
+                    continue
+                # 热窗口增量轮：前几轮已经直传看过或发过速记的旧图不再重复灌进 <context>
+                if is_hot_delta and iid in _hot_seen_imgs:
+                    continue
+                # 已附原图的一般不再重复速记（原图优先）；但整屏长截图的像素里正文只有十几像素高，
+                # 模型只能看清中间那张表情包——这类必须以速记里的转录为准，所以照样列出来。
+                tall_shot = _looks_tall_screenshot(iid, cache)
+                if iid in attached_ids and not tall_shot:
+                    continue
+                if f"{iid}|内容:" in ln and not tall_shot:
+                    continue
+                seen_older.add(iid)
+                cap = ""
+                if hasattr(cache, "summary_for"):
+                    cap = str(cache.summary_for(iid) or "").strip()
+                else:
+                    meta = cache.get_meta(iid) if hasattr(cache, "get_meta") else None
+                    raw_cap = str(getattr(meta, "summary", "") or "").strip() if meta is not None else ""
+                    from app.sensory.image_cache import is_placeholder_summary
+
+                    cap = "" if is_placeholder_summary(raw_cap) else raw_cap
+                if cap:
+                    safe_cap = escape_xml_delimiters(cap.replace("[", "〔").replace("]", "〕"))
+                    tag = "（整屏截图·文字以速记为准）" if tall_shot else ""
+                    older_notes.append(f"- #{iid}{tag}: {safe_cap}")
+                    emitted_older_img_ids.add(iid)
+        if older_notes and not (focus_imgs.mode == "text_only" and target_raw_txt.startswith("[引用:") and not target_has_vref):
+            blocks.append(
+                "【前图速记】\n"
+                + "\n".join(older_notes[-4:])
+            )
+    # Just-in-Time 视觉角色图鉴：纯文字聊天不注入（省 ~1,270 字静态噪声），有附图或前图速记时按需带入；
+    # 同一热会话窗口内只带入一次，避免每轮有图重复灌入 ~1,270 字。
+    has_visual_context = bool(
+        attached_ids
+        or any(b.startswith("【前图速记") for b in blocks)
+        or target_has_vref
+    )
+    cheatsheet_emitted = False
+    if (
+        has_visual_context
+        and not (is_hot_delta and hot_visual_cheatsheet_sent)
+        and env.visual_entities is not None
+        and hasattr(env.visual_entities, "render_cheatsheet")
+    ):
+        try:
+            entity_cs = str(env.visual_entities.render_cheatsheet(limit=16) or "").strip()
+        except Exception:
+            entity_cs = ""
+        if entity_cs:
+            blocks.append(
+                "【视觉角色图鉴】\n"
+                + entity_cs
+            )
+            cheatsheet_emitted = True
+
+    last_spoke_str = (
+        datetime.fromtimestamp(stream.last_spoke_at / 1000).strftime("%m-%d %H:%M")
+        if stream.last_spoke_at
+        else "尚未发言"
+    )
+    _mid_to_no = {str(v): str(k) for k, v in msg_index_map.items() if str(v)}
+    unread_anchor = ""
+    if stream.last_spoke_at and unread_count > 0:
+        unread_msgs = [
+            um for um in kept_msgs
+            if not um.get("is_self") and int(um.get("created_at") or 0) > stream.last_spoke_at
+        ]
+        if unread_msgs:
+            u0 = unread_msgs[0]
+            u0_who = str(u0.get("sender_name") or u0.get("person_id") or "网友")
+            u0_mid = str(u0.get("msg_id") or "")
+            u0_ref = f"#{_mid_to_no[u0_mid]}" if u0_mid in _mid_to_no else u0_mid
+            unread_anchor = f" | 新未读自:{u0_ref} {u0_who}"
+    earliest_hint = ""
+    if kept_msgs:
+        first_m = kept_msgs[0]
+        first_mid = str(first_m.get("msg_id") or "")
+        first_ts = int(first_m.get("created_at") or 0)
+        if first_mid:
+            f_time = datetime.fromtimestamp(first_ts / 1000).strftime("%m-%d %H:%M") if first_ts else ""
+            f_ref = f"#{_mid_to_no[first_mid]}" if first_mid in _mid_to_no else first_mid
+            earliest_hint = f" | 窗口最早:{f_ref} {f_time}".rstrip()
+    mood_lbl = str(getattr(self_state, "mood_label", "") or "").strip()
+    mood_tag = f" | 心境:{mood_lbl}" if mood_lbl else ""
+    # 不再把上一轮 thought 原样以「上轮余韵」回灌进【此刻】：实测会跨小时把旧情绪/旧梗串进新对话，
+    # 制造反复复读的回声室；连续性由 SELF.md + 心境标签 + 经历日记 + 背景记忆承载。
+    if hot_handover_note and not is_hot_delta:
+        blocks.append(str(hot_handover_note).strip())
+    if is_hot_delta:
+        # 热窗口增量轮去噪：消息行已带 [#N HH:MM] 和 [@我]，不再每轮重复发【此刻】/不变心境/常规触发；
+        # 仅在心境实际变化或非显而易见的特殊触发（如戳一戳/定时巡检）时极简提示。
+        _delta_meta_parts: list[str] = []
+        if mood_lbl and mood_lbl != str(hot_last_mood_sig or "").strip():
+            _delta_meta_parts.append(f"心境变化:{mood_lbl}")
+        if trigger_type not in ("at_mention", "followup", "private_dm", "web_chat", "name_mention"):
+            _delta_meta_parts.append(f"触发:{trigger_label(trigger_type)}")
+        if _delta_meta_parts:
+            blocks.append("【状态】" + " | ".join(_delta_meta_parts))
+    else:
+        blocks.append(
+            f"【此刻】{now_str}{self_days_online_hint(config, env.self_timeline)}{mood_tag} | 触发:{trigger_label(trigger_type)} | "
+            f"上次发言:{last_spoke_str}{earliest_hint} | 未读新消息:{unread_count}条{unread_anchor}"
+        )
+
+    # Window directory: one ego, several windows. Without this the mind has no idea other
+    # conversations exist, so it can never go look up what was said elsewhere.
+    if other_streams and not is_hot_delta:
+        win_lines: list[str] = []
+        for s in list(other_streams)[:6]:
+            s_sid = str(getattr(s, "stream_id", "") or "")
+            if not s_sid or s_sid == stream.stream_id:
+                continue
+            s_type = {"group": "群", "private": "私聊", "web": "网页"}.get(
+                str(getattr(s, "chat_type", "") or ""), str(getattr(s, "chat_type", "") or "")
+            )
+            last_ms = int(getattr(s, "last_msg_at", 0) or 0)
+            tail = f"最后 {datetime.fromtimestamp(last_ms / 1000).strftime('%m-%d %H:%M')}" if last_ms else "还没消息"
+            unread_elsewhere = int(getattr(s, "unread_count", 0) or 0)
+            if unread_elsewhere:
+                tail += f" · {unread_elsewhere}条没看"
+            win_lines.append(f"- {s_sid} · {str(getattr(s, 'chat_name', '') or s_sid)}（{s_type}）· {tail}")
+        if win_lines:
+            blocks.append(
+                "【其他窗口】\n"
+                + "\n".join(win_lines)
+                + "\n（前情或答应过的事对不上时，用 chat_history_read(stream_id=窗口id 或 stream_hint=窗口名) 翻原话；翻到后记在心里，别把别处原话搬来当谈资。）"
+            )
+
+    global_notes_sig = ""
+    if global_recent_notes:
+        g_lines = [str(x).strip() for x in list(global_recent_notes)[:5] if str(x).strip()]
+        if g_lines:
+            import hashlib as _hashlib
+
+            global_notes_sig = _hashlib.sha256("\n".join(g_lines).encode("utf-8")).hexdigest()[:12]
+            if not (is_hot_delta and hot_last_global_notes_sig and global_notes_sig == hot_last_global_notes_sig):
+                blocks.append(
+                    "【近期全局动态】\n"
+                    + "\n".join(g_lines)
+                )
+
+    # P2A 内在意识流：只进 <context>，绝不碰 <history>（KV-Cache 前缀一个字节都不变）；
+    # 群聊与公开广场（B站评论等）均不注入 day_stream，防止群聊余温/视频记录越域进入公开评论区。
+    ds_block = (
+        ""
+        if (is_hot_delta or stream.chat_type in ("group", "public_thread") or scope_is_public_thread(stream.stream_id))
+        else day_stream_block(env.day_stream)
+    )
+    if ds_block:
+        blocks.append(ds_block)
+
+    # ── 客观事实区：只呈现「本轮目标 + 显式工程事实」，不再用正则/词表/线程箭头替模型判断语义 ──
+    anchor_parts: list[str] = []
+    turn_facts: list[str] = []
+    if target_idx is not None:
+        last_target = kept_msgs[target_idx]
+        t_who = escape_xml_delimiters(str(last_target.get("sender_name") or last_target.get("person_id") or "网友"))
+        t_mid = str(last_target.get("msg_id") or "")
+        _target_no = _mid_to_no.get(t_mid, "")
+        _single_delta_same = bool(
+            is_hot_delta and len(delta_msgs) == 1 and str(delta_msgs[0].get("msg_id") or "") == t_mid
+        )
+        if _target_no and not _single_delta_same:
+            anchor_parts.append(f"本轮目标: #{_target_no} {t_who}")
+        # 离线引用未命中（工程硬事实）：本地没有那条旧消息的任何内容
+        _t_raw = str(last_target.get("content_text") or "")
+        _q_m = re.match(
+            r"^\[引用:(?P<qid>[^\]\s“\"']+)(?:\s*\([^)\]]+\))?(?:\s*[“\"'](?P<snip>.*?)[”\"'])?\]",
+            _t_raw,
+        )
+        if _q_m:
+            _rqid = (_q_m.group("qid") or "").strip()
+            _rsnip = (_q_m.group("snip") or "").strip()
+            _q_found = bool(
+                (_rqid and quote_map and _rqid in quote_map)
+                or (_rqid and any(str(km.get("msg_id") or "") == _rqid for km in kept_msgs))
+            )
+            if not _q_found and not _rsnip and not attached_ids:
+                turn_facts.append("对方引用的那条旧消息本地缺失（可能在离线期间）：你没有看到那条原话或旧图。")
+
+    # 同一批里另有「不同的人」点名我：只列客观消息序号（防漏回）
+    primary_mid = str(kept_msgs[target_idx].get("msg_id") or "") if target_idx is not None else ""
+    primary_pid = str(kept_msgs[target_idx].get("person_id") or "") if target_idx is not None else ""
+    _extra_at_notes: list[str] = []
+    for _mid in [str(x) for x in (focus_msg_ids or []) if str(x)][:4]:
+        if not _mid or _mid == primary_mid:
+            continue
+        extra = next((m for m in kept_msgs if str(m.get("msg_id") or "") == _mid and not m.get("is_self")), None)
+        if extra is None:
+            continue
+        if primary_pid and str(extra.get("person_id") or "") == primary_pid:
+            continue
+        _who = escape_xml_delimiters(str(extra.get("sender_name") or extra.get("person_id") or "网友"))
+        _extra_at_notes.append(f"#{_mid_to_no.get(_mid, _mid)} {_who}")
+    if _extra_at_notes:
+        turn_facts.append("同一批里还有别人点名你：" + "、".join(_extra_at_notes) + "。")
+
+    if focus_is_bot:
+        _ex_hint = f"（已连续来回 {bot_exchange_turns} 拍）" if bot_exchange_turns >= 1 else ""
+        turn_facts.append(f"对方是已登记的群机器人{_ex_hint}。")
+    if trigger_type == "name_mention":
+        turn_facts.append("正文里提到了你的名字，但没有 @ 你。")
+
+    if local_prefetch_note and local_prefetch_note.strip():
+        anchor_parts.append(
+            "【本地预解析内容】\n"
+            "<<EXTERNAL_DATA>>\n" + escape_xml_delimiters(local_prefetch_note.strip()) + "\n<<END_EXTERNAL_DATA>>"
+        )
+    if anchor_parts:
+        blocks.append("\n".join(anchor_parts))
+    turn_block = "\n".join(turn_facts)
+    # 默认关闭静态 dialogue_demos（改用节奏色板 + 动态 <turn> 防回声自检，避免模型克隆固定句式）；
+    # 若用户在配置中显式开启 dialogue_demos_enabled=True，仍兼容按原格式注入。
+    system_content, system_hash = build_planner_system_prompt(
+        config, self_model=env.self_model, self_timeline=env.self_timeline, meme_vault=env.meme_vault
+    )
+    if is_hot_delta:
+        delta_display = _collapse_consecutive_sticker_spam(delta_msgs, protected_idx=None)
+        delta_display = _collapse_bot_template_spam(delta_display, protected_idx=None)
+        # 热增量轮把前文（含上一轮被跳过的我方气泡）并入 quote_map，确保引用前文或我方上一句能准确还原为「我」
+        delta_qmap: dict[str, dict[str, Any]] = dict(quote_map or {})
+        _delta_id_set = {str(m.get("msg_id") or "") for m in delta_display if m.get("msg_id")}
+        for _km in kept_msgs:
+            _kmid = str(_km.get("msg_id") or "")
+            if _kmid and _kmid not in _delta_id_set and _kmid not in delta_qmap:
+                delta_qmap[_kmid] = _km
+        _prev_cursor_ts = int(kept_msgs[hot_since_idx].get("created_at") or 0) if hot_since_idx is not None else 0
+        _delta_init_date = (
+            datetime.fromtimestamp(_prev_cursor_ts / 1000).strftime("%Y-%m-%d")
+            if _prev_cursor_ts
+            else ""
+        )
+        delta_lines, _ = format_causal_group_dialogue(
+            delta_display,
+            quote_map=delta_qmap,
+            bot_person_ids=bot_person_ids,
+            single_cap=single_cap,
+            gap_formatter=format_time_gap,
+            last_spoke_at=stream.last_spoke_at,
+            msg_index_map=msg_index_map,
+            display_names=window_display_names,
+            initial_date=_delta_init_date,
+        )
+        delta_body = "\n".join(delta_lines) if delta_lines else "（自上一拍后暂无新增聊天消息，结合上方热会话继续判断）"
+        user_sections: list[str] = ["<delta_messages>\n【新增对话】\n" + delta_body + "\n</delta_messages>"]
+    else:
+        # KV-Cache 友好的三段式用户上下文：<history>（稳定/追加）→ <context>（易变参考）→ <turn>（本轮聚焦）
+        user_sections = ["<history>\n" + "\n\n".join(history_blocks) + "\n</history>"]
+    if blocks:
+        user_sections.append("<context>\n" + "\n\n".join(blocks) + "\n</context>")
+    # <turn> 仅在存在客观工程硬事实时才输出，常规空回合彻底省略，避免空标签稀释注意力。
+    if turn_block.strip():
+        user_sections.append("<turn>\n" + turn_block + "\n</turn>")
+    user_text = "\n\n".join(user_sections)
+    if live_media_parts:
+        content_parts: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
+        content_parts.extend(live_media_parts)
+        content_parts.append(
+            {
+                "type": "text",
+                "text": "\n看完附图后，直接按约定输出你发到聊天框里的自然原话（不要输出 JSON 或分析过程）。",
+            }
+        )
+        user_content: str | list[dict[str, Any]] = content_parts
+    else:
+        user_content = user_text
+
+    if hot_meta_out is not None:
+        hot_meta_out["system_hash"] = system_hash
+        hot_meta_out["system_msg"] = {"role": "system", "content": system_content}
+        hot_meta_out["last_msg_id"] = str(kept_msgs[-1].get("msg_id") or "") if kept_msgs else ""
+        hot_meta_out["msg_index_map"] = dict(msg_index_map)
+        hot_meta_out["seen_msg_ids"] = [
+            str(m.get("msg_id") or "")
+            for m in (delta_msgs if is_hot_delta else kept_msgs)
+            if m.get("msg_id")
+        ]
+        hot_meta_out["is_hot_delta"] = is_hot_delta
+        hot_meta_out["visual_cheatsheet_sent"] = bool(cheatsheet_emitted or hot_visual_cheatsheet_sent)
+        hot_meta_out["seen_image_ids"] = sorted(attached_ids | emitted_older_img_ids)
+        hot_meta_out["global_notes_sig"] = global_notes_sig
+        hot_meta_out["mood_sig"] = mood_lbl
+
+    return [
+        {"role": "system", "content": system_content},
+        {"role": "user", "content": user_content},
+    ]
+

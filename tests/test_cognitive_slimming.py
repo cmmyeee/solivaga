@@ -148,7 +148,6 @@ def _ctx(**kw) -> ToolContext:
     return ToolContext(**base)
 
 
-@pytest.mark.asyncio
 async def test_planner_plain_protocol_maps_to_mention_mem_mood(tmp_path):
     cm = ConfigManager(tmp_path)
     router = _SeqRouter([
@@ -196,7 +195,6 @@ async def test_planner_plain_protocol_maps_to_mention_mem_mood(tmp_path):
     assert d7.speech_plan.reply_to_msg_id == "ob_b", "越界短序号应回落焦点消息，绝不伪造 ob_99"
 
 
-@pytest.mark.asyncio
 async def test_self_core_takes_natural_mood_word_without_numeric_scoring(tmp_path):
     from app.brain.self_core import SelfCore
     from app.db.sqlite import Database
@@ -264,7 +262,6 @@ async def client(rt):
         yield c
 
 
-@pytest.mark.asyncio
 async def test_tool_layering_flags_and_schema_budget(rt):
     specs = {s.name: s for s in rt.tools.list_specs()}
     for name in ("person_note_update", "memory_correct", "qq_read_forward", "meme_search", "bili_open"):
@@ -285,7 +282,6 @@ async def test_tool_layering_flags_and_schema_budget(rt):
     assert "required" not in specs["meme_search"].parameters, "meme_search 允许空参浏览库内已有表情"
 
 
-@pytest.mark.asyncio
 async def test_api_recent_thoughts_tool_rate_and_plugin_tiers(rt, client):
     await rt.streams.record_thought_trace(
         trace_id="tr_slim_1", stream_id="qq:group:77", trigger_type="at_mention", decision="spoke",
@@ -319,7 +315,6 @@ async def test_api_recent_thoughts_tool_rate_and_plugin_tiers(rt, client):
     assert "autonomy_core" in tools["person_note_update"]
 
 
-@pytest.mark.asyncio
 async def test_api_timeline_uses_objective_numbered_lines(rt, client):
     sid = "qq:group:90001"
     await rt.streams.ensure_stream(sid, platform="qq", chat_type="group", chat_name="验收群")
@@ -399,7 +394,6 @@ def test_hot_delta_resolves_self_quote_and_skips_same_day_divider(tmp_path):
     assert "--- 2026-12-20 ---" not in delta_txt, "同日热增量不应重复输出当天日期分隔行"
 
 
-@pytest.mark.asyncio
 async def test_planner_backfills_thought_from_earlier_tool_step_cot(tmp_path):
     from app.plugins.registry import ToolSpec
 
@@ -438,7 +432,6 @@ async def test_planner_backfills_thought_from_earlier_tool_step_cot(tmp_path):
     assert "dummy_tool" in raw
 
 
-@pytest.mark.asyncio
 async def test_plain_text_protocol_full_features_and_guards(tmp_path):
     """纯文本直出主协议：单/多气泡、[SILENT]、[to:#N] 多人分回、[@昵称]、[meme:...]、[mood/mem]、伪事件行过滤与近楼免引用。"""
     from app.brain.bubble_text import sanitize_bubbles
@@ -544,7 +537,6 @@ def test_qq_group_filters_autonomy_self_notes(tmp_path):
     assert "刷到科普论文长反思" in str(w_out[1]["content"])
 
 
-@pytest.mark.asyncio
 async def test_closed_loop_autonomy_flat_json_curiosity_and_self_metabolism(tmp_path):
     """闭环重整：autonomy 扁平 to_stream、群聊余波好奇心桥接、SELF.md 精简代谢与史官提纯。"""
     from app.brain.prompt_overrides import DEFAULT_AUTONOMY_SYSTEM, DEFAULT_CONSOLIDATOR_SIDE_PRODUCTS

@@ -171,7 +171,6 @@ def test_autonomy_parser_rejects_plain_legacy_unknown_or_malformed(raw):
     assert res.decision.speech_plan is None
 
 
-@pytest.mark.asyncio
 async def test_decide_dispatches_plain_chat_and_autonomy_modes_without_fallback(tmp_path):
     cm = _cm(tmp_path, steps=1)
     normal_router = _SeqRouter(['{"reply":["json不该被说出口"]}', "[SILENT]"])
@@ -203,7 +202,6 @@ def test_must_reply_policy_is_web_chat_only(trigger, expected):
     assert should_force_must_reply(trigger, True) is False
 
 
-@pytest.mark.asyncio
 async def test_force_must_reply_nudges_a_silent_web_reply_once(tmp_path):
     cm = _cm(tmp_path, steps=4)
     router = _SeqRouter(["[SILENT]", "在的"])

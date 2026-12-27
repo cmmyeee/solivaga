@@ -419,6 +419,7 @@ def build_memory_mutations_handlers(env):
             rec = await persons.update_impression(target_pid, relationship="bot")
             if not rec:
                 return {"ok": False, "error": f"未找到人物 {target_pid}"}
+            _notify_memory_mutated([target_pid], stream_id=ctx.stream_id, reason="person_note_update:bot_tag")
             return {
                 "ok": True,
                 "person_id": rec.person_id,
@@ -503,6 +504,9 @@ def build_memory_mutations_handlers(env):
             rec = await persons.get(target_pid)
         if not rec:
             return {"ok": False, "error": f"未找到人物 {target_pid}"}
+        # 人物短评/事实进入过 prompt；更新成功后立即作废含旧文案的热窗，
+        # 避免模型继续拿着上一版档案说话。
+        _notify_memory_mutated([target_pid], stream_id=ctx.stream_id, reason="person_note_update")
         return {
             "ok": True,
             "person_id": rec.person_id,

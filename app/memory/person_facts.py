@@ -848,10 +848,13 @@ class PersonFactsMixin:
                 return amb
             chosen_cat = str(targets[0]["category"]) if targets else (mapped_cat or "preference")
             chosen_slot = str(targets[0]["slot_key"]) if targets else (mapped_slot or "interest")
-            # 仅同步同一 (category, slot_key) 下的各可见域副本（不跨槽位批量覆盖）
+            # 仅同步同一 (category, slot_key) 下的各可见域副本（不跨槽位批量覆盖）：
+            # 私有/owner_only identity 事实保持原可见域不扩域；非私有的群聊/公开 identity 修订与 upsert_fact 一致保持 global 同步。
             new_scopes = list(dict.fromkeys(str(r["visibility"]) for r in targets if r.get("visibility")))
-            if chosen_cat == "identity":
-                new_scopes = ["global"]  # same canonicalization as upsert_fact unified identity slots
+            if chosen_cat == "identity" and new_scopes and not any(
+                s.startswith("private:") or s == "owner_only" for s in new_scopes
+            ):
+                new_scopes = ["global"]
             if not new_scopes:
                 new_scopes = [normalize_visibility(visibility)]
             # Insert/validate first, retire old rows only after a replacement really exists.
@@ -912,4 +915,3 @@ class PersonFactsMixin:
             return {"ok": bool(fid), "changed": 1 if fid else 0, "fact_id": fid, "action": "add"}
 
         return {"ok": True, "changed": 0, "action": act}
-

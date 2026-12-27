@@ -67,7 +67,6 @@ def test_trust_tier_and_sql_visibility_hard_lock() -> None:
 # =====================================================================
 # 2. 双轨记忆（轨 A 熟人不失忆，轨 B 隐私不外泄，跨平台私聊贯通）
 # =====================================================================
-@pytest.mark.asyncio
 async def test_dual_track_memory_public_square_and_cross_platform_dm(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.db.connect()
@@ -196,7 +195,6 @@ async def test_dual_track_memory_public_square_and_cross_platform_dm(tmp_path: P
 # =====================================================================
 # 3. 工具权限 fail-closed（公开评论区零写工具 / 零敏感工具）
 # =====================================================================
-@pytest.mark.asyncio
 async def test_tool_registry_public_square_fail_closed(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.db.connect()
@@ -224,7 +222,6 @@ async def test_tool_registry_public_square_fail_closed(tmp_path: Path) -> None:
 # =====================================================================
 # 4. 跨平台人物合并（merge_persons）
 # =====================================================================
-@pytest.mark.asyncio
 async def test_person_merge_unifies_identities_and_private_memories(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.db.connect()
@@ -276,7 +273,6 @@ async def test_person_merge_unifies_identities_and_private_memories(tmp_path: Pa
 # =====================================================================
 # 5. B 站通道完整 Mock 闭环：轮询去重 + 审阅箱拦截 + 批准发帖 + 单楼熔断 + 限流 + 私信白名单
 # =====================================================================
-@pytest.mark.asyncio
 async def test_bilibili_channel_poll_review_approve_breaker_and_dm(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.db.connect()
@@ -470,7 +466,6 @@ async def test_bilibili_channel_poll_review_approve_breaker_and_dm(tmp_path: Pat
 # =====================================================================
 # 6. REST API 端到端集成 + Solivaga 默认品牌与环境变量兼容
 # =====================================================================
-@pytest.mark.asyncio
 async def test_channels_api_outbox_person_linking_and_solivaga_branding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -511,7 +511,9 @@ class BilibiliChannelAdapter(ChannelAdapter):
             item_ts = int(it.get("at_time") or it.get("reply_time") or 0)
             if item_ts > max_seen_ts:
                 max_seen_ts = item_ts
-            if cursor_ts > 0 and item_ts <= cursor_ts:
+            # 游标是秒级低水位；同一秒内可能有多条通知，必须用持久 seen 集合去重，
+            # 不能把 `<= cursor` 一律跳过，否则同秒后到的第二条会永久丢失。
+            if cursor_ts > 0 and item_ts < cursor_ts:
                 continue
 
             user = it.get("user") or {}
@@ -593,11 +595,12 @@ class BilibiliChannelAdapter(ChannelAdapter):
                 thread_context=thread_ctx,
                 created_at=(item_ts * 1000) if item_ts > 0 else int(time.time() * 1000),
             )
+            if self.on_event is not None:
+                await self.on_event(ev)
+            # 先成功交给中央处理，再持久化已见标记；回调抛错时保留重试机会。
             await self._mark_seen(ev_key)
             self._stats["comments_ingested"] += 1
             emitted.append(ev.msg_id)
-            if self.on_event is not None:
-                await self.on_event(ev)
 
         if max_seen_ts > cursor_ts:
             if kind == "at":
@@ -654,7 +657,7 @@ class BilibiliChannelAdapter(ChannelAdapter):
             last_ts = int(last_msg.get("timestamp") or sess.get("session_ts") or 0)
             if last_ts > 10_000_000_000:
                 last_ts = last_ts // 1_000_000  # 兼容微秒级 session_ts
-            if self._cursor_dm_ts > 0 and last_ts <= self._cursor_dm_ts:
+            if self._cursor_dm_ts > 0 and last_ts < self._cursor_dm_ts:
                 continue
 
             m_resp = await client.get(
@@ -677,7 +680,7 @@ class BilibiliChannelAdapter(ChannelAdapter):
                 mts = int(m.get("timestamp") or 0)
                 if mts > max_dm_ts:
                     max_dm_ts = mts
-                if self._cursor_dm_ts > 0 and mts <= self._cursor_dm_ts:
+                if self._cursor_dm_ts > 0 and mts < self._cursor_dm_ts:
                     continue
                 msg_key = str(m.get("msg_key") or f"{sender_uid}_{mts}")
                 ev_key = f"dm:{msg_key}"
@@ -717,11 +720,12 @@ class BilibiliChannelAdapter(ChannelAdapter):
                     trust_tier="owner_private" if is_owner else "trusted_dm",
                     created_at=(mts * 1000) if mts > 0 else int(time.time() * 1000),
                 )
+                if self.on_event is not None:
+                    await self.on_event(ev)
+                # 同样在回调成功后再标已见，失败时下一轮至少可重投一次。
                 await self._mark_seen(ev_key)
                 self._stats["dms_ingested"] += 1
                 emitted.append(ev.msg_id)
-                if self.on_event is not None:
-                    await self.on_event(ev)
 
         if max_dm_ts > self._cursor_dm_ts:
             self._cursor_dm_ts = max_dm_ts

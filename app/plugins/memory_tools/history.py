@@ -10,6 +10,7 @@ from typing import Any
 from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
+from app.memory.scopes import scope_is_web
 from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault, VaultSecurityError
 from app.schemas import VisibilityScope
@@ -130,8 +131,10 @@ def build_history_handlers(env):
                     "ok": False,
                     "error": f"隐私隔离：「{target_name}」不是当前窗口，严格群隐私模式下只能翻本窗口自己的记录。",
                 }
-            if not is_privileged and str(target_row.get("chat_type") or "") == "private":
-                return {"ok": False, "error": "隐私隔离：私聊窗口只对主人开放。"}
+            if not is_privileged and (
+                str(target_row.get("chat_type") or "") == "private" or scope_is_web(target_stream)
+            ):
+                return {"ok": False, "error": "隐私隔离：私聊或网页私域窗口只对主人开放。"}
 
         def _tag(res: dict[str, Any]) -> dict[str, Any]:
             if target_stream != ctx.stream_id and res.get("ok"):

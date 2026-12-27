@@ -93,21 +93,24 @@ class TurnContextMixin:
         # 公开广场严禁泄露其他群聊/私聊窗口列表！
         other_streams: list[Any] = []
         if not is_public_thread:
-            try:
-                hide_private = bool(
-                    stream.chat_type == "group" and self.config.app.memory.strict_group_privacy
-                )
-                other_streams = [
-                    s
-                    for s in await self.streams.list_streams()
-                    if s.enabled
-                    and s.stream_id != stream.stream_id
-                    and s.chat_type != "public_thread"
-                    and not (hide_private and s.chat_type == "private")
-                ]
-            except Exception as exc:
-                self._log("debug", f"窗口列表读取失败：{type(exc).__name__}")
-                other_streams = []
+            strict = bool(self.config.app.memory.strict_group_privacy)
+            owner_context = bool(stream.platform == "web" or stream.chat_type == "web" or direct_is_owner)
+            # 严格群隐私下，非主人的私聊没有资格看到“其他窗口”目录（否则会泄露
+            # 主人私聊/网页窗口的 ID、群名、未读数）。主人私聊与 Web 不受此限制。
+            if not (strict and stream.chat_type == "private" and not owner_context):
+                try:
+                    hide_private = bool(stream.chat_type == "group" and strict)
+                    other_streams = [
+                        s
+                        for s in await self.streams.list_streams()
+                        if s.enabled
+                        and s.stream_id != stream.stream_id
+                        and s.chat_type != "public_thread"
+                        and not (hide_private and s.chat_type == "private")
+                    ]
+                except Exception as exc:
+                    self._log("debug", f"窗口列表读取失败：{type(exc).__name__}")
+                    other_streams = []
 
         # Prioritize the most recent active speakers first so MemoryRecall keeps active portraits
         participant_ids = [
@@ -497,6 +500,8 @@ class TurnContextMixin:
                 hot_retained_image_ids=(
                     active_sess.retained_image_ids if (active_sess is not None and planner_mm_vision) else None
                 ),
+                planner_supports_vision=planner_mm_vision,
+                is_owner_context=bool(direct_is_owner or stream.chat_type == "web" or stream.platform == "web"),
                 channel_style_hint=str(getattr(ch_profile, "style_hint", "") or ""),
                 thread_context=thread_context or None,
                 skill_index=skill_index,

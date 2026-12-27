@@ -115,6 +115,8 @@ class TurnPromptInput:
     hot: HotWindow = field(default_factory=HotWindow)
     channel_hints: ChannelHints = field(default_factory=ChannelHints)
     outputs: PromptOutputs = field(default_factory=PromptOutputs)
+    planner_supports_vision: bool = True
+    is_owner_context: bool = False
 
     @classmethod
     def from_kwargs(
@@ -157,6 +159,8 @@ class TurnPromptInput:
         bot_exchange_turns: int = 0,
         hot_msg_index_map: dict[int, str] | None = None,
         hot_retained_image_ids: set[str] | None = None,
+        planner_supports_vision: bool = True,
+        is_owner_context: bool = False,
         channel_style_hint: str = "",
         thread_context: dict[str, Any] | None = None,
         skill_index: str = "",
@@ -212,4 +216,6 @@ class TurnPromptInput:
                 focus_out=focus_out,
                 hot_meta_out=hot_meta_out,
             ),
+            planner_supports_vision=planner_supports_vision,
+            is_owner_context=is_owner_context,
         )

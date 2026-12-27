@@ -7,7 +7,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
-import pytest
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
 from app.config import ConfigManager
@@ -65,7 +64,6 @@ def _materialize(path: str) -> str:
     return re.sub(r"\{[^}]+\}", "x", path)
 
 
-@pytest.mark.asyncio
 async def test_console_guard_matrix_and_headers(tmp_path):
     app, cm = _app(tmp_path)
     token = app.state.console_token
@@ -120,7 +118,6 @@ async def test_console_guard_matrix_and_headers(tmp_path):
         assert page.cookies.get("sf_token") == token
 
 
-@pytest.mark.asyncio
 async def test_two_apps_use_isolated_tokens_and_config(tmp_path):
     app1, cm1 = _app(tmp_path / "a")
     app2, cm2 = _app(tmp_path / "b")
@@ -136,7 +133,6 @@ async def test_two_apps_use_isolated_tokens_and_config(tmp_path):
         assert (await c2.get("/api/desktop/info", headers={"X-SF-Token": t1})).status_code == 401
 
 
-@pytest.mark.asyncio
 async def test_untested_endpoint_families_and_removed_attach(tmp_path):
     from app.runtime import SoulFlowRuntime
 

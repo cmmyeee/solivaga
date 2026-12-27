@@ -60,7 +60,7 @@ def _run_windows_ocr_sync(png_path: Path) -> str:
         text=True,
         timeout=8,
         encoding="utf-8",
-        errors="ignore",
+        errors="replace",
         creationflags=_SUBPROC_NO_WINDOW,
     )
     if proc.returncode != 0:
@@ -95,7 +95,7 @@ def _run_windows_ocr_lines_sync(png_path: Path) -> list[dict]:
         text=True,
         timeout=12,
         encoding="utf-8",
-        errors="ignore",
+        errors="replace",
         creationflags=_SUBPROC_NO_WINDOW,
     )
     if proc.returncode != 0:
@@ -156,7 +156,7 @@ def _run_windows_ocr_words_sync(png_path: Path) -> list[dict]:
         text=True,
         timeout=12,
         encoding="utf-8",
-        errors="ignore",
+        errors="replace",
         creationflags=_SUBPROC_NO_WINDOW,
     )
     if proc.returncode != 0:

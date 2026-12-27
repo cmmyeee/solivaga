@@ -74,12 +74,16 @@ def v1_memory_enabled(config: ConfigManager) -> bool:
         return False
 
 
-def day_stream_block(day_stream: Any) -> str:
+def day_stream_block(day_stream: Any, *, source_filter: Any = None) -> str:
     """内在意识流块；任何异常都退化成空串，绝不拖累一轮对话。"""
     if day_stream is None:
         return ""
     try:
-        block = day_stream.render_prompt_block()
+        block = (
+            day_stream.render_prompt_block(source_filter=source_filter)
+            if source_filter is not None
+            else day_stream.render_prompt_block()
+        )
     except Exception:
         return ""
     return str(block or "").strip()

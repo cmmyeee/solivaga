@@ -559,7 +559,8 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                 def _has_memory_mutation_tools() -> bool:
                     return any(
                         isinstance(t, dict)
-                        and str(t.get("tool") or "").strip() in ("memory_correct", "memory_forget")
+                        and str(t.get("tool") or "").strip()
+                        in ("memory_correct", "memory_forget", "person_note_update")
                         and t.get("ok") is not False
                         for t in (ctx.trace_calls or ())
                     )
@@ -644,22 +645,25 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                 state_snapshot = self.self_core.state.model_copy()
                 plans = [p for p in [decision.speech_plan, *decision.extra_plans] if p is not None]
 
-            return await self._deliver_turn_final(
-                stream_id,
-                stream=stream, trace_id=trace_id, trigger_type=trigger_type,
-                direct_person_id=direct_person_id, direct_sender_uid=direct_sender_uid,
-                direct_is_owner=direct_is_owner, focus_msg_id=focus_msg_id, focus_msg_ids=focus_msg_ids,
-                sensor_summary=sensor_summary, thread_context=thread_context, outbound_meta=outbound_meta,
-                turn_t0=turn_t0, is_direct=is_direct, is_public_thread=is_public_thread, must_reply=must_reply,
-                recent=recent, ctx=ctx, decision=decision, planner_raw=planner_raw,
-                recalled_ids=ctx.injected_memory_ids, used_refs=list(
-                    dict.fromkeys([*decision.used_memory_ids, *[f"self:{x}" for x in decision.used_self_note_ids]])
-                ),
-                use_hot_session=use_hot_session, planner_focus_ids=planner_focus_ids, quote_map=quote_map,
-                bot_person_ids=bot_person_ids, commit_hot_turn=_commit_hot_turn,
-                apply_mood_now=_apply_mood_now, invalidate_hot_on_abort=_invalidate_hot_on_abort,
-                plans=plans, state_snapshot=state_snapshot,
-            )
+                # Keep the per-stream turn lock through final delivery/commit.  Releasing it
+                # after planning allowed two turns to plan from the same hot-session version;
+                # both could send, then the second commit failed and invalidated the window.
+                return await self._deliver_turn_final(
+                    stream_id,
+                    stream=stream, trace_id=trace_id, trigger_type=trigger_type,
+                    direct_person_id=direct_person_id, direct_sender_uid=direct_sender_uid,
+                    direct_is_owner=direct_is_owner, focus_msg_id=focus_msg_id, focus_msg_ids=focus_msg_ids,
+                    sensor_summary=sensor_summary, thread_context=thread_context, outbound_meta=outbound_meta,
+                    turn_t0=turn_t0, is_direct=is_direct, is_public_thread=is_public_thread, must_reply=must_reply,
+                    recent=recent, ctx=ctx, decision=decision, planner_raw=planner_raw,
+                    recalled_ids=ctx.injected_memory_ids, used_refs=list(
+                        dict.fromkeys([*decision.used_memory_ids, *[f"self:{x}" for x in decision.used_self_note_ids]])
+                    ),
+                    use_hot_session=use_hot_session, planner_focus_ids=planner_focus_ids, quote_map=quote_map,
+                    bot_person_ids=bot_person_ids, commit_hot_turn=_commit_hot_turn,
+                    apply_mood_now=_apply_mood_now, invalidate_hot_on_abort=_invalidate_hot_on_abort,
+                    plans=plans, state_snapshot=state_snapshot,
+                )
         finally:
             self._active_chat_turns = max(0, self._active_chat_turns - 1)
             if is_direct:

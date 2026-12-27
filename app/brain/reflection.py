@@ -8,7 +8,7 @@ from typing import Any
 from app.brain.self_model import filter_private_self_deltas
 from app.llm.gateway import extract_json_object
 from app.llm.router import llm_stage
-from app.memory.scopes import scope_is_private, scope_is_public_thread
+from app.memory.scopes import scope_is_private, scope_is_public_thread, scope_is_web
 
 
 def _parse_signals(raw: Any) -> list[str]:
@@ -76,12 +76,28 @@ class SelfReflectionEngine:
         if self.db is None:
             return []
         private_only = str(scope or "public").strip().lower() == "private"
-        # 公开广场评论区（*:comment:* / *:thread:*）禁止直接驱动核心自我复盘，防止被路人带偏 SELF.md
-        scope_clause = (
-            "t.stream_id LIKE '%:private:%'"
-            if private_only
-            else "t.stream_id NOT LIKE '%:private:%' AND t.stream_id NOT LIKE '%:comment:%' AND t.stream_id NOT LIKE '%:thread:%'"
+        strict_priv = bool(
+            self.config is not None
+            and getattr(getattr(self.config, "app", None), "memory", None)
+            and getattr(self.config.app.memory, "strict_group_privacy", True)
         )
+        # 公开广场评论区（*:comment:* / *:thread:*）禁止直接驱动核心自我复盘，防止被路人带偏 SELF.md；
+        # 仅在严格群隐私模式下把 web 主窗口划入 private 通道，宽松模式下保留网页直聊对自我认知的连续校准。
+        if private_only:
+            scope_clause = (
+                "(t.stream_id LIKE '%:private:%' OR t.stream_id = 'web' OR t.stream_id LIKE 'web:%')"
+                if strict_priv
+                else "(t.stream_id LIKE '%:private:%')"
+            )
+        else:
+            scope_clause = (
+                "(t.stream_id NOT LIKE '%:private:%' AND t.stream_id != 'web'"
+                " AND t.stream_id NOT LIKE 'web:%' AND t.stream_id NOT LIKE '%:comment:%'"
+                " AND t.stream_id NOT LIKE '%:thread:%')"
+                if strict_priv
+                else "(t.stream_id NOT LIKE '%:private:%' AND t.stream_id NOT LIKE '%:comment:%'"
+                " AND t.stream_id NOT LIKE '%:thread:%')"
+            )
         # 优先复盘负向误差（friction/confused/cold_drop），其次高光 warm(>=0.65)，再按时间倒序补齐；
         # 避免普通 warm(0.50) 占满复盘配额，把真正翻车回合挤下去。
         traces = await self.db.fetchall(
@@ -290,11 +306,17 @@ class SelfReflectionEngine:
         notes: list[dict[str, Any]] = []
         if self.self_notes_store is not None and hasattr(self.self_notes_store, "list_active"):
             try:
+                strict_priv = bool(
+                    self.config is not None
+                    and getattr(getattr(self.config, "app", None), "memory", None)
+                    and getattr(self.config.app.memory, "strict_group_privacy", True)
+                )
                 notes = [
                     n
                     for n in (await self.self_notes_store.list_active(limit=20))
                     if str(n.get("source_stream") or "") != "dsh_evolution"
                     and not scope_is_private(str(n.get("source_stream") or ""))
+                    and not (strict_priv and scope_is_web(str(n.get("source_stream") or "")))
                     and not scope_is_public_thread(str(n.get("source_stream") or ""))
                 ]
             except Exception:

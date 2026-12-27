@@ -398,6 +398,11 @@ class ChannelManager:
     async def discard_draft(self, draft_id: str) -> dict[str, Any]:
         if self.outbox is None:
             return {"ok": False, "error": "审阅箱未初始化"}
+        did = str(draft_id or "").strip()
+        # 与 approve_draft 共用在途集合：外发已开始时不能再把草稿改成“已丢弃”，
+        # 否则外部确实发出的内容会被 UI/重试逻辑误判为没发。此判定必须在任何 await 之前。
+        if did in self._in_flight_drafts:
+            return {"ok": False, "error": "该草稿正在发送中，发送完成前不能丢弃"}
         draft = await self.outbox.get(draft_id)
         if draft is None:
             return {"ok": False, "error": "草稿不存在"}

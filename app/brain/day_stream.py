@@ -18,7 +18,7 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .thread_graph import escape_xml_delimiters
 
@@ -381,9 +381,15 @@ class DayStreamStore:
         *,
         max_items: int = 4,
         max_chars: int = 260,
+        source_filter: Callable[[str], bool] | None = None,
     ) -> str:
         """渲染成 <context> / autonomy 里的极精简块；没有有效条目时返回空串。"""
-        items = self.list_active(now_ms=now_ms, limit=max_items)
+        items = self.list_active(
+            now_ms=now_ms,
+            limit=max_items if source_filter is None else DEFAULT_MAX_ITEMS,
+        )
+        if source_filter is not None:
+            items = [e for e in items if source_filter(str(e.get("source_stream") or ""))][:max_items]
         if not items:
             return ""
         header = (

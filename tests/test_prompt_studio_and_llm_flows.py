@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.brain.prompt_builder import PromptBuilder
@@ -50,7 +49,6 @@ def test_prompt_defaults_stay_concise():
     assert "像在手机上随手回消息" not in DEFAULT_PLANNER_RULES
 
 
-@pytest.mark.asyncio
 async def test_prompt_override_hot_affects_planner_and_resets(tmp_path):
     cfg = ConfigManager(tmp_path)
     pb = PromptBuilder(cfg)
@@ -88,7 +86,6 @@ async def test_prompt_override_hot_affects_planner_and_resets(tmp_path):
     )[0]["content"]
     assert restored_sys == default_sys
 
-@pytest.mark.asyncio
 async def test_prompts_and_llm_flows_api_end_to_end(tmp_path):
     rt = SoulFlowRuntime(tmp_path)
     rt.config.models.providers = [
@@ -202,7 +199,6 @@ async def test_prompts_and_llm_flows_api_end_to_end(tmp_path):
         await rt.stop()
 
 
-@pytest.mark.asyncio
 async def test_prompt_studio_direct_format_and_flow_offload_telemetry(tmp_path):
     rt = SoulFlowRuntime(tmp_path)
     rt.config.models.providers = [

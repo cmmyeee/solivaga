@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import importlib.util
 
-import pytest
-
 from app.config import HeartFlowConfig, OneBotConfig
 from app.runtime import SoulFlowRuntime
 
@@ -25,7 +23,6 @@ def test_retired_modules_and_legacy_controls_are_gone():
     assert OneBotConfig(connection_mode="forward").connection_mode == "forward"
 
 
-@pytest.mark.asyncio
 async def test_self_evolve_autonomy_path_runs_inside_flow_scope(tmp_path):
     """Regression: local llm_flow_scope import once left self_evolve with UnboundLocalError."""
     rt = SoulFlowRuntime(tmp_path / "rt_self_evolve_scope")

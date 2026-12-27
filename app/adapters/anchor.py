@@ -639,6 +639,7 @@ class AnchorService:
                     env=env,
                     capture_output=True,
                     text=True,
+                    errors="replace",
                     timeout=15,
                     creationflags=_CREATE_NO_WINDOW if os.name == "nt" else 0,
                 )
@@ -670,6 +671,7 @@ class AnchorService:
             env=env,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=20,
             creationflags=_CREATE_NO_WINDOW if os.name == "nt" else 0,
         )

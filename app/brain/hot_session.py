@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+import copy
 import hashlib
 import json
 import re
@@ -357,9 +358,22 @@ class HotSessionManager:
             return False
         if max_turns > 0 and sess.turn_count >= max_turns:
             return False
+        # prepare_turn() 会先对旧工具输出做 L1 微压缩，再按压缩后的 token 数判断
+        # 是否满水位；只读预览必须使用同一口径，否则召回会误判为冷启。
+        cur_tokens = self._preview_tokens_after_micro_compaction(sess, max_tokens)
         if cur_tokens >= max_tokens:
             return False
         return True
+
+    def _preview_tokens_after_micro_compaction(self, sess: HotSessionState, max_tokens: int) -> int:
+        """Read-only token preview matching prepare_turn()'s pre-rollover compaction."""
+        cur = sess.approx_tokens()
+        if cur < int(max_tokens * 0.70):
+            return cur
+        clone = copy.deepcopy(sess)
+        if self._micro_compact_session(clone) > 0:
+            return clone.approx_tokens()
+        return cur
 
     def prepare_turn(
         self,

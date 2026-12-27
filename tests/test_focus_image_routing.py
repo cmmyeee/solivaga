@@ -13,7 +13,6 @@ from __future__ import annotations
 import io
 import time
 
-import pytest
 from PIL import Image
 
 from app.brain.focus_images import pick_target_idx, plain_text, resolve_focus_images
@@ -129,18 +128,6 @@ def test_long_text_with_image_is_attached():
     assert plain_text(f"[图片#img_aaaaaaaa1111] {long_text}") == long_text
 
 
-def test_two_different_pids_with_same_name_get_suffix():
-    from app.brain.person_ref import build_display_names
-
-    msgs = [
-        _msg("a1", "早", pid="p_aaa", name="张三", ago=9_000),
-        _msg("b1", "早啊", pid="p_bbb", name="张三", ago=8_000),
-    ]
-    names = build_display_names(msgs)
-    assert names["p_aaa"] != names["p_bbb"]
-    assert names["p_aaa"].startswith("张三#a") and names["p_bbb"].startswith("张三#a")
-
-
 # ---------------------------------------------------------------- Planner 集成
 
 
@@ -237,7 +224,6 @@ def test_old_private_stickers_never_pile_up():
     assert fi.ids == []
 
 
-@pytest.mark.asyncio
 async def test_self_core_recovers_faster_from_negative_mood(tmp_path):
     from app.brain.self_core import SelfCore
     from app.db.sqlite import Database

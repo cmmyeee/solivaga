@@ -7,8 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import pytest
-
 from app.config import MCPServerConfig
 from app.llm.gateway import LLMResponse
 from app.plugins.registry import ToolContext
@@ -44,7 +42,6 @@ async def _seed_evidence_messages(db: Any, items: list[tuple[str, str, int, str]
 # =====================================================================
 # 1. 受控 PR 提案箱：多日多证据硬门槛 + 对抗式 Critic + 主人批准合入 + 恢复退役信念
 # =====================================================================
-@pytest.mark.asyncio
 async def test_growth_proposal_evidence_gate_critic_and_approval(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.db.connect()
@@ -142,7 +139,6 @@ async def test_growth_proposal_evidence_gate_critic_and_approval(tmp_path: Path)
 # =====================================================================
 # 2. 按需加载 SKILL.md 软技能库 + skill_propose 走 PR + 版本回滚与纠偏淘汰
 # =====================================================================
-@pytest.mark.asyncio
 async def test_progressive_skills_library_tools_rollback_and_demotion(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.db.connect()
@@ -225,7 +221,6 @@ async def test_progressive_skills_library_tools_rollback_and_demotion(tmp_path: 
 # =====================================================================
 # 3. 标准 MCP Client：真实本地 stdio 子进程 + Streamable HTTP Mock + 信任域隔离
 # =====================================================================
-@pytest.mark.asyncio
 async def test_mcp_client_stdio_and_streamable_http_bridge(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.db.connect()
@@ -351,7 +346,6 @@ for raw in sys.stdin:
 # =====================================================================
 # 4. Phase 2 REST API 端到端测试
 # =====================================================================
-@pytest.mark.asyncio
 async def test_phase2_rest_apis_end_to_end(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.start()

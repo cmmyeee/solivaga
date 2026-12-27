@@ -127,8 +127,14 @@ def build_write_ops_handlers(env):
         if pool == "episode":
             from app.memory.scopes import stream_visibility
 
-            if ctx.chat_type == "web":
-                vis = "global"
+            if ctx.chat_type == "web" or ctx.platform == "web":
+                # 严格群隐私模式下把 Web 主窗口记为 owner_only（绝不外溢到群聊）；
+                # 关闭严格群隐私时放宽为 global，保持单一人格在网页与群聊间的连贯记忆。
+                strict_priv = bool(
+                    getattr(getattr(config, "app", None), "memory", None)
+                    and getattr(config.app.memory, "strict_group_privacy", True)
+                )
+                vis = "owner_only" if strict_priv else "global"
                 scope_name = "chat"
             elif ctx.chat_type == "private":
                 vis = f"private:{ctx.person_id}" if ctx.person_id else "owner_only"

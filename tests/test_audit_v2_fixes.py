@@ -6,7 +6,6 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.brain.focus_images import resolve_focus_images
@@ -86,7 +85,6 @@ def test_p1_04_and_p3_06_missing_qseq_fails_closed_and_focus_images_by_seq():
     assert fi_hit.ids == ["img_bbbbbbbb"]
 
 
-@pytest.mark.asyncio
 async def test_p2_02_plain_text_multiline_mentions_split_into_separate_plans(tmp_path: Path):
     cm = ConfigManager(tmp_path)
     reg = ToolRegistry()
@@ -128,7 +126,6 @@ async def test_p2_02_plain_text_multiline_mentions_split_into_separate_plans(tmp
     assert len(dec2.extra_plans) == 1 and dec2.extra_plans[0].mention_person_id == "p_b"
 
 
-@pytest.mark.asyncio
 async def test_p2_04_recall_filters_pending_focus_and_keeps_surviving_at(tmp_path: Path):
     rt = SoulFlowRuntime(tmp_path / "rt_recall")
     await rt.start()
@@ -184,7 +181,6 @@ async def test_p2_04_recall_filters_pending_focus_and_keeps_surviving_at(tmp_pat
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_p1_05_duplicate_name_bare_ref_ambiguous_and_aN_bounds(tmp_path: Path):
     db = Database(tmp_path / "dup.sqlite")
     await db.connect()
@@ -216,7 +212,6 @@ async def test_p1_05_duplicate_name_bare_ref_ambiguous_and_aN_bounds(tmp_path: P
         await db.close()
 
 
-@pytest.mark.asyncio
 async def test_p1_06_and_p3_01_person_fact_ambiguous_block_superseded_link_and_personality_tag(tmp_path: Path):
     # P3-01: 性格标签能被解析器识别
     m = _FACT_TAG_RE.match("[性格] 外冷内热")
@@ -299,7 +294,6 @@ async def test_p1_06_and_p3_01_person_fact_ambiguous_block_superseded_link_and_p
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_p1_07_knowledge_dedup_keeps_distinct_models_and_specs_active(tmp_path: Path):
     db = Database(tmp_path / "know.sqlite")
     await db.connect()
@@ -437,7 +431,6 @@ def test_p1_08_and_p3_03_self_model_lossless_upgrade_eviction_scrub_and_budget(t
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_p1_03_memory_mutation_and_api_invalidate_hot_session(tmp_path: Path):
     rt = SoulFlowRuntime(tmp_path / "rt_hot_inv")
     await rt.start()
@@ -536,7 +529,6 @@ def test_p2_05_hot_session_invalidated_when_exchange_missing():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_p2_03_plain_text_trace_attributes_target_person_from_reply_to(tmp_path: Path):
     db = Database(tmp_path / "so.sqlite")
     await db.connect()
@@ -564,7 +556,6 @@ async def test_p2_03_plain_text_trace_attributes_target_person_from_reply_to(tmp
         await db.close()
 
 
-@pytest.mark.asyncio
 async def test_p2_06_busy_group_with_25_pre_messages_still_enters_reflection(tmp_path: Path):
     db = Database(tmp_path / "refl.sqlite")
     await db.connect()
@@ -603,7 +594,6 @@ async def test_p2_06_busy_group_with_25_pre_messages_still_enters_reflection(tmp
         await db.close()
 
 
-@pytest.mark.asyncio
 async def test_p2_01_mood_label_decays_despite_repeated_empty_delta_turns(tmp_path: Path):
     db = Database(tmp_path / "mood.sqlite")
     await db.connect()
@@ -631,7 +621,6 @@ async def test_p2_01_mood_label_decays_despite_repeated_empty_delta_turns(tmp_pa
         await db.close()
 
 
-@pytest.mark.asyncio
 async def test_p2_09_autonomy_proactive_blocks_self_note_while_self_evolve_allows(tmp_path: Path):
     rt = SoulFlowRuntime(tmp_path / "rt_p2_09")
     await rt.start()
@@ -685,7 +674,6 @@ async def test_p2_09_autonomy_proactive_blocks_self_note_while_self_evolve_allow
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_p2_08_p2_10_p3_02_p3_04_trace_json_recalled_refs_bubbles_and_forward_schema(tmp_path: Path):
     # P2-08: 超长 trace payload 序列化后始终为合法 JSON 且 <= max_chars
     huge = {
@@ -756,7 +744,6 @@ class _SeqRouter:
         return LLMResponse(content=self.payloads.pop(0))
 
 
-@pytest.mark.asyncio
 async def test_plain_text_bare_at_mention_resolves_and_splits_plans(tmp_path):
     """行首裸 @梅菲斯特 /猜ego 或多行中的 @梅菲斯特 必须转为真 mention_person_id，陌生 @ 不误切。"""
     cm = ConfigManager(tmp_path)
@@ -796,7 +783,6 @@ async def test_plain_text_bare_at_mention_resolves_and_splits_plans(tmp_path):
     assert d3.speech_plan.bubbles == ["@不存在的人 你好"]
 
 
-@pytest.mark.asyncio
 async def test_plain_text_cot_and_html_break_leak_filtered_and_quoted_dash_preserved(tmp_path):
     """</br> 与中文元旁白（其实我是想调侃。短回复即可）必须在 Planner 与 sanitize_bubbles 双层剥离，且保留引号内破折号。"""
     from app.brain.bubble_text import sanitize_bubbles
@@ -921,7 +907,6 @@ def test_hot_delta_omits_empty_turn_and_unchanged_mood(tmp_path):
     assert "<turn>" not in u3
 
 
-@pytest.mark.asyncio
 async def test_background_compaction_preserves_hot_session_when_cursor_not_compacted(tmp_path):
     """后台日记压缩只压掉早年老消息时，不作废正在进行的热会话；只有热窗游标本身被压掉时才作废。"""
     rt = SoulFlowRuntime(tmp_path)
@@ -1031,7 +1016,6 @@ def test_consolidator_double_bracket_sticker_is_filtered_as_low_signal():
     assert _is_low_signal_text(with_cap) is False
 
 
-@pytest.mark.asyncio
 async def test_planner_strips_think_block_and_hot_delta_skips_stale_bystander_image_notes(tmp_path):
     """<think>...</think> 吐进 content 时必须剥离收进 thought，且热增量纯文字轮不突然插队旧路人图速记。"""
     from app.brain.prompt_builder import PromptBuilder

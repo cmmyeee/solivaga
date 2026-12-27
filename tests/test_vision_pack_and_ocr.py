@@ -40,7 +40,6 @@ def _large_screenshot_png() -> bytes:
     return buf.getvalue()
 
 
-@pytest.mark.asyncio
 async def test_pack_attach_images_keeps_large_screenshot_under_400k_as_jpeg(tmp_path: Path):
     raw = _large_screenshot_png()
     assert len(raw) > 500_000
@@ -153,3 +152,32 @@ def test_band_split_custom_ocr_uses_utf8_replacement_and_hidden_window(monkeypat
     assert kwargs["errors"] == "replace" and kwargs["timeout"] == 8
     if os.name == "nt":
         assert kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
+
+def test_all_explicit_text_mode_subprocess_calls_use_replacement_decoding():
+    import ast
+
+    names = {"run", "Popen", "check_output", "check_call"}
+    missing: list[str] = []
+    for path in (Path(__file__).resolve().parents[1] / "app").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            direct = (
+                isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "subprocess" and node.func.attr in names
+            )
+            indirect = any(
+                isinstance(a, ast.Attribute) and isinstance(a.value, ast.Name)
+                and a.value.id == "subprocess" and a.attr in names
+                for a in node.args
+            )
+            if not (direct or indirect):
+                continue
+            kw = {k.arg: k.value for k in node.keywords if k.arg}
+            tv = kw.get("text")
+            if isinstance(tv, ast.Constant) and tv.value is True:
+                ev = kw.get("errors")
+                if not (isinstance(ev, ast.Constant) and ev.value == "replace"):
+                    missing.append(f"{path}:{node.lineno}")
+    assert missing == [], "Windows GBK 子进程输出会炸读取线程；补 errors='replace'：" + ", ".join(missing)

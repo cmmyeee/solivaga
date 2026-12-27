@@ -152,17 +152,19 @@ def _cfg(*, planner: str = "", explore: str = "", steps: int = 1):
     )
 
 
-@pytest.mark.parametrize(
-    "trigger,chat_type",
-    [("at_mention", "group"), ("private_dm", "private"), ("web_chat", "web"), ("heartflow_tick", "group")],
-)
-@pytest.mark.parametrize("step", [0, 1, 4])
 @pytest.mark.parametrize("configured", ["high", "low", "max", "none"])
-def test_explicit_config_drives_effort_without_step_downgrade(trigger, chat_type, step, configured):
-    ctx = _ctx(trigger_type=trigger, chat_type=chat_type)
+def test_explicit_config_drives_effort_without_step_downgrade(configured):
+    # One test per configured level; keep the trigger/step matrix inside so pytest does not
+    # collect 48 identical-looking cases for a function that simply honours the explicit knob.
     msgs = _user("【近期对话】\n[#3 14:39] 老王: https://example.com/a")
     config = _cfg(planner=configured)
-    assert planner_step_effort(ctx, step, msgs, config=config) == configured
+    for trigger, chat_type in (
+        ("at_mention", "group"), ("private_dm", "private"),
+        ("web_chat", "web"), ("heartflow_tick", "group"),
+    ):
+        ctx = _ctx(trigger_type=trigger, chat_type=chat_type)
+        for step in (0, 1, 4):
+            assert planner_step_effort(ctx, step, msgs, config=config) == configured, (trigger, chat_type, step)
 
 
 @pytest.mark.parametrize(

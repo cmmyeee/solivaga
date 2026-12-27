@@ -10,7 +10,7 @@ from app.db.sqlite import to_search_tokens
 from app.memory.compaction import select_kv_stable_tail_start
 from app.memory.indexer import clip_memory_summary
 from app.memory.person_store import clean_person_aliases
-from app.memory.scopes import scope_is_private, scope_is_public_thread
+from app.memory.scopes import scope_is_group, scope_is_private, scope_is_public_thread
 from app.schemas import format_time_gap
 from .prompt_types import PromptRuntimeEnv, TurnPromptInput
 from .prompt_static import (
@@ -74,6 +74,8 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     bot_exchange_turns = window.bot_exchange_turns
     hot_msg_index_map = hot.hot_msg_index_map
     hot_retained_image_ids = hot.hot_retained_image_ids
+    planner_supports_vision = prompt.planner_supports_vision
+    is_owner_context = prompt.is_owner_context
     channel_style_hint = channel_hints.channel_style_hint
     thread_context = window.thread_context
     skill_index = channel_hints.skill_index
@@ -224,6 +226,11 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     )
     cache = image_cache if image_cache is not None else env.image_cache
     ordered_tail_imgs: list[str] = list(focus_imgs.ids)
+    # 纯文本主脑收不到 image_url（gateway 会把它压成“已省略图片”），因此不要
+    # 生成声称“已附原图”的提示，也不要把 ID 算进 attached，免得 vision_read 被
+    # already_attached 误拦。焦点消息里的 #img_xxx 仍保留，模型可主动调用 vision_read。
+    if not planner_supports_vision:
+        ordered_tail_imgs = []
 
     live_media_parts: list[dict[str, Any]] = []
     attached_ids: set[str] = set()
@@ -671,11 +678,18 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
 
     # P2A 内在意识流：只进 <context>，绝不碰 <history>（KV-Cache 前缀一个字节都不变）；
     # 群聊与公开广场（B站评论等）均不注入 day_stream，防止群聊余温/视频记录越域进入公开评论区。
-    ds_block = (
-        ""
-        if (is_hot_delta or stream.chat_type in ("group", "public_thread") or scope_is_public_thread(stream.stream_id))
-        else day_stream_block(env.day_stream)
-    )
+    ds_block = ""
+    if not (is_hot_delta or stream.chat_type in ("group", "public_thread") or scope_is_public_thread(stream.stream_id)):
+        ds_filter = None
+        if (
+            stream.chat_type == "private"
+            and not is_owner_context
+            and bool(getattr(config.app.memory, "strict_group_privacy", False))
+        ):
+            # 严格群隐私下，A 群产生的 day_stream 余温不能跑到非主人的 B 私聊里；
+            # 主人私聊与 Web 保留完整意识流余温，避免同一大脑在群聊与主人私聊之间割裂。
+            ds_filter = lambda src: not scope_is_group(src)
+        ds_block = day_stream_block(env.day_stream, source_filter=ds_filter)
     if ds_block:
         blocks.append(ds_block)
 

@@ -483,6 +483,7 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
                 ["tasklist", "/FI", "IMAGENAME eq QQ.exe"],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=2,
             )
             qq_running = "QQ.exe" in (proc.stdout or "")

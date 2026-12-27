@@ -134,9 +134,9 @@ class TurnCompletionMixin:
         _commit_hot_turn = commit_hot_turn
         _apply_mood_now = apply_mood_now
         _invalidate_hot_on_abort = invalidate_hot_on_abort
-        # Release stream turn lock before expressor rewrite / typing delays / outbound send,
-        # while keeping _active_chat_turns / _urgent_Waiters active until delivery completes
-        # so autonomy / consolidation cannot barge in mid-delivery.
+        # The caller holds the per-stream turn lock through final delivery/commit, so a
+        # second turn cannot plan from a hot-session snapshot that is about to be committed.
+        # The separate send lock still serializes outbound delivery with autonomy/proactive sends.
         async with self._get_stream_lock(self._stream_send_locks, stream_id):
             # 撤回兜底（含强触发 @ / 私聊）：若主脑思考期间唯一触发消息已被对方撤回，放弃发出避免对着已撤回消息尴尬回复
             if stream.platform != "web":

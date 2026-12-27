@@ -37,7 +37,6 @@ class _StaticRouter:
 # =====================================================================
 # P1-01 & P1-03: 全局 PR 门禁（堵死 self_model_edit / apply_deltas / trigger 隐私泄露）
 # =====================================================================
-@pytest.mark.asyncio
 async def test_p1_01_and_p1_03_pr_gate_blocks_direct_writes_and_trigger_leak(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.start()
@@ -135,7 +134,6 @@ async def test_p1_01_and_p1_03_pr_gate_blocks_direct_writes_and_trigger_leak(tmp
 # =====================================================================
 # P1-02: public_square 3 条外溢路径（short_gist / day_stream / V1 profile.md）全封堵
 # =====================================================================
-@pytest.mark.asyncio
 async def test_p1_02_public_square_blocks_short_gist_day_stream_and_v1_profile_fallback(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.start()
@@ -237,7 +235,6 @@ async def test_p1_02_public_square_blocks_short_gist_day_stream_and_v1_profile_f
 # =====================================================================
 # P2-1 & P2-2: Critic fail-closed / 严格布尔 / 仅人类证据 / 禁止绕过与重批被拒提案
 # =====================================================================
-@pytest.mark.asyncio
 async def test_p2_01_and_p2_02_critic_fail_closed_human_evidence_and_no_api_bypass(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.start()
@@ -331,7 +328,6 @@ async def test_p2_01_and_p2_02_critic_fail_closed_human_evidence_and_no_api_bypa
 # =====================================================================
 # P2-3, P2-4, P2-5, P2-11 & P3 SkillStore: MCP 净化/环境变量/防碰撞 + Registry + SkillStore
 # =====================================================================
-@pytest.mark.asyncio
 async def test_p2_mcp_sanitization_env_collision_registry_tier_and_skill_tiers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.db.connect()
@@ -395,7 +391,6 @@ async def test_p2_mcp_sanitization_env_collision_registry_tier_and_skill_tiers(t
 # =====================================================================
 # P2-6, P2-7, P2-8: B站出站私信白名单 + 审阅箱防并发重发/禁发已丢弃 + supports_proactive
 # =====================================================================
-@pytest.mark.asyncio
 async def test_p2_06_07_08_bilibili_dm_whitelist_outbox_atomic_and_proactive_filter(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.db.connect()

@@ -54,7 +54,6 @@ def _make_cfg(tmp_path: Path, *, with_deepseek: bool = True) -> ConfigManager:
     return cfg
 
 
-@pytest.mark.asyncio
 async def test_image_search_local_id_privacy_and_deepseek_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     cfg = _make_cfg(tmp_path, with_deepseek=True)
     fw = ContentFirewall(cfg)
@@ -232,7 +231,6 @@ def test_visual_cheatsheet_removed_from_prompts_and_tools(tmp_path: Path):
     assert "图鉴指纹命中" not in joined
 
 
-@pytest.mark.asyncio
 async def test_hot_delta_recall_blocks_cross_group_hyw_snowball(tmp_path: Path):
     cfg = _make_cfg(tmp_path, with_deepseek=True)
     db = Database(tmp_path / "b.sqlite")
@@ -316,7 +314,6 @@ async def test_hot_delta_recall_blocks_cross_group_hyw_snowball(tmp_path: Path):
         await db.close()
 
 
-@pytest.mark.asyncio
 async def test_memory_evidence_picks_query_aligned_quotes_beyond_first_three(tmp_path: Path):
     cfg = _make_cfg(tmp_path, with_deepseek=True)
     db = Database(tmp_path / "ev.sqlite")
@@ -411,7 +408,6 @@ async def test_memory_evidence_picks_query_aligned_quotes_beyond_first_three(tmp
         await db.close()
 
 
-@pytest.mark.asyncio
 async def test_consolidator_skips_self_monologue_and_other_bot_sticker_spam(tmp_path: Path):
     from app.memory.consolidator import MemoryConsolidator, _detect_ghost_entities, _is_other_bot_only_batch
     from app.memory.thread_cluster import _strip_pure_media_placeholders
@@ -485,7 +481,6 @@ async def test_consolidator_skips_self_monologue_and_other_bot_sticker_spam(tmp_
         await db.close()
 
 
-@pytest.mark.asyncio
 async def test_group_inferred_person_facts_stay_tentative_until_owner_confirm(tmp_path: Path):
     from app.memory.consolidator import MemoryConsolidator
 
@@ -615,7 +610,6 @@ def test_will_continue_hot_parity_with_prepare_turn(tmp_path: Path):
     assert handover != ""
 
 
-@pytest.mark.asyncio
 async def test_vision_read_returns_search_image_hint_on_direct_attach_and_vlm(tmp_path: Path):
     from app.plugins.vision_tools import register_vision_tools
 

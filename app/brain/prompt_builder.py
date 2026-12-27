@@ -117,6 +117,8 @@ class PromptBuilder:
         bot_exchange_turns: int = 0,
         hot_msg_index_map: dict[int, str] | None = None,
         hot_retained_image_ids: set[str] | None = None,
+        planner_supports_vision: bool = True,
+        is_owner_context: bool = False,
         channel_style_hint: str = "",
         thread_context: dict[str, Any] | None = None,
         skill_index: str = "",
@@ -140,6 +142,8 @@ class PromptBuilder:
                 hot_last_mood_sig=hot_last_mood_sig, focus_is_bot=focus_is_bot,
                 bot_exchange_turns=bot_exchange_turns, hot_msg_index_map=hot_msg_index_map, channel_style_hint=channel_style_hint,
                 hot_retained_image_ids=hot_retained_image_ids,
+                planner_supports_vision=planner_supports_vision,
+                is_owner_context=is_owner_context,
                 thread_context=thread_context, skill_index=skill_index,
             )
         )

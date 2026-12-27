@@ -4,8 +4,6 @@ import asyncio
 import time
 from pathlib import Path
 
-import pytest
-
 from app.adapters.qq_onebot.client import QQOneBotAdapter
 from app.brain.planner import CognitivePlanner
 from app.brain.prompt_builder import _collapse_bot_template_spam
@@ -35,7 +33,6 @@ class _FixedRouter:
         return LLMResponse(content=self._content)
 
 
-@pytest.mark.asyncio
 async def test_planner_preserves_up_to_4_bubbles_and_web_keeps_all_4(tmp_path: Path):
     cm = ConfigManager(tmp_path)
     payload = "第一句引子\n第二句实验做法\n第三句核心结论\n第四句简短感想"
@@ -57,7 +54,6 @@ async def test_planner_preserves_up_to_4_bubbles_and_web_keeps_all_4(tmp_path: P
     assert "第三句核心结论" in merged_grp[1] and "第四句简短感想" in merged_grp[1]
 
 
-@pytest.mark.asyncio
 async def test_onebot_recall_marks_passive_notice_and_still_erases_original(tmp_path: Path):
     (tmp_path / "config").mkdir(parents=True, exist_ok=True)
     (tmp_path / "config" / "persona.md").write_text("我是 SoulBot。", encoding="utf-8")
@@ -161,7 +157,6 @@ def test_collapse_bot_template_spam_folds_only_non_tail_spam_preserves_chat():
     assert any(m["content_text"] == "吾觉得吃面不错" for m in out)
 
 
-@pytest.mark.asyncio
 async def test_indexer_knowledge_dedup_and_zombie_penalty(tmp_path: Path):
     db = Database(tmp_path / "test.sqlite")
     await db.connect()

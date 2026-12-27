@@ -5,8 +5,6 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from app.plugins.memory_tools import register_memory_tools
 from app.plugins.memory_tools.common import build_env
 from app.plugins.registry import ToolContext, ToolRegistry
@@ -112,7 +110,6 @@ def test_context_filter_truth_table_and_public_square_fail_closed():
     assert [x["function"]["name"] for x in openai] == avail
 
 
-@pytest.mark.asyncio
 async def test_notification_callback_and_legacy_one_arg_fallback():
     calls = []
     env = build_env(config=_deps()["config"], vault=object(), indexer=object(), on_memory_mutated=lambda ids: calls.append(ids))
@@ -133,7 +130,6 @@ class _CompStub:
         return {"compacted": True, "stream_id": sid}
 
 
-@pytest.mark.asyncio
 async def test_direct_context_compact_archive_and_history_validation():
     reg = _registry(compaction=_CompStub())
     specs = {s.name: s for s in reg.list_specs()}

@@ -208,7 +208,6 @@ def test_napuketto_doctor_masks_raw_uin(tmp_path: Path, monkeypatch):
     assert mask_account("2000123456") in doc["checks"][1]["message"]
 
 
-@pytest.mark.asyncio
 async def test_3mode_qq_engine_api_and_masked_put(tmp_path: Path):
     npk_root = _make_fake_napuketto(tmp_path / "napuketto")
     rt = SoulFlowRuntime(tmp_path)
@@ -298,7 +297,6 @@ async def test_3mode_qq_engine_api_and_masked_put(tmp_path: Path):
         await rt.stop(stop_anchor=False)
 
 
-@pytest.mark.asyncio
 async def test_qq_adapter_meme_gif_uses_base64_for_napuketto_and_external(tmp_path: Path):
     rt = SoulFlowRuntime(tmp_path)
     sent_payloads: list[dict] = []
@@ -743,7 +741,6 @@ def test_napuketto_qq_artifact_outdated_warning_and_managed_isolation(
     assert doc_envs[-1].get("NAPUKETTO_QQ_FILES") == str(managed_dir)
 
 
-@pytest.mark.asyncio
 async def test_napuketto_qq_update_background_job_and_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """POST /api/qq/engine/qq-update runs `napuketto qq update` in background and auto-enables use_managed_qq."""
     import io
@@ -852,7 +849,6 @@ def test_napuketto_native_media_patch_and_kernel_reply_patch(tmp_path: Path):
     assert NapukettoService.ensure_kernel_reply_patch(npk_root) is False
 
 
-@pytest.mark.asyncio
 async def test_napuketto_ephemeral_msg_id_isolation_and_inbound_quote_image(tmp_path: Path):
     """Fix #1, #2(file://), #3a(get_msg quote+image), #5(retcode=102 reply strip), #6(group_essence + poke gid=0)."""
     from app.brain.focus_images import resolve_focus_images
@@ -1026,7 +1022,6 @@ async def test_napuketto_ephemeral_msg_id_isolation_and_inbound_quote_image(tmp_
         await rt.stop(stop_anchor=False)
 
 
-@pytest.mark.asyncio
 async def test_onebot_history_normalizes_newest_first_napuketto_order(tmp_path: Path):
     """Fix #4: qq_read_history must normalize Napuketto's newest-first array to oldest->newest."""
     from app.guard.content_firewall import ContentFirewall
@@ -1068,7 +1063,6 @@ async def test_onebot_history_normalizes_newest_first_napuketto_order(tmp_path: 
     assert [m["text"] for m in res["messages"]] == ["最旧一条", "中间一条", "最新一条"]
 
 
-@pytest.mark.asyncio
 async def test_napuketto_unified_reconcile_on_startup_and_shutdown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Unified lifecycle: stale napuketto.toml (nativeMediaPatch=false) auto-reloads on startup, and stop() shuts it down."""
     npk_root = _make_fake_napuketto(tmp_path / "napuketto")

@@ -6,8 +6,6 @@ from types import SimpleNamespace
 from typing import Any
 
 from httpx import ASGITransport, AsyncClient
-import pytest
-
 from app.brain.hot_session import (
     HotSessionManager,
     hash_system_prompt,
@@ -364,7 +362,6 @@ def test_hot_delta_prompt_skips_duplicate_image_when_already_retained(tmp_path: 
     assert meta2["attached_image_ids"] == [iid]
 
 
-@pytest.mark.asyncio
 async def test_hot_session_end_to_end_retains_image_and_skips_duplicate_vision_read(tmp_path: Path):
     import io
     from PIL import Image
@@ -651,7 +648,6 @@ def test_hot_session_micro_compaction_rollover_and_idle_expiry():
     assert handover3 == ""
 
 
-@pytest.mark.asyncio
 async def test_hot_session_end_to_end_continuity_and_toggle(tmp_path):
     rt = SoulFlowRuntime(tmp_path)
     await rt.start()
@@ -818,7 +814,6 @@ async def test_hot_session_end_to_end_continuity_and_toggle(tmp_path):
         await rt.stop()
 
 
-@pytest.mark.asyncio
 async def test_planner_cot_exhaustion_rescue_and_delta_slimming(tmp_path: Path):
     """Verify:
     1. Planner rescues empty content when reasoning_content exhausts max_tokens (no silent vanishing).
@@ -1030,7 +1025,6 @@ async def test_planner_cot_exhaustion_rescue_and_delta_slimming(tmp_path: Path):
         await rt.stop()
 
 
-@pytest.mark.asyncio
 async def test_autonomous_bot_tagging_and_person_impression_revision(tmp_path: Path):
     """Verify:
     1. Planner's person_note_update can self-mark/unmark bots (with safety guards against owner/friends)
@@ -1198,7 +1192,6 @@ async def test_autonomous_bot_tagging_and_person_impression_revision(tmp_path: P
         await rt.stop()
 
 
-@pytest.mark.asyncio
 async def test_edge_case_hardening_img_stub_concurrency_recall_and_cooldown(tmp_path: Path):
     """Verify:
     1. Downgraded hot-session image stubs preserve #img_xxx ID for future vision_read.
@@ -1334,7 +1327,6 @@ async def test_edge_case_hardening_img_stub_concurrency_recall_and_cooldown(tmp_
         await rt.stop()
 
 
-@pytest.mark.asyncio
 async def test_offline_quote_seq_guard_mood_timing_vision_fastpath_and_delta_purity(tmp_path: Path):
     """Verify:
     1. Offline quote with explicit seq missing from local DB never mismatches yesterday's image.
@@ -1531,7 +1523,6 @@ async def test_offline_quote_seq_guard_mood_timing_vision_fastpath_and_delta_pur
         await rt.stop()
 
 
-@pytest.mark.asyncio
 async def test_consolidator_person_fact_revision_syncs_v2_without_crashing(tmp_path):
     """Model-issued fact revisions must reach V2 person_facts with the event's visibility.
 
@@ -1666,7 +1657,6 @@ def test_hot_session_mid_turn_invalidation_never_resurrects_delta_only_window():
     assert mgr.get("qq:group:race").messages[1]["content"] == "<history>fresh cold context</history>"
 
 
-@pytest.mark.asyncio
 async def test_person_fact_revisions_stay_coherent_across_scopes_and_keep_old_fact_on_rejected_replace(tmp_path):
     rt = SoulFlowRuntime(tmp_path / "rt_fact_scope")
     await rt.start()
@@ -1817,7 +1807,6 @@ def test_bot_template_heuristic_ignores_quoted_bot_text():
     assert looks_like_bot_template_message("我先发/你看下这个链接") is False
 
 
-@pytest.mark.asyncio
 async def test_planner_defaults_quote_to_focus_message_when_model_omits_reply_id(tmp_path):
     """Structured Planner JSON omitted reply_to_msg_id and QQ replies lost their quote."""
     from app.brain.planner import CognitivePlanner

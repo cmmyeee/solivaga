@@ -61,6 +61,9 @@ class CachedImage:
     n_frames: int = 1
     duration_sec: float = 0.0
     stream_ids: list[str] = field(default_factory=list)
+    # 同字节图片被多条消息/多个窗口引用时，不能只记最后一个 msg_id：否则撤回旧消息
+    # 找不到图、撤回新消息又会误删仍在别处使用的图。这里保留每条消息到窗口的引用。
+    message_refs: dict[str, str] = field(default_factory=dict)
 
     def visible_in_stream(self, target_stream_id: str) -> bool:
         """同图（同 sha256）在多窗口先后出现时，每个曾出现过的窗口都可见，未出现过的群仍严格隔离。"""
@@ -110,9 +113,23 @@ class ImageCache:
                 continue
             try:
                 raw_sid = str(row.get("stream_id") or "")
+                raw_msg = str(row.get("msg_id") or "")
+                raw_refs = row.get("message_refs")
+                message_refs: dict[str, str] = {}
+                if isinstance(raw_refs, dict):
+                    for mid, sid in raw_refs.items():
+                        key = str(mid or "").strip()
+                        if key:
+                            message_refs[key] = str(sid or "").strip()
+                if not message_refs and raw_msg:
+                    message_refs[raw_msg] = raw_sid
                 raw_sids = [str(x).strip() for x in (row.get("stream_ids") or []) if str(x).strip()]
                 if raw_sid and raw_sid not in raw_sids:
                     raw_sids.append(raw_sid)
+                if message_refs:
+                    # 旧索引没有引用映射；迁移时以可证明的 msg_id→stream_id 为准，
+                    # 不把上一版追加过的全部 stream_ids 当成永久授权。
+                    raw_sids = list(dict.fromkeys(s for s in message_refs.values() if s))
                 items[str(row["image_id"])] = CachedImage(
                     image_id=str(row["image_id"]),
                     filename=str(row["filename"]),
@@ -121,7 +138,7 @@ class ImageCache:
                     stream_id=raw_sid,
                     platform=str(row.get("platform") or ""),
                     chat_type=str(row.get("chat_type") or ""),
-                    msg_id=str(row.get("msg_id") or ""),
+                    msg_id=raw_msg,
                     summary="" if is_placeholder_summary(row.get("summary")) else str(row.get("summary") or "").strip()[:_SUMMARY_MAX_CHARS],
                     width=int(row.get("width") or 0),
                     height=int(row.get("height") or 0),
@@ -131,6 +148,7 @@ class ImageCache:
                     n_frames=max(1, int(row.get("n_frames") or 1)),
                     duration_sec=float(row.get("duration_sec") or 0.0),
                     stream_ids=raw_sids,
+                    message_refs=message_refs,
                 )
             except Exception:
                 continue
@@ -222,12 +240,32 @@ class ImageCache:
         existing = self._items.get(image_id)
         if existing is not None and (self.root / existing.filename).is_file():
             changed = False
-            if existing.stream_id and existing.stream_id not in existing.stream_ids:
-                existing.stream_ids.append(existing.stream_id)
-                changed = True
-            if stream_id and stream_id not in existing.stream_ids:
-                existing.stream_ids.append(stream_id)
-                changed = True
+            if msg_id:
+                target = str(msg_id).strip()
+                aliases = {target, target[3:] if target.startswith("ob_") else f"ob_{target}"}
+                ref_key = next((k for k in existing.message_refs if k in aliases), None)
+                ref_sid = str(stream_id or existing.stream_id or "")
+                if ref_key is None:
+                    existing.message_refs[target] = ref_sid
+                    changed = True
+                elif ref_sid and existing.message_refs.get(ref_key) != ref_sid:
+                    existing.message_refs[ref_key] = ref_sid
+                    changed = True
+            if existing.message_refs:
+                merged_sids = list(dict.fromkeys(s for s in existing.message_refs.values() if s))
+                if merged_sids != existing.stream_ids:
+                    existing.stream_ids = merged_sids
+                    changed = True
+                if stream_id and stream_id not in existing.stream_ids:
+                    existing.stream_ids.append(stream_id)
+                    changed = True
+            else:
+                if existing.stream_id and existing.stream_id not in existing.stream_ids:
+                    existing.stream_ids.append(existing.stream_id)
+                    changed = True
+                if stream_id and stream_id not in existing.stream_ids:
+                    existing.stream_ids.append(stream_id)
+                    changed = True
             existing.stream_id = stream_id or existing.stream_id
             existing.msg_id = msg_id or existing.msg_id
             if media_kind and existing.media_kind == "image":
@@ -309,6 +347,7 @@ class ImageCache:
             n_frames=max(1, nf),
             duration_sec=max(0.0, dur),
             stream_ids=[stream_id] if stream_id else [],
+            message_refs=({str(msg_id).strip(): stream_id} if str(msg_id or "").strip() else {}),
         )
         self._items[image_id] = rec
         self._prune()
@@ -326,7 +365,8 @@ class ImageCache:
         cands = {target, target[3:] if target.startswith("ob_") else f"ob_{target}"}
         out: list[CachedImage] = []
         for rec in self._items.values():
-            if str(rec.msg_id or "").strip() in cands and (self.root / rec.filename).is_file():
+            ref_keys = rec.message_refs.keys() if rec.message_refs else {str(rec.msg_id or "").strip()}
+            if any(str(k).strip() in cands for k in ref_keys) and (self.root / rec.filename).is_file():
                 out.append(rec)
         out.sort(key=lambda r: r.created_at)
         return out
@@ -365,17 +405,32 @@ class ImageCache:
             return 0
         cands = {target, target[3:] if target.startswith("ob_") else f"ob_{target}"}
         removed = 0
+        changed = False
         for iid, rec in list(self._items.items()):
-            if str(rec.msg_id or "").strip() in cands:
-                self._items.pop(iid, None)
-                for pk in [k for k in self._prepared if k[0] == iid]:
-                    self._prepared.pop(pk, None)
-                try:
-                    (self.root / rec.filename).unlink(missing_ok=True)
-                except Exception:
-                    pass
-                removed += 1
-        if removed:
+            if rec.message_refs:
+                to_drop = [k for k in rec.message_refs if str(k).strip() in cands]
+                if not to_drop:
+                    continue
+                for key in to_drop:
+                    rec.message_refs.pop(key, None)
+                changed = True
+                if rec.message_refs:
+                    # 删除这一条引用，但另外窗口仍在用的原图必须保持可用。
+                    rec.stream_ids = list(dict.fromkeys(s for s in rec.message_refs.values() if s))
+                    rec.stream_id = rec.stream_ids[-1] if rec.stream_ids else ""
+                    rec.msg_id = next(reversed(rec.message_refs))
+                    continue
+            elif str(rec.msg_id or "").strip() not in cands:
+                continue
+            self._items.pop(iid, None)
+            for pk in [k for k in self._prepared if k[0] == iid]:
+                self._prepared.pop(pk, None)
+            try:
+                (self.root / rec.filename).unlink(missing_ok=True)
+            except Exception:
+                pass
+            removed += 1
+        if removed or changed:
             self._save_index()
         return removed
 

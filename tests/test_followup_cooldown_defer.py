@@ -24,7 +24,6 @@ def test_followup_debounce_delay_extends_past_cooldown():
     assert followup_debounce_delay(base, now_ms=5_000, last_followup_spoke_at=4_000, min_gap_sec=0) == base
 
 
-@pytest.mark.asyncio
 async def test_followup_inside_cooldown_is_scheduled_not_dropped(tmp_path):
     """刚回完 followup，冷却窗口内有人接话：仍要排一个防抖回合，不能像旧逻辑那样直接 silent drop。"""
     rt = SoulFlowRuntime(tmp_path / "rt_fu_cd")

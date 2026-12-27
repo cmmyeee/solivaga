@@ -5,8 +5,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from PIL import Image
-import pytest
-
 from app.brain.hot_session import HotSessionManager, hash_system_prompt
 from app.brain.planner_tools import resolve_tool_schemas
 from app.brain.prompt_builder import PromptBuilder
@@ -160,7 +158,6 @@ def test_hot_session_stale_cache_rollover_and_commit_time_tool_compaction() -> N
     assert "刚滚动换窗" in h_stale
 
 
-@pytest.mark.asyncio
 async def test_vision_read_caps_reattached_tool_image_pixels(tmp_path: Path) -> None:
     cfg = ConfigManager(tmp_path)
     icache = ImageCache(tmp_path / "img_cache")

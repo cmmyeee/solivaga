@@ -106,7 +106,6 @@ def test_onebot_blocks_arbitrary_local_media_read(tmp_path: Path, monkeypatch: p
     assert client._is_allowed_local_media_path(allowed_img.with_suffix(".yaml"), {".png"}, 1024 * 1024) is False
 
 
-@pytest.mark.asyncio
 async def test_registry_execute_enforces_context_filter() -> None:
     reg = ToolRegistry()
     reg.register(
@@ -123,7 +122,6 @@ async def test_registry_execute_enforces_context_filter() -> None:
     assert res["ok"] is False
 
 
-@pytest.mark.asyncio
 async def test_memory_open_blocks_diaries_self_persons_and_upper_owner_artifacts(tmp_path: Path) -> None:
     cfg = _make_cfg(tmp_path)
     db = Database(tmp_path / "brain.sqlite")
@@ -159,7 +157,6 @@ async def test_memory_open_blocks_diaries_self_persons_and_upper_owner_artifacts
         await db.close()
 
 
-@pytest.mark.asyncio
 async def test_memory_forget_blocks_non_owner_note_and_pattern_delete(tmp_path: Path) -> None:
     cfg = _make_cfg(tmp_path)
     db = Database(tmp_path / "brain.sqlite")
@@ -189,7 +186,6 @@ async def test_memory_forget_blocks_non_owner_note_and_pattern_delete(tmp_path: 
         await db.close()
 
 
-@pytest.mark.asyncio
 async def test_list_active_slots_filters_private_facts_from_group(tmp_path: Path) -> None:
     db = Database(tmp_path / "brain.sqlite")
     await db.connect()
@@ -224,7 +220,6 @@ async def test_list_active_slots_filters_private_facts_from_group(tmp_path: Path
         await db.close()
 
 
-@pytest.mark.asyncio
 async def test_rel_state_cold_drop_does_not_add_friction(tmp_path: Path) -> None:
     db = Database(tmp_path / "brain.sqlite")
     await db.connect()
@@ -246,7 +241,6 @@ async def test_rel_state_cold_drop_does_not_add_friction(tmp_path: Path) -> None
         await db.close()
 
 
-@pytest.mark.asyncio
 async def test_planner_plain_mood_and_non_overflow_400(tmp_path: Path) -> None:
     cfg = _make_cfg(tmp_path)
     reg = ToolRegistry()

@@ -76,11 +76,8 @@ class SelfReflectionEngine:
         if self.db is None:
             return []
         private_only = str(scope or "public").strip().lower() == "private"
-        strict_priv = bool(
-            self.config is not None
-            and getattr(getattr(self.config, "app", None), "memory", None)
-            and getattr(self.config.app.memory, "strict_group_privacy", True)
-        )
+        _mem_cfg = getattr(getattr(self.config, "app", None), "memory", None)
+        strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", True)) if _mem_cfg is not None else True
         # 公开广场评论区（*:comment:* / *:thread:*）禁止直接驱动核心自我复盘，防止被路人带偏 SELF.md；
         # 仅在严格群隐私模式下把 web 主窗口划入 private 通道，宽松模式下保留网页直聊对自我认知的连续校准。
         if private_only:
@@ -306,11 +303,8 @@ class SelfReflectionEngine:
         notes: list[dict[str, Any]] = []
         if self.self_notes_store is not None and hasattr(self.self_notes_store, "list_active"):
             try:
-                strict_priv = bool(
-                    self.config is not None
-                    and getattr(getattr(self.config, "app", None), "memory", None)
-                    and getattr(self.config.app.memory, "strict_group_privacy", True)
-                )
+                _mem_cfg = getattr(getattr(self.config, "app", None), "memory", None)
+                strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", True)) if _mem_cfg is not None else True
                 notes = [
                     n
                     for n in (await self.self_notes_store.list_active(limit=20))

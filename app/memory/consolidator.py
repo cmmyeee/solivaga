@@ -856,10 +856,8 @@ class MemoryConsolidator(ThreadClusterMixin):
             )
             cand_gist = str(upd.get("short_gist") or "").strip()
             cand_upd = str(upd.get("short_gist_update") or "").strip()
-            strict_priv = bool(
-                getattr(getattr(getattr(self, "config", None), "app", None), "memory", None)
-                and getattr(self.config.app.memory, "strict_group_privacy", True)
-            )
+            _mem_cfg = getattr(getattr(getattr(self, "config", None), "app", None), "memory", None)
+            strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", True)) if _mem_cfg is not None else True
             if strict_priv and chat_type in ("private", "web"):
                 # 严格群隐私模式下，short_gist 作为跨窗口共享的轨 A 关系底色，不接收私聊/Web 私域细节；
                 # 关闭严格群隐私时放行更新，避免长期只用私聊或网页端时人物印象永久空白不同步。

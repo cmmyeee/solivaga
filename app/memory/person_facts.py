@@ -849,14 +849,18 @@ class PersonFactsMixin:
             chosen_cat = str(targets[0]["category"]) if targets else (mapped_cat or "preference")
             chosen_slot = str(targets[0]["slot_key"]) if targets else (mapped_slot or "interest")
             # 仅同步同一 (category, slot_key) 下的各可见域副本（不跨槽位批量覆盖）：
-            # 私有/owner_only identity 事实保持原可见域不扩域；非私有的群聊/公开 identity 修订与 upsert_fact 一致保持 global 同步。
+            # 私有/owner_only identity 事实保持原可见域不扩域；非私有的群聊/公开 identity 修订按槽位与 upsert_fact 一致归一为 global，
+            # 保证 updated_scopes 返回值与 SQLite 实际落库域严格一致。
             new_scopes = list(dict.fromkeys(str(r["visibility"]) for r in targets if r.get("visibility")))
-            if chosen_cat == "identity" and new_scopes and not any(
-                s.startswith("private:") or s == "owner_only" for s in new_scopes
-            ):
-                new_scopes = ["global"]
             if not new_scopes:
                 new_scopes = [normalize_visibility(visibility)]
+            if chosen_cat == "identity":
+                new_scopes = list(
+                    dict.fromkeys(
+                        s if (s.startswith("private:") or s == "owner_only") else "global"
+                        for s in new_scopes
+                    )
+                )
             # Insert/validate first, retire old rows only after a replacement really exists.
             new_ids: list[str] = []
             for scope_vis in new_scopes:

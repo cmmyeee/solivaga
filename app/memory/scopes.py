@@ -155,9 +155,9 @@ def visibility_clause(
     if ctype == "group" or scope_is_group(sid):
         if strict_group:
             return "(visibility = 'global' OR visibility = ?)", [f"stream:{sid}"]
-        # strict=0：允许跨群公共话题互通，但 private:*/owner_only/web 一律不可见
+        # strict=0：允许跨群与网页主窗口记忆互通，但 private:*/owner_only 一律不可见，公开广场仍硬锁 global
         return (
-            f"(visibility = 'global' OR visibility = ? OR visibility LIKE '{GROUP_STREAM_LIKE}')",
+            f"(visibility = 'global' OR visibility = ? OR visibility LIKE '{GROUP_STREAM_LIKE}' OR visibility LIKE 'stream:web:%')",
             [f"stream:{sid}"],
         )
 

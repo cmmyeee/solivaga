@@ -684,7 +684,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
         if (
             stream.chat_type == "private"
             and not is_owner_context
-            and bool(getattr(config.app.memory, "strict_group_privacy", False))
+            and bool(getattr(config.app.memory, "strict_group_privacy", True))
         ):
             # 严格群隐私下，A 群产生的 day_stream 余温不能跑到非主人的 B 私聊里；
             # 主人私聊与 Web 保留完整意识流余温，避免同一大脑在群聊与主人私聊之间割裂。

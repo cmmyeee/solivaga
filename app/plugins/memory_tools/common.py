@@ -226,9 +226,13 @@ def build_env(
         if vis.startswith("stream:"):
             if vis == f"stream:{ctx.stream_id}":
                 return True
-            from app.memory.scopes import scope_is_group
+            from app.memory.scopes import scope_is_group, scope_is_web
 
-            return bool(not strict_group and ctx.chat_type == "group" and scope_is_group(vis[7:]))
+            return bool(
+                not strict_group
+                and ctx.chat_type == "group"
+                and (scope_is_group(vis[7:]) or scope_is_web(vis[7:]))
+            )
         return True
 
     def _legacy_visible_here(

@@ -56,19 +56,38 @@ async def test_web_remember_episode_stays_owner_only_and_is_not_group_recallable
         )
         assert any(m.memory_id == res["memory_id"] for m in owner_bundle.memories)
 
-        # Relaxed mode (strict_group_privacy=False) keeps web remembered episodes synced to groups.
+        # Relaxed mode (strict_group_privacy=False) keeps web remembered episodes synced to groups
+        # while still isolating them from public_square (Bilibili comments).
         rt.config.app.memory.strict_group_privacy = False
         res_lax = await rt.tools.execute(
             "remember",
             {"pool": "episode", "content": "网页里聊到最近新出的显卡评测", "reason": "跨窗口同步"},
             ctx,
         )
-        assert res_lax["ok"] is True and res_lax["visibility"] == "global"
+        assert res_lax["ok"] is True and res_lax["visibility"] == "stream:web:main"
         group_lax = await rt.recall.gather(
-            chat_type="group", participant_ids=[], query_text="显卡评测", stream_id="qq:group:1",
+            chat_type="group", participant_ids=[], query_text="最近新出的显卡评测", stream_id="qq:group:1",
             peer_pid="", is_owner_context=False,
         )
         assert any(m.memory_id == res_lax["memory_id"] for m in group_lax.memories)
+        pub_lax = await rt.recall.gather(
+            chat_type="public_thread", participant_ids=[], query_text="最近新出的显卡评测",
+            stream_id="bilibili:comment:1:999:11", peer_pid="", is_owner_context=True,
+        )
+        assert all(m.memory_id != res_lax["memory_id"] for m in pub_lax.memories)
+        # Non-owner private DM (even in lax mode) must not recall owner web console episodes.
+        dm_lax = await rt.recall.gather(
+            chat_type="private", participant_ids=[], query_text="最近新出的显卡评测",
+            stream_id="qq:private:22222", peer_pid="p_guest", is_owner_context=False,
+        )
+        assert all(m.memory_id != res_lax["memory_id"] for m in dm_lax.memories)
+        # Strict mode group must also remain isolated even for the exact full phrase.
+        rt.config.app.memory.strict_group_privacy = True
+        group_strict = await rt.recall.gather(
+            chat_type="group", participant_ids=[], query_text="最近新出的显卡评测", stream_id="qq:group:1",
+            peer_pid="", is_owner_context=False,
+        )
+        assert all(m.memory_id != res_lax["memory_id"] for m in group_strict.memories)
     finally:
         await rt.stop()
 
@@ -265,6 +284,17 @@ async def test_private_identity_fact_revision_does_not_escalate_to_global(tmp_pa
             new_text="群里说自己转去读设计系了", visibility="stream:qq:group:1", source_stream="qq:group:1",
         )
         assert pub_res["ok"] is True and pub_res["updated_scopes"] == ["global"]
+
+        # Empty-target replace on a group identity fact also returns canonical ['global'] matching DB.
+        new_pub = await rt.persons.revise_v2_fact(
+            person.person_id, action="replace", fact_tag="身份", old_match="不存在的旧词",
+            new_text="群里新提到自己是摄影社成员", visibility="stream:qq:group:1", source_stream="qq:group:1",
+        )
+        assert new_pub["ok"] is True and new_pub["updated_scopes"] == ["global"]
+        db_row = await rt.db.fetchone(
+            "SELECT visibility FROM person_facts WHERE fact_id = ?", (new_pub["fact_id"],)
+        )
+        assert db_row == {"visibility": "global"}
     finally:
         await rt.stop()
 

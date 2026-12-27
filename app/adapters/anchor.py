@@ -68,6 +68,7 @@ def _pid_alive(pid: int) -> bool:
             ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=4,
         ).stdout
         return str(pid) in (out or "")
@@ -594,6 +595,7 @@ class AnchorService:
                 ["tasklist", "/FI", "IMAGENAME eq QQ.exe", "/FO", "CSV", "/NH"],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=8,
             ).stdout
         except Exception:
@@ -613,6 +615,7 @@ class AnchorService:
                 ["taskkill", "/F", "/T", "/IM", "QQ.exe"],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=15,
             )
         except Exception:

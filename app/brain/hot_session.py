@@ -16,6 +16,8 @@ _IMAGE_STUB_TEXT = "[历史附图已看过，为省流此处略去原图]"
 _TOOL_IMG_STUB_TEXT = "[历史工具附图已看过，此处略去原图]"
 _TOOL_NAME_RE = re.compile(r"<<UNTRUSTED_TOOL_DATA\s+name=([^\s>]+)>>")
 _IMG_ID_RE = re.compile(r"#(img_[0-9a-f]{8,16})")
+_MAX_RETAINED_IMAGE_URL_CHARS = 600_000
+_MAX_RETAINED_MSG_IMAGE_CHARS = 1_600_000
 
 
 def hash_system_prompt(system_content: str) -> str:
@@ -66,15 +68,65 @@ def _lookup_image_summary(image_id: str, lookup: Callable[[str], str] | Mapping[
     return text
 
 
+def _count_image_url_parts(msg: dict[str, Any]) -> int:
+    content = msg.get("content")
+    if not isinstance(content, list):
+        return 0
+    count = 0
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") != "image_url":
+            continue
+        image = part.get("image_url")
+        if isinstance(image, dict) and str(image.get("url") or "").strip():
+            count += 1
+    return count
+
+
+def _images_within_retain_byte_budget(msg: dict[str, Any]) -> bool:
+    """Whether a user message is safe to keep natively in the hot-window history."""
+    if msg.get("role") != "user" or not isinstance(msg.get("content"), list):
+        return False
+    total = 0
+    valid = 0
+    for part in msg["content"]:
+        if not isinstance(part, dict) or part.get("type") != "image_url":
+            continue
+        image = part.get("image_url")
+        url = str(image.get("url") or "").strip() if isinstance(image, dict) else ""
+        if not url or len(url) > _MAX_RETAINED_IMAGE_URL_CHARS:
+            return False
+        total += len(url)
+        if total > _MAX_RETAINED_MSG_IMAGE_CHARS:
+            return False
+        valid += 1
+    return valid > 0
+
+
+def _extract_image_ids_from_msg(msg: dict[str, Any]) -> list[str]:
+    content = msg.get("content")
+    if not isinstance(content, list):
+        return []
+    out: list[str] = []
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") != "text":
+            continue
+        for iid in _IMG_ID_RE.findall(str(part.get("text") or "")):
+            if iid not in out:
+                out.append(iid)
+    return out
+
+
 def sanitize_message_for_hot_history(
     msg: dict[str, Any],
     *,
     tool_commit_max_chars: int = 0,
     image_summary_lookup: Callable[[str], str] | Mapping[str, str] | None = None,
+    keep_images: bool = False,
 ) -> dict[str, Any]:
     """Normalize a committed turn message for multi-turn storage:
     1. Strip DeepSeek intra-turn `reasoning_content` (official multi-turn rule).
-    2. Downgrade base64/remote `image_url` parts to lightweight text stubs so images aren't resent every turn.
+    2. With `keep_images=True`, retain clean user `image_url` parts inside the byte budget; otherwise downgrade
+       them to lightweight text stubs so older images aren't resent every turn.
     3. Optionally compact oversized `role=tool` outputs ONCE at commit time so subsequent turns stay lean
        and never mutate earlier prefix bytes mid-session.
     4. Keep standard OpenAI/DeepSeek fields only (`role`, `content`, `tool_calls`, `tool_call_id`).
@@ -83,38 +135,61 @@ def sanitize_message_for_hot_history(
     out: dict[str, Any] = {"role": role}
     content = msg.get("content")
     if isinstance(content, list):
-        text_chunks: list[str] = []
-        had_img = False
-        seen_img_ids: list[str] = []
-        for part in content:
-            if not isinstance(part, dict):
-                continue
-            ptype = part.get("type")
-            if ptype == "text":
-                t = str(part.get("text") or "").strip()
-                if t:
-                    text_chunks.append(t)
-                    for iid in _IMG_ID_RE.findall(t):
-                        if iid not in seen_img_ids:
-                            seen_img_ids.append(iid)
-            elif ptype == "image_url":
-                had_img = True
-        if had_img:
-            if role == "tool":
-                text_chunks.append(_TOOL_IMG_STUB_TEXT)
-            elif seen_img_ids:
-                stub_items = []
-                for iid in seen_img_ids[:4]:
-                    cap = _lookup_image_summary(iid, image_summary_lookup)
-                    stub_items.append(f"#{iid}({cap})" if cap else f"#{iid}")
-                id_tag = "；".join(stub_items)
-                text_chunks.append(
-                    f"[历史附图 {id_tag} 已看过，为省流略去原图；看清小字/细节调 vision_read，"
-                    "查梗图含义/认脸/出处调 search_image（query 留空最准）]"
-                )
-            else:
-                text_chunks.append(_IMAGE_STUB_TEXT)
-        out["content"] = "\n".join(text_chunks)
+        if keep_images and role == "user" and _images_within_retain_byte_budget(msg):
+            clean_parts: list[dict[str, Any]] = []
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                ptype = part.get("type")
+                if ptype == "text":
+                    text = str(part.get("text") or "")
+                    if text:
+                        clean_parts.append({"type": "text", "text": text})
+                elif ptype == "image_url":
+                    image = part.get("image_url")
+                    if not isinstance(image, dict):
+                        continue
+                    url = str(image.get("url") or "").strip()
+                    if not url:
+                        continue
+                    clean_image: dict[str, Any] = {"url": url}
+                    if isinstance(image.get("detail"), str):
+                        clean_image["detail"] = image["detail"]
+                    clean_parts.append({"type": "image_url", "image_url": clean_image})
+            out["content"] = clean_parts or ""
+        else:
+            text_chunks: list[str] = []
+            had_img = False
+            seen_img_ids: list[str] = []
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                ptype = part.get("type")
+                if ptype == "text":
+                    t = str(part.get("text") or "").strip()
+                    if t:
+                        text_chunks.append(t)
+                        for iid in _IMG_ID_RE.findall(t):
+                            if iid not in seen_img_ids:
+                                seen_img_ids.append(iid)
+                elif ptype == "image_url":
+                    had_img = True
+            if had_img:
+                if role == "tool":
+                    text_chunks.append(_TOOL_IMG_STUB_TEXT)
+                elif seen_img_ids:
+                    stub_items = []
+                    for iid in seen_img_ids[:4]:
+                        cap = _lookup_image_summary(iid, image_summary_lookup)
+                        stub_items.append(f"#{iid}({cap})" if cap else f"#{iid}")
+                    id_tag = "；".join(stub_items)
+                    text_chunks.append(
+                        f"[历史附图 {id_tag} 已看过，为省流略去原图；看清小字/细节调 vision_read，"
+                        "查梗图含义/认脸/出处调 search_image（query 留空最准）]"
+                    )
+                else:
+                    text_chunks.append(_IMAGE_STUB_TEXT)
+            out["content"] = "\n".join(text_chunks)
     else:
         out["content"] = str(content or "")
 
@@ -176,6 +251,8 @@ class HotSessionState:
     micro_compactions: int = 0
     visual_cheatsheet_sent: bool = False
     seen_image_ids: set[str] = field(default_factory=set)
+    retained_image_count: int = 0
+    retained_image_ids: set[str] = field(default_factory=set)
     last_global_notes_sig: str = ""
     last_mood_sig: str = ""
 
@@ -414,6 +491,8 @@ class HotSessionManager:
         expected_turn_count: int | None = None,
         expected_session_id: str = "",
         image_summary_lookup: Callable[[str], str] | Mapping[str, str] | None = None,
+        attached_image_ids: list[str] | set[str] | None = None,
+        retain_images_allowed: bool = True,
     ) -> bool:
         """Commit a completed turn (`user` + `assistant/tool*` + final `assistant`) into the hot window."""
         if not self.is_enabled():
@@ -453,7 +532,32 @@ class HotSessionManager:
             self._sessions[stream_id] = sess
 
         tool_cap = int(self._cfg("hot_session_tool_commit_max_chars", 3200) or 0)
-        sess.messages.append(sanitize_message_for_hot_history(user_msg, image_summary_lookup=image_summary_lookup))
+        max_retained = max(0, int(self._cfg("hot_session_max_retained_images", 4) or 0))
+        msg_img_count = _count_image_url_parts(user_msg) if user_msg.get("role") == "user" else 0
+        can_retain_imgs = bool(
+            retain_images_allowed
+            and max_retained > 0
+            and msg_img_count > 0
+            and (sess.retained_image_count + msg_img_count) <= max_retained
+            and _images_within_retain_byte_budget(user_msg)
+        )
+        sanitized_user = sanitize_message_for_hot_history(
+            user_msg,
+            image_summary_lookup=image_summary_lookup,
+            keep_images=can_retain_imgs,
+        )
+        sess.messages.append(sanitized_user)
+        if can_retain_imgs and isinstance(sanitized_user.get("content"), list):
+            kept_cnt = _count_image_url_parts(sanitized_user)
+            if kept_cnt > 0:
+                sess.retained_image_count += kept_cnt
+                ids_to_record = (
+                    [str(x).strip() for x in attached_image_ids if str(x).strip()]
+                    if attached_image_ids is not None
+                    else _extract_image_ids_from_msg(user_msg)
+                )
+                for iid in ids_to_record:
+                    sess.retained_image_ids.add(iid)
         for m in turn_exchange:
             sess.messages.append(sanitize_message_for_hot_history(m, tool_commit_max_chars=tool_cap))
         sess.last_active_ms = now
@@ -615,6 +719,7 @@ class HotSessionManager:
                     "approx_tokens": s.approx_tokens(),
                     "idle_sec": round(max(0.0, (now - s.last_active_ms) / 1000.0), 1),
                     "micro_compactions": s.micro_compactions,
+                    "retained_images": s.retained_image_count,
                 }
             )
         return {

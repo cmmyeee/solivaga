@@ -215,6 +215,18 @@ class HeartFlowConfig(BaseModel):
     hot_session_stale_cache_min_tokens: int = 16000
     # 单条超大工具输出在回合提交入热窗口时一次性截断压缩，后续轮次不再原地改写历史（保 KV 前缀不变）。
     hot_session_tool_commit_max_chars: int = 3200
+    # 单个热窗口内最多原生保留多少张 user 原图（提交时不剥离，后续追问直接命中 KV-Cache 零延迟不失忆）；
+    # 超出配额的新图在提交当轮降级为「文字速记存根 + vision_read/search_image 提示」，绝不回改旧轮前缀；设 0 可彻底关闭保留。
+    hot_session_max_retained_images: int = 4
+
+    @field_validator("hot_session_max_retained_images", mode="before")
+    @classmethod
+    def _clamp_hot_retained_images(cls, v: Any) -> int:
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            return 4
+        return max(0, min(12, n))
 
 
 class GuardConfig(BaseModel):

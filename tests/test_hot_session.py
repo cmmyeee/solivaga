@@ -21,6 +21,19 @@ from app.schemas import DeliveryReceipt, UnifiedMessageEvent
 from app.server.api import create_app
 
 
+def _hot_image_user(image_id: str, *, text: str = "", url: str = "", detail: str | None = None) -> dict[str, Any]:
+    image: dict[str, Any] = {"url": url or "data:image/jpeg;base64,AAAA"}
+    if detail is not None:
+        image["detail"] = detail
+    return {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": text or f"看看这张图 [图片#{image_id}]"},
+            {"type": "image_url", "image_url": image},
+        ],
+    }
+
+
 def test_sanitize_strips_reasoning_and_downgrades_images():
     user_mm = {
         "role": "user",
@@ -92,8 +105,12 @@ def test_hot_session_image_stub_preserves_summary_and_dual_tool_hint():
     plain = sanitize_message_for_hot_history(user_mm)["content"]
     assert "#img_abc12345" in plain and "#img_abc12345(" not in plain
 
-    # 第二轮 commit 不得回改第一轮已提交消息（KV-Cache 前缀字节不变）
-    mgr = HotSessionManager(None)
+    # 第二轮 commit 不得回改第一轮已提交消息（KV-Cache 前缀字节不变）；关闭保留后首轮即降级
+    mgr = HotSessionManager(
+        SimpleNamespace(
+            app=SimpleNamespace(heartflow=SimpleNamespace(hot_session_max_retained_images=0))
+        )
+    )
     sys_msg = {"role": "system", "content": "sys"}
     sys_hash = hash_system_prompt("sys")
     assert mgr.commit_turn(
@@ -115,6 +132,411 @@ def test_hot_session_image_stub_preserves_summary_and_dual_tool_hint():
         now_ms=1_700_000_010_000,
     ) is True
     assert sess.messages[: len(before)] == before
+
+def test_hot_session_default_retains_four_images_then_downgrades_fifth():
+    mgr = HotSessionManager(None)
+    sys_msg = {"role": "system", "content": "sys"}
+    sys_hash = hash_system_prompt("sys")
+    now = 1_700_000_000_000
+    for i in range(1, 6):
+        iid = f"img_{i:08x}"
+        assert mgr.commit_turn(
+            "qq:group:default-cap", chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+            user_msg=_hot_image_user(iid), turn_exchange=[{"role": "assistant", "content": f"看到了{i}"}],
+            last_msg_id=f"m{i}", seen_msg_ids=[f"m{i}"], now_ms=now + i * 1000,
+        ) is True
+        sess = mgr.get("qq:group:default-cap")
+        assert sess is not None
+        user_msg = sess.messages[1 + (i - 1) * 2]
+        if i <= 4:
+            assert isinstance(user_msg["content"], list)
+            assert sess.retained_image_count == i
+        else:
+            assert isinstance(user_msg["content"], str)
+            assert "#img_00000005" in user_msg["content"]
+            assert "vision_read" in user_msg["content"] and "search_image" in user_msg["content"]
+            assert sess.retained_image_count == 4
+    assert mgr.status_dict()["sessions"][0]["retained_images"] == 4
+
+
+def test_hot_session_retains_up_to_n_user_images_and_downgrades_overflow_without_mutating_prefix():
+    cfg = SimpleNamespace(
+        app=SimpleNamespace(heartflow=SimpleNamespace(hot_session_max_retained_images=2))
+    )
+    mgr = HotSessionManager(cfg)
+    sys_msg = {"role": "system", "content": "sys"}
+    sys_hash = hash_system_prompt("sys")
+    now = 1_700_000_000_000
+    stream = "qq:group:retain2"
+
+    assert mgr.commit_turn(
+        stream, chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg=_hot_image_user("img_11111111", detail="high"),
+        turn_exchange=[{"role": "assistant", "content": "第一轮看过"}],
+        last_msg_id="m1", seen_msg_ids=["m1"], now_ms=now,
+    ) is True
+    sess = mgr.get(stream)
+    assert sess is not None
+    first = sess.messages[1]["content"]
+    assert isinstance(first, list)
+    assert first[1] == {
+        "type": "image_url",
+        "image_url": {"url": "data:image/jpeg;base64,AAAA", "detail": "high"},
+    }
+    assert sess.retained_image_count == 1
+    assert sess.retained_image_ids == {"img_11111111"}
+    first_snapshot = json.loads(json.dumps(sess.messages, ensure_ascii=False))
+
+    assert mgr.commit_turn(
+        stream, chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg=_hot_image_user("img_22222222"),
+        turn_exchange=[{"role": "assistant", "content": "第二轮也看过"}],
+        last_msg_id="m2", seen_msg_ids=["m2"], now_ms=now + 10_000,
+    ) is True
+    assert sess.retained_image_count == 2
+    assert sess.retained_image_ids == {"img_11111111", "img_22222222"}
+    assert sess.messages[1] == first_snapshot[1]
+    prefix = json.loads(json.dumps(sess.messages, ensure_ascii=False))
+
+    assert mgr.commit_turn(
+        stream, chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg=_hot_image_user("img_33333333"),
+        turn_exchange=[{"role": "assistant", "content": "第三轮降级"}],
+        last_msg_id="m3", seen_msg_ids=["m3"], now_ms=now + 20_000,
+        image_summary_lookup={"img_33333333": "第三张超配额速记"},
+    ) is True
+    assert sess.retained_image_count == 2
+    assert sess.retained_image_ids == {"img_11111111", "img_22222222"}
+    assert sess.messages[: len(prefix)] == prefix
+    overflow = sess.messages[1 + 2 * 2]
+    assert isinstance(overflow["content"], str)
+    assert "#img_33333333(第三张超配额速记)" in overflow["content"]
+    assert "vision_read" in overflow["content"] and "search_image" in overflow["content"]
+
+    assert mgr.commit_turn(
+        stream, chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg={"role": "user", "content": "工具返回的图也检查下"},
+        turn_exchange=[
+            {
+                "role": "assistant", "content": "",
+                "tool_calls": [{
+                    "id": "tc_img", "type": "function",
+                    "function": {"name": "vision_read", "arguments": "{}"},
+                }],
+            },
+            {
+                "role": "tool", "tool_call_id": "tc_img",
+                "content": [
+                    {"type": "text", "text": "ok"},
+                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+                ],
+            },
+            {"role": "assistant", "content": "工具图也看完了"},
+        ],
+        last_msg_id="m4", seen_msg_ids=["m4"], now_ms=now + 30_000,
+    ) is True
+    tool_msgs = [m for m in sess.messages if m.get("role") == "tool"]
+    assert len(tool_msgs) == 1 and isinstance(tool_msgs[0]["content"], str)
+    assert "历史工具附图已看过" in tool_msgs[0]["content"]
+    assert sess.retained_image_count == 2
+    assert all(
+        p.get("type") != "image_url"
+        for m in tool_msgs if isinstance(m.get("content"), list) for p in m["content"]
+    )
+
+    huge_url = "data:image/jpeg;base64," + ("A" * 600_000)
+    assert len(huge_url) > 600_000
+    assert mgr.commit_turn(
+        "qq:group:retain-huge", chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg=_hot_image_user("img_99999999", url=huge_url),
+        turn_exchange=[{"role": "assistant", "content": "太大的图不硬塞"}],
+        last_msg_id="mh1", seen_msg_ids=["mh1"], now_ms=now,
+    ) is True
+    huge_sess = mgr.get("qq:group:retain-huge")
+    assert huge_sess is not None and huge_sess.retained_image_count == 0 and not huge_sess.retained_image_ids
+    huge_content = huge_sess.messages[1]["content"]
+    assert isinstance(huge_content, str)
+    assert "#img_99999999" in huge_content and "data:image" not in huge_content
+
+
+def test_hot_session_text_only_planner_disables_image_retention():
+    mgr = HotSessionManager(None)
+    sys_msg = {"role": "system", "content": "sys"}
+    sys_hash = hash_system_prompt("sys")
+    assert mgr.commit_turn(
+        "qq:group:textonly", chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg=_hot_image_user("img_a1b2c3d4"),
+        turn_exchange=[{"role": "assistant", "content": "纯文本主脑"}],
+        last_msg_id="m1", seen_msg_ids=["m1"],
+        image_summary_lookup={"img_a1b2c3d4": "测试速记"},
+        retain_images_allowed=False,
+    ) is True
+    sess = mgr.get("qq:group:textonly")
+    assert sess is not None
+    assert isinstance(sess.messages[1]["content"], str)
+    assert "#img_a1b2c3d4(测试速记)" in sess.messages[1]["content"]
+    assert "vision_read" in sess.messages[1]["content"]
+    assert sess.retained_image_count == 0 and sess.retained_image_ids == set()
+    assert mgr.status_dict()["sessions"][0]["retained_images"] == 0
+
+
+def test_hot_retained_image_config_and_text_only_capability():
+    from app.brain.turn_context import planner_effective_vision
+    from app.config import HeartFlowConfig, ProviderConfig
+
+    assert HeartFlowConfig().hot_session_max_retained_images == 4
+    assert HeartFlowConfig(hot_session_max_retained_images=-2).hot_session_max_retained_images == 0
+    assert HeartFlowConfig(hot_session_max_retained_images=20).hot_session_max_retained_images == 12
+    assert HeartFlowConfig(hot_session_max_retained_images="not-a-number").hot_session_max_retained_images == 4
+    text_only = ProviderConfig(
+        id="text-main", name="Text", base_url="http://mock.invalid/v1", api_key="dummy", model="deepseek-chat"
+    )
+    vision = ProviderConfig(
+        id="vision-main", name="Vision", base_url="http://mock.invalid/v1", api_key="dummy", model="deepseek-v4"
+    )
+    assert text_only.effective_supports_vision() is False
+    assert vision.effective_supports_vision() is True
+    owner = SimpleNamespace(planner=SimpleNamespace(router=SimpleNamespace(resolve_provider=lambda role: text_only)))
+    assert planner_effective_vision(owner) is False
+    owner.planner.router = SimpleNamespace(resolve_provider=lambda role: vision)
+    assert planner_effective_vision(owner) is True
+    owner.planner.router = SimpleNamespace(resolve_provider=lambda role: None)
+    assert planner_effective_vision(owner) is True
+    assert planner_effective_vision(SimpleNamespace(planner=SimpleNamespace(router=None))) is True
+
+
+def test_hot_delta_prompt_skips_duplicate_image_when_already_retained(tmp_path: Path):
+    import io
+    from PIL import Image
+    from app.brain.prompt_builder import PromptBuilder
+    from app.config import ConfigManager
+    from app.memory.recall import RecallBundle
+    from app.schemas import ChatStreamState, SelfState
+    from app.sensory.image_cache import ImageCache
+
+    cfg = ConfigManager(tmp_path)
+    icache = ImageCache(tmp_path / "hot-retained-images")
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (80, 120, 200)).save(buf, format="PNG")
+    rec = icache.save(buf.getvalue(), "image/png", stream_id="qq:group:1", summary="")
+    iid = rec.image_id
+    now = 1_700_000_000_000
+    m1 = {
+        "msg_id": "m1", "person_id": "p1", "sender_name": "甲", "is_self": 0,
+        "content_text": f"[图片#{iid}] 先看这张图", "created_at": now - 10_000,
+    }
+    m2 = {
+        "msg_id": "m2", "person_id": "p1", "sender_name": "甲", "is_self": 0,
+        "content_text": "[引用:m1 “先看这张图”] 这张你怎么看", "created_at": now,
+    }
+    stream = ChatStreamState(stream_id="qq:group:1", platform="qq", chat_type="group", chat_name="测试群")
+    pb = PromptBuilder(cfg, image_cache=icache)
+
+    focus1: dict[str, Any] = {}
+    meta1: dict[str, Any] = {}
+    built1 = pb.build_planner_messages(
+        self_state=SelfState(), stream=stream, recall=RecallBundle(),
+        recent_messages=[m1, m2], trigger_type="followup", focus_msg_id="m2",
+        image_cache=icache, hot_since_msg_id="m1", hot_retained_image_ids={iid},
+        focus_out=focus1, hot_meta_out=meta1,
+    )
+    content1 = built1[-1]["content"]
+    assert isinstance(content1, str)
+    assert "image_url" not in content1 and "data:image" not in content1
+    assert f"【前文已留原图（仍在当前对话中，可直接查看）】#{iid}" in content1
+    assert focus1["ids"] == [iid] and focus1["attached_ids"] == []
+    assert meta1["attached_image_ids"] == []
+
+    focus2: dict[str, Any] = {}
+    meta2: dict[str, Any] = {}
+    built2 = pb.build_planner_messages(
+        self_state=SelfState(), stream=stream, recall=RecallBundle(),
+        recent_messages=[m1, m2], trigger_type="followup", focus_msg_id="m2",
+        image_cache=icache, hot_since_msg_id="m1", hot_retained_image_ids=set(),
+        focus_out=focus2, hot_meta_out=meta2,
+    )
+    content2 = built2[-1]["content"]
+    assert isinstance(content2, list)
+    image_parts = [p for p in content2 if p.get("type") == "image_url"]
+    assert len(image_parts) == 1
+    assert str(image_parts[0]["image_url"]["url"]).startswith("data:image/jpeg;base64,")
+    assert focus2["attached_ids"] == [iid]
+    assert meta2["attached_image_ids"] == [iid]
+
+
+@pytest.mark.asyncio
+async def test_hot_session_end_to_end_retains_image_and_skips_duplicate_vision_read(tmp_path: Path):
+    import io
+    from PIL import Image
+
+    rt = SoulFlowRuntime(tmp_path / "rt_retain_image")
+    await rt.start()
+    try:
+        rt.config.app.guard.quiet_hours_enabled = False
+        rt.config.app.guard.global_cooldown_sec = 0
+        rt.config.app.guard.group_cooldown_sec = 0
+        rt.config.app.guard.typing_delay_min_ms = 0
+        rt.config.app.guard.typing_delay_max_ms = 0
+        rt.config.app.guard.split_delay_min_ms = 0
+        rt.config.app.guard.split_delay_max_ms = 0
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 64), (80, 120, 200)).save(buf, format="PNG")
+        rec = rt.image_cache.save(buf.getvalue(), "image/png", stream_id="web:main", summary="一张蓝色方块图")
+        assert rec is not None
+        iid = rec.image_id
+
+        sent: list[str] = []
+
+        async def _fake_send(stream_id: str, text: str, reply_to: str = "", mention_uid: str = ""):
+            sent.append(text)
+            return DeliveryReceipt(ok=True, message_id=f"ob_img_self_{len(sent)}")
+
+        rt.heartflow.send_handlers["web"] = _fake_send
+
+        class _ImageRouter:
+            def __init__(self) -> None:
+                self.payloads: list[list[dict[str, Any]]] = []
+
+            def is_ready(self, role: str) -> bool:
+                return role == "planner"
+
+            def resolve_provider(self, role: str):
+                return SimpleNamespace(effective_supports_vision=lambda: True)
+
+            def supports_multimodal_tool_output(self, role: str) -> bool:
+                return True
+
+            async def complete(self, role: str, messages: list[dict[str, Any]], **kwargs: Any) -> LLMResponse:
+                self.payloads.append([dict(m) for m in messages])
+                if len(self.payloads) == 1:
+                    return LLMResponse(content="我看到一张蓝色方块图。")
+                if len(self.payloads) == 2:
+                    return LLMResponse(
+                        content="",
+                        tool_calls=[LLMToolCall(
+                            id="tc_picture_check", name="vision_read",
+                            arguments={"image_id": iid}, raw_arguments=json.dumps({"image_id": iid}),
+                        )],
+                    )
+                return LLMResponse(content="记得，还是那张蓝色方块图。")
+
+        router = _ImageRouter()
+        rt.heartflow.planner.router = router
+        await rt.streams.ensure_stream("web:main", platform="web", chat_type="web", chat_name="图片热窗")
+        now = int(time.time() * 1000)
+        ev1 = UnifiedMessageEvent(
+            msg_id="hot_img_msg_1", stream_id="web:main", platform="web", chat_type="web", chat_name="图片热窗",
+            sender_uid="owner", sender_name="Alice", person_id="p_owner", is_self=False,
+            content_text=f"看看这张图 [图片#{iid}] 里面是什么", created_at=now,
+        )
+        await rt.streams.ingest_message(ev1)
+        r1 = await rt.heartflow.process_stream_turn("web:main", trigger_type="web_chat", focus_msg_id="hot_img_msg_1")
+        assert r1["decision"] == "spoke"
+        sess = rt.heartflow.hot_sessions.get("web:main")
+        assert sess is not None and sess.retained_image_count == 1 and iid in sess.retained_image_ids
+        first_content = sess.messages[1]["content"]
+        assert isinstance(first_content, list)
+        assert any(p.get("type") == "image_url" for p in first_content)
+        first_snapshot = json.loads(json.dumps(sess.messages[1], ensure_ascii=False))
+
+        ev2 = UnifiedMessageEvent(
+            msg_id="hot_img_msg_2", stream_id="web:main", platform="web", chat_type="web", chat_name="图片热窗",
+            sender_uid="owner", sender_name="Alice", person_id="p_owner", is_self=False,
+            content_text="[引用:hot_img_msg_1 “看看这张图”] 那你还记得图里是什么吗", created_at=now + 5000,
+        )
+        await rt.streams.ingest_message(ev2)
+        r2 = await rt.heartflow.process_stream_turn("web:main", trigger_type="web_chat", focus_msg_id="hot_img_msg_2")
+        assert r2["decision"] == "spoke"
+        assert len(router.payloads) == 3
+        second_user = router.payloads[1][-1]
+        assert second_user["role"] == "user" and isinstance(second_user["content"], str)
+        assert "【前文已留原图（仍在当前对话中，可直接查看）】" in second_user["content"]
+        assert f"#{iid}" in second_user["content"]
+        image_parts = [
+            p
+            for message in router.payloads[1] for p in (message.get("content") if isinstance(message.get("content"), list) else [])
+            if isinstance(p, dict) and p.get("type") == "image_url"
+        ]
+        assert len(image_parts) == 1, "the retained original must not be re-attached as a duplicate"
+        assert sess.messages[1] == first_snapshot
+        assert sess.retained_image_count == 1
+
+        tool_messages = [m for m in router.payloads[2] if m.get("role") == "tool"]
+        assert len(tool_messages) == 1
+        tool_content = str(tool_messages[0].get("content") or "")
+        assert "already_attached" in tool_content
+        assert "已在当前对话上下文里" in tool_content
+        assert "_attach_images" not in tool_content
+        assert sent == ["我看到一张蓝色方块图。", "记得，还是那张蓝色方块图。"]
+    finally:
+        await rt.stop()
+
+
+def test_hot_session_rollover_and_invalidation_release_retained_images():
+    cfg = SimpleNamespace(
+        app=SimpleNamespace(
+            heartflow=SimpleNamespace(hot_session_max_tokens=6000, hot_session_max_turns=0)
+        )
+    )
+    mgr = HotSessionManager(cfg)
+    sys_msg = {"role": "system", "content": "sys"}
+    sys_hash = hash_system_prompt("sys")
+    now = 1_700_000_000_000
+
+    inv_stream = "qq:group:invalidate-retained"
+    assert mgr.commit_turn(
+        inv_stream, chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg=_hot_image_user("img_12345678"),
+        turn_exchange=[{"role": "assistant", "content": "记住这张"}],
+        last_msg_id="inv1", seen_msg_ids=["inv1"], now_ms=now,
+    ) is True
+    old_inv = mgr.get(inv_stream)
+    assert old_inv is not None and old_inv.retained_image_count == 1
+    assert mgr.invalidate_if_contains_msg(inv_stream, {"inv1"}) is True
+    assert mgr.get(inv_stream) is None
+    assert mgr.commit_turn(
+        inv_stream, chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg={"role": "user", "content": "撤回后新话题"},
+        turn_exchange=[{"role": "assistant", "content": "重新开始"}],
+        last_msg_id="inv2", seen_msg_ids=["inv2"], now_ms=now + 1000,
+    ) is True
+    fresh_inv = mgr.get(inv_stream)
+    assert fresh_inv is not None and fresh_inv is not old_inv
+    assert fresh_inv.retained_image_count == 0 and fresh_inv.retained_image_ids == set()
+
+    roll_stream = "qq:group:rollover-retained"
+    assert mgr.commit_turn(
+        roll_stream, chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg=_hot_image_user("img_87654321"),
+        turn_exchange=[{"role": "assistant", "content": "这张图先留着"}],
+        last_msg_id="r1", seen_msg_ids=["r1"], now_ms=now,
+    ) is True
+    old_roll = mgr.get(roll_stream)
+    assert old_roll is not None and old_roll.retained_image_count == 1
+    assert mgr.commit_turn(
+        roll_stream, chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg={"role": "user", "content": "接着聊，不要跑题"},
+        turn_exchange=[{"role": "assistant", "content": "很长的回答" * 4000}],
+        last_msg_id="r2", seen_msg_ids=["r2"], now_ms=now + 5000,
+        thought_summary="继续看长图",
+    ) is True
+    assert old_roll.approx_tokens() >= 6000
+    ended, handover = mgr.prepare_turn(
+        roll_stream, chat_type="group", system_hash=sys_hash,
+        recent_msg_ids=["r1", "r2"], now_ms=now + 10_000,
+    )
+    assert ended is None and mgr.get(roll_stream) is None
+    assert "继续看长图" in handover
+    assert mgr.commit_turn(
+        roll_stream, chat_type="group", system_msg=sys_msg, system_hash=sys_hash,
+        user_msg={"role": "user", "content": "换窗后的新话题"},
+        turn_exchange=[{"role": "assistant", "content": "换窗完成"}],
+        last_msg_id="r3", seen_msg_ids=["r3"], now_ms=now + 15_000,
+    ) is True
+    fresh_roll = mgr.get(roll_stream)
+    assert fresh_roll is not None and fresh_roll is not old_roll
+    assert fresh_roll.retained_image_count == 0 and fresh_roll.retained_image_ids == set()
+
 
 def test_hot_session_micro_compaction_rollover_and_idle_expiry():
     # Default config: 7200s TTL (DeepSeek multi-hour disk KV cache) + unlimited turns (0) + 50,000 token cap

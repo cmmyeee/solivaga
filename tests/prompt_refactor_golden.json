@@ -13,6 +13,7 @@
   },
   "cold_plain": {
     "_state": {
+      "attached_image_ids": [],
       "global_notes_sig": "8290e68c4d64",
       "is_hot_delta": false,
       "last_msg_id": "m6",
@@ -48,6 +49,7 @@
       "reason": "no_image"
     },
     "hot_meta_out": {
+      "attached_image_ids": [],
       "global_notes_sig": "8290e68c4d64",
       "is_hot_delta": false,
       "last_msg_id": "m6",
@@ -113,6 +115,9 @@
       "reason": "target"
     },
     "hot_meta_out": {
+      "attached_image_ids": [
+        "img_deadbeef12345678"
+      ],
       "global_notes_sig": "8290e68c4d64",
       "is_hot_delta": false,
       "last_msg_id": "fm1",
@@ -187,6 +192,7 @@
       "reason": "no_image"
     },
     "hot_meta_out": {
+      "attached_image_ids": [],
       "global_notes_sig": "8290e68c4d64",
       "is_hot_delta": true,
       "last_msg_id": "m6",
@@ -244,6 +250,7 @@
       "reason": "no_image"
     },
     "hot_meta_out": {
+      "attached_image_ids": [],
       "global_notes_sig": "8290e68c4d64",
       "is_hot_delta": false,
       "last_msg_id": "m6",

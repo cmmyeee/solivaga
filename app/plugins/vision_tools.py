@@ -360,6 +360,7 @@ def _prepare_image_with_meta(
     max_edge: int,
     region: str = "",
     prefer_jpeg: bool = False,
+    jpeg_quality: int = 92,
 ) -> tuple[bytes, str, bool, int]:
     """Crop (optional) + downscale to max_edge; if animated GIF/WebP or MP4/WebM video, render a 6-frame storyboard."""
     from PIL import Image
@@ -397,7 +398,11 @@ def _prepare_image_with_meta(
         ratio = max_edge / float(max(w, h))
         frame = frame.resize((max(1, int(w * ratio)), max(1, int(h * ratio))), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    if parsed is not None or (not prefer_jpeg and max(frame.size) <= 1400):
+    if prefer_jpeg:
+        q = max(50, min(95, int(jpeg_quality or 92)))
+        frame.save(buf, format="JPEG", quality=q, optimize=True)
+        return buf.getvalue(), "image/jpeg", False, 1
+    if parsed is not None or max(frame.size) <= 1400:
         # 裁切/细看小图优先无损，避免 JPEG 振铃把细小文字糊掉；首轮/群聊附图优先轻量化 JPEG
         frame.save(buf, format="PNG")
         return buf.getvalue(), "image/png", False, 1
@@ -405,9 +410,22 @@ def _prepare_image_with_meta(
     return buf.getvalue(), "image/jpeg", False, 1
 
 
-def _prepare_image(raw_bytes: bytes, *, max_edge: int, region: str = "") -> tuple[bytes, str]:
+def _prepare_image(
+    raw_bytes: bytes,
+    *,
+    max_edge: int,
+    region: str = "",
+    prefer_jpeg: bool = False,
+    jpeg_quality: int = 92,
+) -> tuple[bytes, str]:
     """Crop (optional) + downscale to max_edge, returning encoded bytes and mime."""
-    b_out, mime_out, _, _ = _prepare_image_with_meta(raw_bytes, max_edge=max_edge, region=region)
+    b_out, mime_out, _, _ = _prepare_image_with_meta(
+        raw_bytes,
+        max_edge=max_edge,
+        region=region,
+        prefer_jpeg=prefer_jpeg,
+        jpeg_quality=jpeg_quality,
+    )
     return b_out, mime_out
 
 
@@ -506,7 +524,7 @@ class VisionReader:
                 "mode": "already_attached",
                 "matched_entity": matched or None,
                 "text": (
-                    "这张高清原图已经直接附在本轮消息末尾的 [附图] 里，请直接以你亲眼看到的原图为准，无需重复调用 vision_read；"
+                    "这张高清原图已在当前对话上下文里，请直接以你亲眼看到的原图为准，无需重复调用 vision_read；"
                     "仅在局部小字确实看不清时传 region 裁切放大，或传 text_only=True 走本机 OCR。"
                 ),
                 "hint": _SEARCH_IMAGE_HINT,
@@ -541,9 +559,20 @@ class VisionReader:
             # Always cap pixel edge to <= 1280px for tool-output re-attachment:
             # a 3000px PNG may stay <400KB in bytes yet consume 25,000+ vision tokens in the planner!
             try:
-                compact_bytes, compact_mime = _prepare_image(raw, max_edge=1280, region=region)
+                # PNG on a 1080px screenshot can balloon 106KB JPEG -> 536KB PNG and silently
+                # exceed the 400KB cap. Re-attachment is always a compact JPEG ladder; OCR and
+                # small-region inspection keep their lossless PNG path (prefer_jpeg=False).
+                compact_bytes, compact_mime = _prepare_image(
+                    raw, max_edge=1280, region=region, prefer_jpeg=True, jpeg_quality=88
+                )
                 if compact_bytes and len(compact_bytes) > 260_000:
-                    compact_bytes, compact_mime = _prepare_image(raw, max_edge=960, region=region)
+                    compact_bytes, compact_mime = _prepare_image(
+                        raw, max_edge=960, region=region, prefer_jpeg=True, jpeg_quality=82
+                    )
+                if compact_bytes and len(compact_bytes) > 400_000:
+                    compact_bytes, compact_mime = _prepare_image(
+                        raw, max_edge=768, region=region, prefer_jpeg=True, jpeg_quality=72
+                    )
                 if compact_bytes and len(compact_bytes) <= 400_000:
                     return [f"data:{compact_mime};base64,{_b64.b64encode(compact_bytes).decode('ascii')}"]
             except Exception:

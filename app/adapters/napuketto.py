@@ -121,6 +121,7 @@ def _pid_alive(pid: int) -> bool:
                 ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=4,
                 creationflags=_CREATE_NO_WINDOW,
             ).stdout
@@ -286,6 +287,7 @@ class NapukettoService:
                 [exe, "-v"],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=5,
                 creationflags=_CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
@@ -719,6 +721,7 @@ class NapukettoService:
                 ["tasklist", "/FI", "IMAGENAME eq QQ.exe", "/FO", "CSV", "/NH"],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=8,
                 creationflags=_CREATE_NO_WINDOW,
             ).stdout
@@ -741,6 +744,7 @@ class NapukettoService:
                 ["taskkill", "/F", "/T", "/IM", "QQ.exe"],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=15,
                 creationflags=_CREATE_NO_WINDOW,
             )

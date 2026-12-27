@@ -73,6 +73,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     focus_is_bot = window.focus_is_bot
     bot_exchange_turns = window.bot_exchange_turns
     hot_msg_index_map = hot.hot_msg_index_map
+    hot_retained_image_ids = hot.hot_retained_image_ids
     channel_style_hint = channel_hints.channel_style_hint
     thread_context = window.thread_context
     skill_index = channel_hints.skill_index
@@ -226,11 +227,17 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
 
     live_media_parts: list[dict[str, Any]] = []
     attached_ids: set[str] = set()
+    _hot_retained_imgs = {str(x) for x in (hot_retained_image_ids or ()) if x}
+    reused_retained_ids: list[str] = []
     if cache is not None and ordered_tail_imgs:
         from app.plugins.vision_tools import _prepare_image_with_meta, format_anim_attachment_note
 
         prepare = getattr(cache, "prepare_for_model", None)
         for iid in ordered_tail_imgs:
+            if is_hot_delta and iid in _hot_retained_imgs:
+                if iid not in reused_retained_ids:
+                    reused_retained_ids.append(iid)
+                continue
             if prepare is not None:
                 packed = prepare(iid, max_edge=1280, prefer_jpeg=True)
                 if packed is None:
@@ -283,6 +290,11 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     if attached_ids:
         blocks.append(
             "【本轮直传原图】" + "、".join(f"#{iid}" for iid in sorted(attached_ids)[:4])
+        )
+    if reused_retained_ids:
+        blocks.append(
+            "【前文已留原图（仍在当前对话中，可直接查看）】"
+            + "、".join(f"#{iid}" for iid in reused_retained_ids[:4])
         )
 
     if is_hot_delta:
@@ -796,6 +808,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
         hot_meta_out["is_hot_delta"] = is_hot_delta
         hot_meta_out["visual_cheatsheet_sent"] = bool(hot_visual_cheatsheet_sent)
         hot_meta_out["seen_image_ids"] = sorted(attached_ids | emitted_older_img_ids)
+        hot_meta_out["attached_image_ids"] = sorted(attached_ids)
         hot_meta_out["global_notes_sig"] = global_notes_sig
         hot_meta_out["mood_sig"] = mood_lbl
 
@@ -803,4 +816,3 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
         {"role": "system", "content": system_content},
         {"role": "user", "content": user_content},
     ]
-

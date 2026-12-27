@@ -12,6 +12,29 @@ from .thread_graph import extract_quote_ids
 from .social_outcome import looks_like_bot_template_message
 
 
+def planner_effective_vision(owner: Any) -> bool:
+    """Whether the planner can accept image parts (unknown/missing router stays permissive)."""
+    planner = getattr(owner, "planner", None)
+    router = getattr(planner, "router", None)
+    if router is None:
+        router = getattr(owner, "router", None)
+    resolve = getattr(router, "resolve_provider", None)
+    if not callable(resolve):
+        supports = getattr(router, "supports_vision", None)
+        if callable(supports):
+            try:
+                return bool(supports("planner"))
+            except Exception:
+                return True
+        return True
+    try:
+        provider = resolve("planner")
+        check = getattr(provider, "effective_supports_vision", None)
+        return bool(check()) if callable(check) else True
+    except Exception:
+        return True
+
+
 @dataclass(slots=True)
 class TurnPrep:
     stream: Any
@@ -418,6 +441,8 @@ class TurnContextMixin:
         if hot_sess is None and recall_meta.get("is_hot_delta_recall"):
             await _ensure_full_recall_for_cold_start()
 
+        planner_mm_vision = planner_effective_vision(self)
+
         def _build_msgs(active_sess: Any, handover_txt: str) -> list[dict[str, Any]]:
             planner_focus_out.clear()
             planner_mem_out.clear()
@@ -469,6 +494,9 @@ class TurnContextMixin:
                 focus_is_bot=focus_is_bot,
                 bot_exchange_turns=bot_exchange_turns,
                 hot_msg_index_map=(dict(active_sess.msg_index_map) if active_sess is not None else None),
+                hot_retained_image_ids=(
+                    active_sess.retained_image_ids if (active_sess is not None and planner_mm_vision) else None
+                ),
                 channel_style_hint=str(getattr(ch_profile, "style_hint", "") or ""),
                 thread_context=thread_context or None,
                 skill_index=skill_index,
@@ -497,7 +525,12 @@ class TurnContextMixin:
             if "ids" in planner_focus_out
             else None
         )
-        ctx.attached_image_ids = list(planner_focus_out.get("attached_ids") or [])
+        cur_attached = list(planner_focus_out.get("attached_ids") or [])
+        if planner_mm_vision and hot_sess is not None and hot_sess.retained_image_ids:
+            for rid in sorted(hot_sess.retained_image_ids):
+                if rid not in cur_attached:
+                    cur_attached.append(rid)
+        ctx.attached_image_ids = cur_attached
 
         # 集体/群聊、名字触发与私聊都尊重模型的沉默权；仅 Web 控制台直聊做一次 best-effort 强制。 
         from .heartflow import should_force_must_reply

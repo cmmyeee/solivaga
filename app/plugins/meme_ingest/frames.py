@@ -51,6 +51,7 @@ def _run_ffmpeg(args: list[str], *, timeout: float) -> subprocess.CompletedProce
             args,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
             creationflags=creationflags,
         )

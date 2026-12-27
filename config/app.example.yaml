@@ -17,6 +17,10 @@ persona:
 memory:
   strict_group_privacy: true
 
+heartflow:
+  # 活跃热窗最多原生保留 4 张用户原图，追问无需重读；超出配额的新图当轮降级为带速记的存根（设 0 关闭）。
+  hot_session_max_retained_images: 4
+
 guard:
   # 首次试用默认关闭夜间静默，避免半夜调试时 QQ 回复被悄悄拦下；长期挂群建议在「03 通道与扩展 → QQ 与风控」打开 0~8 点静默。
   quiet_hours_enabled: false

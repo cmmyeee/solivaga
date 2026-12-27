@@ -41,7 +41,7 @@ from .hot_session import HotSessionManager
 from .autonomy_runner import AutonomyRunnerMixin
 from .autonomy_runner import autonomy_backoff_factor, autonomy_zero_token_reason, is_sleep_consolidate_due  # noqa: F401
 from .turn_ingress import TurnIngressMixin
-from .turn_context import TurnContextMixin
+from .turn_context import TurnContextMixin, planner_effective_vision
 from .turn_completion import TurnCompletionMixin
 from .turn_ingress import merge_pending_focus, repeat_candidate, repeater_hit  # noqa: F401
 from .planner import CognitivePlanner
@@ -609,6 +609,8 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                         mood_sig=str(hot_meta_out.get("mood_sig") or ""),
                         expected_turn_count=hot_expected_turns,
                         expected_session_id=str(hot_sess.session_id) if hot_sess is not None else "",
+                        attached_image_ids=hot_meta_out.get("attached_image_ids") or (),
+                        retain_images_allowed=planner_effective_vision(self),
                         image_summary_lookup=(
                             self.image_cache.summary_for
                             if getattr(self, "image_cache", None) is not None and hasattr(self.image_cache, "summary_for")

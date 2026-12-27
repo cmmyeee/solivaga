@@ -11,6 +11,16 @@ from typing import Callable
 from PIL import Image
 
 
+# Force UTF-8 on PowerShell stdout in no-console desktop sidecars. The BOM-less encoder
+# avoids json.loads() choking on a leading \ufeff while keeping Chinese OCR text intact.
+_PS_UTF8_PRELUDE = (
+    "$ErrorActionPreference='Stop';"
+    "$utf8=New-Object System.Text.UTF8Encoding($false);"
+    "[Console]::OutputEncoding=$utf8;$OutputEncoding=$utf8;"
+)
+_SUBPROC_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
 def bigram_similarity(a: str, b: str) -> float:
     sa = "".join(a.split()).lower()
     sb = "".join(b.split()).lower()
@@ -29,8 +39,8 @@ def bigram_similarity(a: str, b: str) -> float:
 def _run_windows_ocr_sync(png_path: Path) -> str:
     """Runs built-in Windows.Media.Ocr via PowerShell without extra pip weights."""
     ps_script = (
-        "$ErrorActionPreference='Stop';"
-        "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+        _PS_UTF8_PRELUDE
+        + "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
         "$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime];"
         "$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics,ContentType=WindowsRuntime];"
         "$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime];"
@@ -51,6 +61,7 @@ def _run_windows_ocr_sync(png_path: Path) -> str:
         timeout=8,
         encoding="utf-8",
         errors="ignore",
+        creationflags=_SUBPROC_NO_WINDOW,
     )
     if proc.returncode != 0:
         return ""
@@ -60,8 +71,8 @@ def _run_windows_ocr_sync(png_path: Path) -> str:
 def _run_windows_ocr_lines_sync(png_path: Path) -> list[dict]:
     """逐行 OCR（带行 y/高度），给长截图按行坐标剔掉状态栏用；失败返回空列表。"""
     ps_script = (
-        "$ErrorActionPreference='Stop';"
-        "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+        _PS_UTF8_PRELUDE
+        + "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
         "$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime];"
         "$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics,ContentType=WindowsRuntime];"
         "$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime];"
@@ -75,7 +86,7 @@ def _run_windows_ocr_lines_sync(png_path: Path) -> list[dict]:
         "$e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages();"
         "if($null -eq $e){'[]'}else{$r=Await($e.RecognizeAsync($b))([Windows.Media.Ocr.OcrResult]);"
         "$o=@();foreach($ln in $r.Lines){$t=$ln.Text;if(-not $t){continue};$y=0;$hh=0;"
-        "if($ln.Words.Count -gt 0){$rc=$ln.Words[0].BoundingRect;$y=[int]$rc.Y;$hh=[int]$rc.Height};"
+        "foreach($w in $ln.Words){$rc=$w.BoundingRect;$y=[int]$rc.Y;$hh=[int]$rc.Height;break};"
         "$o+=[pscustomobject]@{y=$y;h=$hh;t=$t}};ConvertTo-Json -InputObject @($o) -Compress}"
     )
     proc = subprocess.run(
@@ -85,6 +96,7 @@ def _run_windows_ocr_lines_sync(png_path: Path) -> list[dict]:
         timeout=12,
         encoding="utf-8",
         errors="ignore",
+        creationflags=_SUBPROC_NO_WINDOW,
     )
     if proc.returncode != 0:
         return []
@@ -121,8 +133,8 @@ def _run_windows_ocr_words_sync(png_path: Path) -> list[dict]:
 
     把顶部状态栏那种界面噪声按位置剔掉；失败返回空列表。"""
     ps_script = (
-        "$ErrorActionPreference='Stop';"
-        "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+        _PS_UTF8_PRELUDE
+        + "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
         "$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime];"
         "$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics,ContentType=WindowsRuntime];"
         "$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime];"
@@ -145,6 +157,7 @@ def _run_windows_ocr_words_sync(png_path: Path) -> list[dict]:
         timeout=12,
         encoding="utf-8",
         errors="ignore",
+        creationflags=_SUBPROC_NO_WINDOW,
     )
     if proc.returncode != 0:
         return []
@@ -216,7 +229,16 @@ class BandSplitOCR:
                 argv = self._build_custom_argv(str(tmp_path))
                 if not argv:
                     return ""
-                proc = subprocess.run(argv, shell=False, capture_output=True, text=True, timeout=8)
+                proc = subprocess.run(
+                    argv,
+                    shell=False,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=8,
+                    creationflags=_SUBPROC_NO_WINDOW,
+                )
                 out = proc.stdout.strip()
                 try:
                     data = json.loads(out)

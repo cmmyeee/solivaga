@@ -68,6 +68,7 @@ class HotWindow:
     hot_last_global_notes_sig: str = ""
     hot_last_mood_sig: str = ""
     hot_msg_index_map: dict[int, str] | None = None
+    hot_retained_image_ids: set[str] | None = None
 
 
 @dataclass(slots=True)
@@ -155,6 +156,7 @@ class TurnPromptInput:
         focus_is_bot: bool = False,
         bot_exchange_turns: int = 0,
         hot_msg_index_map: dict[int, str] | None = None,
+        hot_retained_image_ids: set[str] | None = None,
         channel_style_hint: str = "",
         thread_context: dict[str, Any] | None = None,
         skill_index: str = "",
@@ -199,6 +201,7 @@ class TurnPromptInput:
                 hot_last_global_notes_sig=hot_last_global_notes_sig,
                 hot_last_mood_sig=hot_last_mood_sig,
                 hot_msg_index_map=hot_msg_index_map,
+                hot_retained_image_ids=hot_retained_image_ids,
             ),
             channel_hints=ChannelHints(
                 channel_style_hint=channel_style_hint,

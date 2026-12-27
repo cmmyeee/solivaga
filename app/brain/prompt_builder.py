@@ -116,6 +116,7 @@ class PromptBuilder:
         focus_is_bot: bool = False,
         bot_exchange_turns: int = 0,
         hot_msg_index_map: dict[int, str] | None = None,
+        hot_retained_image_ids: set[str] | None = None,
         channel_style_hint: str = "",
         thread_context: dict[str, Any] | None = None,
         skill_index: str = "",
@@ -138,6 +139,7 @@ class PromptBuilder:
                 hot_visual_cheatsheet_sent=hot_visual_cheatsheet_sent, hot_seen_image_ids=hot_seen_image_ids, hot_last_global_notes_sig=hot_last_global_notes_sig,
                 hot_last_mood_sig=hot_last_mood_sig, focus_is_bot=focus_is_bot,
                 bot_exchange_turns=bot_exchange_turns, hot_msg_index_map=hot_msg_index_map, channel_style_hint=channel_style_hint,
+                hot_retained_image_ids=hot_retained_image_ids,
                 thread_context=thread_context, skill_index=skill_index,
             )
         )

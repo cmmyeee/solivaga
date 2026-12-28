@@ -172,6 +172,21 @@ def build_history_handlers(env):
                 return None
             if not isinstance(res, dict) or not res:
                 return None
+            # Fail closed on cross-stream/private-DM message_id probing via OneBot get_msg.
+            parts_ts = target_stream.split(":")
+            expected_kind = parts_ts[1] if len(parts_ts) >= 3 else ""
+            expected_id = parts_ts[2] if len(parts_ts) >= 3 else ""
+            msg_type = str(res.get("message_type") or "").strip().lower()
+            ret_gid = str(res.get("group_id") or "").strip()
+            ret_uid = str(res.get("user_id") or "").strip()
+            if expected_kind == "group":
+                if not expected_id or (msg_type and msg_type != "group") or ret_gid != expected_id:
+                    return None
+            elif expected_kind == "private":
+                if not expected_id or (msg_type and msg_type != "private") or ret_uid != expected_id:
+                    return None
+            else:
+                return None
             from app.adapters.qq_onebot.media import summarize_segment_list
             from app.guard.content_firewall import ContentFirewall
 

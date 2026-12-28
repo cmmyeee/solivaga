@@ -755,6 +755,8 @@ class SoulFlowRuntime:
                     await self.anchor.stop_async()
                 except Exception:
                     pass
+        elif owns_napuketto and hasattr(self.napuketto, "detach_owned_process"):
+            self.napuketto.detach_owned_process()
 
     def _on_llm_call(self, summary: dict[str, Any]) -> None:
         try:
@@ -777,12 +779,17 @@ class SoulFlowRuntime:
             }
         )
 
-    def approve_profile_lookup(self, uid: str) -> bool:
-        clean = str(uid or "").strip()
+    def approve_profile_lookup(self, approval_id: str) -> bool:
+        clean = str(approval_id or "").strip()
         if not clean:
             return False
-        self.recent_mentions[clean] = time.time() + 900.0
-        self.pending_profile_approvals.pop(clean, None)
+        item = self.pending_profile_approvals.pop(clean, None)
+        if not isinstance(item, dict):
+            return False
+        target_uid = str(item.get("target_uid") or "").strip()
+        if not target_uid:
+            return False
+        self.recent_mentions[target_uid] = time.time() + 900.0
         return True
 
     def reject_profile_lookup(self, uid: str) -> bool:

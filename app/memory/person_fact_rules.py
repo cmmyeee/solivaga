@@ -59,7 +59,7 @@ _LEAD_FILLER_RE = re.compile(
 _LEAD_SELF_CLAIM_RE = re.compile(r"^(?:自称是|自称为|自称|说是|说自己|表示自己|觉得自己)")
 _LEAD_VERB_RE = re.compile(r"^(?:爱玩|爱喝|爱吃|爱看|喜欢玩|喜欢喝|喜欢吃|喜欢|讨厌|不吃|不喝|不爱|常喝|常吃|玩|喝|吃|看)")
 _POSITIVE_FAV_PREFIXES = frozenset({"game_fav", "food_fav", "drink_fav", "music_fav", "topic_fav"})
-_NEGATIVE_PREF_RE = re.compile(r"不感兴趣|没兴趣|无兴趣|不喜欢|不爱玩|不爱吃|不爱喝|讨厌|反感|无感|劝退")
+_NEGATIVE_PREF_RE = re.compile(r"不感兴趣|没兴趣|无兴趣|不喜欢|不爱玩|不爱吃|不爱喝|不吃|不喝|不玩|讨厌|厌恶|反感|无感|劝退|hate|dislike", re.IGNORECASE)
 _VAGUE_INCOMPLETE_FACT_RE = re.compile(r"未说明具体|未说明是哪|具体哪款.{0,4}未|本轮未说明|未知游戏")
 
 def is_polluted_short_gist(text: str) -> bool:
@@ -193,13 +193,20 @@ def _trim_slot_text(text: str, limit: int) -> str:
     cut = _CLAUSE_CUT_RE.split(str(text or ""), 1)[0]
     return cut[:limit].strip("_-")
 def _canonical_multi_prefix(cat: str, head: str) -> str:
-    """模型自造的近义前缀（love_game / like_food …）统一收敛到规范前缀。"""
+    """模型自造的近义前缀（love_game / like_food …）统一收敛到规范前缀，避免短词误撞 dislike/game_fav。"""
     prefixes = _MULTI_VALUE_PREFIXES.get(cat, ())
     if head in prefixes:
         return head
+    tokens = [t for t in head.split("_") if t]
+    # 先处理显式负向词，防止 hate_food / dislike_game 误撞 *_fav
+    if "dislike" in prefixes and any(t in ("dislike", "hate", "unlike", "avoid") for t in tokens):
+        return "dislike"
     for canon in prefixes:
-        if canon.split("_")[0] in head or head in canon:
+        base = canon.split("_")[0]
+        if base in tokens:
             return canon
+    if head == "like" and cat == "preference":
+        return "topic_fav" if "topic_fav" in prefixes else head
     return head
 def normalize_slot_key(category: str, slot_key: str, content: str) -> str:
     """清洗槽位名，压住三类键名污染。

@@ -326,11 +326,32 @@ class TurnIngressMixin:
                         self._pending_direct_meta.pop(ev.stream_id, None)
                     else:
                         nxt = kept_focus[-1]
-                        pending_meta["msg_id"] = str(nxt.get("msg_id") or "")
-                        if nxt.get("person_id"):
-                            pending_meta["person_id"] = str(nxt.get("person_id") or "")
-                        if nxt.get("trigger"):
-                            pending_meta["trigger"] = str(nxt.get("trigger") or "")
+                        nxt_mid = str(nxt.get("msg_id") or "")
+                        meta_map = pending_meta.get("meta_by_msg") if isinstance(pending_meta.get("meta_by_msg"), dict) else {}
+                        snap = meta_map.get(nxt_mid) if nxt_mid else None
+                        if isinstance(snap, dict):
+                            pending_meta.update(snap)
+                            pending_meta["focus"] = kept_focus
+                        elif "is_owner" in nxt:
+                            pending_meta["msg_id"] = nxt_mid
+                            if nxt.get("person_id"):
+                                pending_meta["person_id"] = str(nxt.get("person_id") or "")
+                            if nxt.get("trigger"):
+                                pending_meta["trigger"] = str(nxt.get("trigger") or "")
+                            pending_meta["is_owner"] = bool(nxt.get("is_owner"))
+                            pending_meta["is_bot"] = bool(nxt.get("is_bot", False))
+                            pending_meta["sender_uid"] = str(nxt.get("sender_uid") or "")
+                            pending_meta["is_explicit_at"] = bool(nxt.get("is_explicit_at", False))
+                            pending_meta["addressee"] = str(nxt.get("addressee") or "")
+                            pending_meta["reason"] = str(nxt.get("reason") or "")
+                            pending_meta["thread_context"] = dict(nxt.get("thread_context") or {})
+                            pending_meta["outbound_meta"] = dict(nxt.get("outbound_meta") or {})
+                        else:
+                            # Cannot safely reconstruct original sender/owner flags; cancel debounce instead of leaking recalled owner privilege.
+                            old_db = self._debounce_tasks.pop(ev.stream_id, None)
+                            if old_db and not old_db.done():
+                                old_db.cancel()
+                            self._pending_direct_meta.pop(ev.stream_id, None)
 
         await self.streams.ingest_message(ev)
         await self._emit(
@@ -546,19 +567,48 @@ class TurnIngressMixin:
             anchor_is_prev = str(eff_msg_id or "") != str(ev.msg_id or "")
             anchor_addressee = (str((prev_meta or {}).get("addressee") or "") if anchor_is_prev else turn_addressee)
             anchor_reason = (str((prev_meta or {}).get("reason") or "") if anchor_is_prev else trigger_reason)
+            anchor_is_bot = bool((prev_meta or {}).get("is_bot", False)) if anchor_is_prev else is_known_bot
+            anchor_thread_ctx = (
+                dict((prev_meta or {}).get("thread_context") or {})
+                if anchor_is_prev
+                else dict(ev.thread_context or {})
+            )
+            anchor_outbound_meta = (
+                dict((prev_meta or {}).get("outbound_meta") or {})
+                if anchor_is_prev
+                else dict(ev.raw_meta or {})
+            )
+            meta_by_msg: dict[str, dict[str, Any]] = {}
+            if isinstance((prev_meta or {}).get("meta_by_msg"), dict):
+                meta_by_msg.update(prev_meta["meta_by_msg"])  # type: ignore[index]
+            if ev.msg_id:
+                meta_by_msg[str(ev.msg_id)] = {
+                    "trigger": trigger,
+                    "sender_uid": str(ev.sender_uid),
+                    "person_id": cur_pid,
+                    "is_owner": bool(ev.is_owner),
+                    "is_bot": bool(is_known_bot),
+                    "is_explicit_at": bool(cur_explicit_at),
+                    "msg_id": str(ev.msg_id),
+                    "addressee": turn_addressee,
+                    "reason": trigger_reason,
+                    "thread_context": dict(ev.thread_context or {}),
+                    "outbound_meta": dict(ev.raw_meta or {}),
+                }
             self._pending_direct_meta[ev.stream_id] = {
                 "trigger": trigger,
                 "sender_uid": eff_sender_uid,
                 "person_id": eff_person_id,
                 "is_owner": eff_is_owner,
-                "is_bot": is_known_bot,
+                "is_bot": anchor_is_bot,
                 "is_explicit_at": eff_is_explicit_at,
                 "msg_id": eff_msg_id,
                 "focus": merged_focus,
                 "addressee": anchor_addressee,
                 "reason": anchor_reason,
-                "thread_context": dict(ev.thread_context or {}),
-                "outbound_meta": dict(ev.raw_meta or {}),
+                "thread_context": anchor_thread_ctx,
+                "outbound_meta": anchor_outbound_meta,
+                "meta_by_msg": meta_by_msg,
             }
 
             async def _run_turn() -> None:

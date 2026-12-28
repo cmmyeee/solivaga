@@ -122,13 +122,25 @@ def build_search_handlers(env):
         fell_back_to_person = False
 
         # A 方案：自我层合并后，也要能被检索到——否则"我当时的想法"永远搜不出来。
+        # 严格隔离：仅主人私聊/Web 控制台/自主复盘允许检索 self_notes，防止群聊或陌生私聊泄露内部独白。
         self_hits: list[dict[str, Any]] = []
-        if self_notes is not None and query.strip():
+        allow_self_notes = bool(
+            ctx.platform == "web"
+            or (ctx.chat_type == "private" and bool(ctx.is_owner))
+            or str(ctx.stream_id or "").startswith("autonomy:")
+        )
+        if allow_self_notes and self_notes is not None and query.strip():
             try:
-                _pat = f"%{query.strip()}%"
+                _escaped_q = (
+                    query.strip()
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_")
+                )
+                _pat = f"%{_escaped_q}%"
                 _rows = await self_notes.db.fetchall(
                     "SELECT note_id, narrative, trigger_text, used_count FROM self_notes "
-                    "WHERE archived = 0 AND (narrative LIKE ? OR trigger_text LIKE ?) "
+                    "WHERE archived = 0 AND (narrative LIKE ? ESCAPE '\\' OR trigger_text LIKE ? ESCAPE '\\') "
                     "ORDER BY weight DESC, last_used_at DESC LIMIT 5",
                     (_pat, _pat),
                 )

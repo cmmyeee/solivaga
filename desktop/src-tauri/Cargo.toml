@@ -1,6 +1,6 @@
 [package]
 name = "soulflow-desktop"
-version = "1.0.2"
+version = "1.0.4"
 description = "SoulFlow lightweight desktop application (Tauri v2 + Python sidecar + dual-slot hot updater)"
 authors = ["SoulFlow"]
 edition = "2021"
@@ -22,6 +22,7 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 rfd = "0.15"
 ureq = { version = "2", default-features = false, features = ["json", "native-tls"] }
+native-tls = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -29,6 +30,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }

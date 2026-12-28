@@ -262,12 +262,16 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                     b64 = base64.b64encode(prepared).decode("ascii")
                 except Exception:
                     continue
-            if stream.chat_type == "group":
+            is_owner_priv = bool(
+                stream.chat_type == "web"
+                or (stream.chat_type == "private" and is_owner_context)
+            )
+            if not is_owner_priv:
                 vis_fn = getattr(rec, "visible_in_stream", None)
                 if callable(vis_fn):
                     if not vis_fn(stream.stream_id):
                         continue
-                elif rec.stream_id and rec.stream_id != stream.stream_id:
+                elif not rec.stream_id or rec.stream_id != stream.stream_id:
                     continue
             attached_ids.add(iid)
             anim_note = (
@@ -569,6 +573,20 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                 if f"{iid}|内容:" in ln and not tall_shot:
                     continue
                 seen_older.add(iid)
+                is_owner_priv_note = bool(
+                    stream.chat_type == "web"
+                    or (stream.chat_type == "private" and is_owner_context)
+                )
+                if not is_owner_priv_note:
+                    meta_vis = cache.get_meta(iid) if hasattr(cache, "get_meta") else None
+                    if meta_vis is None:
+                        continue
+                    vis_fn = getattr(meta_vis, "visible_in_stream", None)
+                    if callable(vis_fn):
+                        if not vis_fn(stream.stream_id):
+                            continue
+                    elif not getattr(meta_vis, "stream_id", "") or getattr(meta_vis, "stream_id", "") != stream.stream_id:
+                        continue
                 cap = ""
                 if hasattr(cache, "summary_for"):
                     cap = str(cache.summary_for(iid) or "").strip()

@@ -198,7 +198,7 @@ def _resolve_to_ref(raw_to: Any, env: ParseEnvironment) -> str | None:
     return s
 
 
-def _resolve_mention_name(raw: Any) -> str | None:
+def _resolve_mention_name(raw: Any, env: ParseEnvironment | None = None) -> str | None:
     if raw is None:
         return None
     if isinstance(raw, (list, tuple)):
@@ -208,7 +208,7 @@ def _resolve_mention_name(raw: Any) -> str | None:
         return None
     from app.brain.person_ref import resolve_person_ref
 
-    return resolve_person_ref(ref) or None
+    return resolve_person_ref(ref, env) or None
 
 
 def _match_leading_bare_at(line: str, env: ParseEnvironment) -> tuple[str, str] | None:
@@ -341,7 +341,7 @@ def parse_plain_chat_output(raw_text: str, env: ParseEnvironment) -> ParseResult
             m_at = _PLAIN_AT_RE.match(ln)
             if m_at:
                 raw_nm = m_at.group(1).strip()
-                resolved_pid = _resolve_mention_name(raw_nm)
+                resolved_pid = _resolve_mention_name(raw_nm, env)
                 if resolved_pid:
                     line_mention_pid = resolved_pid
                     ln = ln[m_at.end():].strip()

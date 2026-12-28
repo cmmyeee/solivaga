@@ -99,7 +99,7 @@ class TurnContextMixin:
             # 主人私聊/网页窗口的 ID、群名、未读数）。主人私聊与 Web 不受此限制。
             if not (strict and stream.chat_type == "private" and not owner_context):
                 try:
-                    hide_private = bool(stream.chat_type == "group" and strict)
+                    hide_private = stream.chat_type == "group"
                     other_streams = [
                         s
                         for s in await self.streams.list_streams()

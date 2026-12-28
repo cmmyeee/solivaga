@@ -425,8 +425,9 @@ def register_bilibili_tools(
             sub_url = str(chosen.get("subtitle_url") or "")
             if sub_url.startswith("//"):
                 sub_url = "https:" + sub_url
-            sub_host = (urlparse(sub_url).hostname or "").lower()
-            if sub_host and not (
+            parsed_sub = urlparse(sub_url)
+            sub_host = (parsed_sub.hostname or "").lower()
+            if parsed_sub.scheme not in ("http", "https") or not sub_host or not (
                 sub_host in ("hdslb.com", "bilibili.com")
                 or sub_host.endswith((".hdslb.com", ".bilibili.com"))
             ):

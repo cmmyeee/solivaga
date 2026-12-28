@@ -282,6 +282,8 @@ class GrowthProposalStore:
         self.persons = persons
         self.on_log = on_log
         self.broadcast = broadcast
+        # 原子在途集合：单进程事件循环内同步占坑，兼容既有 growth_proposals CHECK 约束
+        self._in_flight_proposals: set[str] = set()
 
     def _log(self, level: str, msg: str) -> None:
         if self.on_log is not None:
@@ -543,86 +545,96 @@ class GrowthProposalStore:
             return {"ok": True, "already_approved": True, "proposal": prop}
         if prop["status"] != "pending":
             return {"ok": False, "error": f"仅允许批准 pending 状态的提案（当前状态：{prop['status']}）"}
+        if proposal_id in self._in_flight_proposals:
+            return {"ok": False, "error": "该提案正在审批处理中，请稍候"}
+        self._in_flight_proposals.add(proposal_id)
 
-        orig_payload = prop["payload"] if isinstance(prop["payload"], dict) else {}
-        payload = dict(edited_payload if isinstance(edited_payload, dict) else orig_payload)
-        if "_source_scope" not in payload and orig_payload.get("_source_scope"):
-            payload["_source_scope"] = orig_payload.get("_source_scope")
-        kind = prop["kind"]
-        apply_result: dict[str, Any] = {}
+        try:
+            orig_payload = prop["payload"] if isinstance(prop["payload"], dict) else {}
+            payload = dict(edited_payload if isinstance(edited_payload, dict) else orig_payload)
+            if "_source_scope" not in payload and orig_payload.get("_source_scope"):
+                payload["_source_scope"] = orig_payload.get("_source_scope")
+            kind = prop["kind"]
+            apply_result: dict[str, Any] = {}
 
-        if kind == "self_belief":
-            if self_model is None:
-                return {"ok": False, "error": "SelfModelStore 未挂载"}
-            scope = str(payload.get("_source_scope") or "").strip()
-            policy = str(getattr(self.config.app.memory, "private_self_policy", "abstracted") or "abstracted").strip().lower()
-            self_name = str(getattr(getattr(self.config.app, "persona", None), "name", "") or "")
-            known_names = await _collect_known_names(self.persons)
-            raw_deltas = payload.get("deltas") if isinstance(payload.get("deltas"), list) else []
-            clean_deltas = _sanitize_self_deltas_for_proposal(
-                raw_deltas,
-                source_scope=scope,
-                private_self_policy=policy,
-                known_names=known_names,
-                self_name=self_name,
-            )
-            if not clean_deltas:
-                return {"ok": False, "error": "提案内容未通过安全或隐私复检（含禁用词/私聊引文/人名）"}
-            payload["deltas"] = clean_deltas
-            synth = payload.get("synthesis_sections") if isinstance(payload.get("synthesis_sections"), dict) else None
-            apply_result = self_model.apply_deltas(
-                clean_deltas,
-                synthesis_sections=synth,
-                summary=f"批准提案 {proposal_id}: {prop['title'][:40]}",
-                source=f"approved_pr:{prop['source']}",
-                source_scope=scope,
-                private_self_policy=policy,
-                known_names=known_names,
-                self_name=self_name,
-            )
-            retire_nids = [str(x).strip() for x in (payload.get("retire_note_ids") or []) if str(x).strip()]
-            if retire_nids and self_notes_store is not None:
-                for nid in retire_nids[:6]:
-                    try:
-                        await self.db.execute(
-                            "UPDATE self_notes SET archived = 1 WHERE note_id = ? AND source_stream != 'dsh_evolution'",
-                            (nid,),
-                        )
-                    except Exception:
-                        pass
-                if hasattr(self_notes_store, "_sync_active_file"):
-                    try:
-                        await self_notes_store._sync_active_file()
-                    except Exception:
-                        pass
-        elif kind in ("skill_create", "skill_update"):
-            if skill_store is None:
-                return {"ok": False, "error": "SkillStore 未挂载"}
-            body_text = str(payload.get("body") or "").strip()
-            if not body_text:
-                return {"ok": False, "error": "技能正文不能为空"}
-            apply_result = await skill_store.save_skill(
-                skill_id=str(payload.get("skill_id") or ""),
-                name=str(payload.get("name") or prop["title"]),
-                description=str(payload.get("description") or prop["summary"]),
-                when_to_use=str(payload.get("when_to_use") or ""),
-                body=body_text,
-                allowed_tiers=payload.get("allowed_tiers"),
-                status="active",
-                source=f"approved_pr:{proposal_id}",
-            )
-            if not apply_result.get("ok"):
-                return {"ok": False, "error": str(apply_result.get("error") or "写入技能失败")}
-        else:
-            return {"ok": False, "error": f"未知提案类型: {kind}"}
+            if kind == "self_belief":
+                if self_model is None:
+                    return {"ok": False, "error": "SelfModelStore 未挂载"}
+                scope = str(payload.get("_source_scope") or "").strip()
+                policy = str(getattr(self.config.app.memory, "private_self_policy", "abstracted") or "abstracted").strip().lower()
+                self_name = str(getattr(getattr(self.config.app, "persona", None), "name", "") or "")
+                known_names = await _collect_known_names(self.persons)
+                raw_deltas = payload.get("deltas") if isinstance(payload.get("deltas"), list) else []
+                clean_deltas = _sanitize_self_deltas_for_proposal(
+                    raw_deltas,
+                    source_scope=scope,
+                    private_self_policy=policy,
+                    known_names=known_names,
+                    self_name=self_name,
+                )
+                if not clean_deltas:
+                    return {"ok": False, "error": "提案内容未通过安全或隐私复检（含禁用词/私聊引文/人名）"}
+                payload["deltas"] = clean_deltas
+                synth = payload.get("synthesis_sections") if isinstance(payload.get("synthesis_sections"), dict) else None
+                apply_result = self_model.apply_deltas(
+                    clean_deltas,
+                    synthesis_sections=synth,
+                    summary=f"批准提案 {proposal_id}: {prop['title'][:40]}",
+                    source=f"approved_pr:{prop['source']}",
+                    source_scope=scope,
+                    private_self_policy=policy,
+                    known_names=known_names,
+                    self_name=self_name,
+                )
+                retire_nids = [str(x).strip() for x in (payload.get("retire_note_ids") or []) if str(x).strip()]
+                if retire_nids and self_notes_store is not None:
+                    for nid in retire_nids[:6]:
+                        try:
+                            await self.db.execute(
+                                "UPDATE self_notes SET archived = 1 WHERE note_id = ? AND source_stream != 'dsh_evolution'",
+                                (nid,),
+                            )
+                        except Exception:
+                            pass
+                    if hasattr(self_notes_store, "_sync_active_file"):
+                        try:
+                            await self_notes_store._sync_active_file()
+                        except Exception:
+                            pass
+            elif kind in ("skill_create", "skill_update"):
+                if skill_store is None:
+                    return {"ok": False, "error": "SkillStore 未挂载"}
+                body_text = str(payload.get("body") or "").strip()
+                if not body_text:
+                    return {"ok": False, "error": "技能正文不能为空"}
+                apply_result = await skill_store.save_skill(
+                    skill_id=str(payload.get("skill_id") or ""),
+                    name=str(payload.get("name") or prop["title"]),
+                    description=str(payload.get("description") or prop["summary"]),
+                    when_to_use=str(payload.get("when_to_use") or ""),
+                    body=body_text,
+                    allowed_tiers=payload.get("allowed_tiers"),
+                    status="active",
+                    source=f"approved_pr:{proposal_id}",
+                )
+                if not apply_result.get("ok"):
+                    return {"ok": False, "error": str(apply_result.get("error") or "写入技能失败")}
+            else:
+                return {"ok": False, "error": f"未知提案类型: {kind}"}
 
-        now = int(time.time() * 1000)
-        await self.db.execute(
-            """UPDATE growth_proposals
-               SET status = 'approved', payload_json = ?, updated_at = ?, decided_at = ?
-               WHERE proposal_id = ? AND status = 'pending'""",
-            (json.dumps(payload, ensure_ascii=False), now, now, proposal_id),
-        )
+            now = int(time.time() * 1000)
+            cur_ok = await self.db.execute(
+                """UPDATE growth_proposals
+                   SET status = 'approved', payload_json = ?, updated_at = ?, decided_at = ?
+                   WHERE proposal_id = ? AND status = 'pending'""",
+                (json.dumps(payload, ensure_ascii=False), now, now, proposal_id),
+            )
+            if not getattr(cur_ok, "rowcount", 0):
+                fresh = await self.get(proposal_id)
+                st = fresh["status"] if fresh else "unknown"
+                return {"ok": False, "error": f"提案状态已变更（当前状态：{st}）"}
+        finally:
+            self._in_flight_proposals.discard(proposal_id)
         updated = await self.get(proposal_id)
         if self.broadcast is not None and updated is not None:
             try:
@@ -632,16 +644,22 @@ class GrowthProposalStore:
         return {"ok": True, "proposal": updated, "apply_result": apply_result}
 
     async def reject_proposal(self, proposal_id: str, *, reason: str = "") -> dict[str, Any]:
+        if proposal_id in self._in_flight_proposals:
+            return {"ok": False, "error": "该提案正在审批处理中，请稍候"}
         prop = await self.get(proposal_id)
         if prop is None:
             return {"ok": False, "error": "成长提案不存在"}
         now = int(time.time() * 1000)
-        await self.db.execute(
+        cur_rej = await self.db.execute(
             """UPDATE growth_proposals
                SET status = 'rejected', reject_reason = ?, updated_at = ?, decided_at = ?
-               WHERE proposal_id = ?""",
+               WHERE proposal_id = ? AND status = 'pending'""",
             (str(reason or "主人驳回")[:200], now, now, proposal_id),
         )
+        if not getattr(cur_rej, "rowcount", 0):
+            fresh = await self.get(proposal_id)
+            st = fresh["status"] if fresh else "unknown"
+            return {"ok": False, "error": f"仅允许驳回 pending 状态的提案（当前状态：{st}）"}
         updated = await self.get(proposal_id)
         if self.broadcast is not None and updated is not None:
             try:

@@ -17,24 +17,34 @@ if (-not $PythonExe) {
 Push-Location $RepoRoot
 try {
     Write-Host "==> 1/2 ruff check (high-signal bug gate)" -ForegroundColor Cyan
-    if ($RuffStats) {
-        ruff check app scripts --select ALL --ignore D,ANN,COM,T20,EM,TRY003,ERA,FIX,TD --statistics
-    } else {
-        ruff check app scripts --output-format concise
-    }
-    $ruffRc = $LASTEXITCODE
-    if ($ruffRc -ne 0) {
-        Write-Host "[WARN/FAIL] ruff found issues (exit $ruffRc)" -ForegroundColor Yellow
-        if (-not $RuffStats) {
-            exit $ruffRc
+    $ruffCmd = Get-Command ruff -ErrorAction SilentlyContinue
+    if ($ruffCmd) {
+        if ($RuffStats) {
+            ruff check app scripts --select ALL --ignore D,ANN,COM,T20,EM,TRY003,ERA,FIX,TD --statistics
+        } else {
+            ruff check app scripts --output-format concise
         }
+        $ruffRc = $LASTEXITCODE
+        if ($ruffRc -ne 0) {
+            Write-Host "[WARN/FAIL] ruff found issues (exit $ruffRc)" -ForegroundColor Yellow
+            if (-not $RuffStats) {
+                exit $ruffRc
+            }
+        }
+    } else {
+        Write-Host "[SKIP] ruff not installed in PATH." -ForegroundColor DarkGray
     }
 
     Write-Host "==> 2/2 memory_bank check" -ForegroundColor Cyan
-    $env:PYTHONDONTWRITEBYTECODE = "1"
-    & $PythonExe (Join-Path $RepoRoot "scripts\memory_bank.py") check
-    if ($LASTEXITCODE -ne 0) {
-        exit $LASTEXITCODE
+    $mbScript = Join-Path $RepoRoot "scripts\memory_bank.py"
+    if (Test-Path $mbScript) {
+        $env:PYTHONDONTWRITEBYTECODE = "1"
+        & $PythonExe $mbScript check
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+    } else {
+        Write-Host "[SKIP] memory_bank.py absent (public export)." -ForegroundColor DarkGray
     }
 
     if ($Full) {

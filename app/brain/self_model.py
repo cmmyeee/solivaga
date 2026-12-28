@@ -648,7 +648,7 @@ class SelfModelStore:
             # 重同步会重写 chapters：先无条件留一份快照再动，否则"没有可用模型"的降级路径
             # 会把主人手写的正文一起抹掉且无从恢复（以前只有 beliefs 非空才拍快照）。
             _snaps = self._data.get("snapshots") or []
-            _prev_sig = str((_snaps[-1] or {}).get("state_sig") or "") if _snaps else ""
+            _prev_sig = str((_snaps[0] or {}).get("state_sig") or "") if _snaps else ""
             if self._state_signature() != _prev_sig:
                 self._record_snapshot("force 重同步前的自动备份", "pre_resync_backup")
             kept_beliefs = [b for b in (self._data.get("beliefs") or []) if b.get("section") in locked]

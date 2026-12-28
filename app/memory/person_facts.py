@@ -107,14 +107,17 @@ class PersonFactsMixin:
             return None
         # 包在事务里，防止并发写入同槽位时 UPDATE superseded 后 INSERT 撞唯一索引丢掉旧事实
         async with self.db.transaction():
+            vis = normalize_visibility(visibility)
             same_slot_cats = await self.db.fetchall(
                 "SELECT DISTINCT category FROM person_facts WHERE person_id = ? AND slot_key = ? "
-                "AND status IN ('confirmed', 'tentative') AND legacy = 0",
-                (pid, slot),
+                "AND visibility = ? AND status IN ('confirmed', 'tentative') AND legacy = 0",
+                (pid, slot, vis),
             )
-            if len(same_slot_cats) == 1 and str(same_slot_cats[0]["category"]) != cat:
-                cat = str(same_slot_cats[0]["category"])
-            vis = normalize_visibility(visibility)
+            if len(same_slot_cats) == 1:
+                existing_cat = str(same_slot_cats[0]["category"])
+                if existing_cat != cat and "temporary_state" not in (existing_cat, cat):
+                    if not (existing_cat == "identity" and vis != "global"):
+                        cat = existing_cat
             addr = str(addressee_scope or "").strip().upper()[:24]
 
             # 归因与污点门禁（第二道，独立于 Prompt）：对别的机器人的规则与调试元抱怨绝不落进真人档案
@@ -160,12 +163,15 @@ class PersonFactsMixin:
             existing_tent = next((r for r in existing_rows if str(r.get("status")) == "tentative"), None)
 
             promoted_evidence = 1
-            if require_manual_confirm and existing_conf is None:
+            exact_same_conf = bool(
+                existing_conf is not None and str(existing_conf.get("content") or "").strip() == body
+            )
+            if require_manual_confirm and not exact_same_conf:
                 return await self._insert_tentative(
                     pid, cat, slot, body, vis, source_stream, addr, conf, banter,
                     source_msg_ids, exp_at, now,
                 )
-            if require_corroboration and is_confirmed_candidate and conf < 0.90 and existing_conf is None:
+            if require_corroboration and is_confirmed_candidate and conf < 0.90 and not exact_same_conf:
                 if existing_tent is None:
                     return await self._insert_tentative(
                         pid, cat, slot, body, vis, source_stream, addr, conf, banter,
@@ -861,38 +867,39 @@ class PersonFactsMixin:
                         for s in new_scopes
                     )
                 )
-            # Insert/validate first, retire old rows only after a replacement really exists.
+            # Insert/validate first, retire old rows only after a replacement really exists (single transaction).
             new_ids: list[str] = []
-            for scope_vis in new_scopes:
-                fid = await self.upsert_fact(
-                    person_id=pid,
-                    category=chosen_cat,
-                    slot_key=chosen_slot,
-                    content=body,
-                    visibility=scope_vis,
-                    source_stream=source_stream,
-                    confidence=0.90,
-                    require_corroboration=False,
-                )
-                if not fid:
-                    return {"ok": False, "changed": 0, "action": "replace"}
-                if fid not in new_ids:
-                    new_ids.append(fid)
             retired = 0
-            for r in targets:
-                old_fid = str(r["fact_id"])
-                if old_fid in new_ids:
-                    continue
-                # 若 upsert_fact 已用新 fact_id 将旧行标为 superseded，保留其 superseded_by 链路，绝不覆写成 forgotten:*
-                cur_row = await self.db.fetchone(
-                    "SELECT status FROM person_facts WHERE fact_id = ?",
-                    (old_fid,),
-                )
-                if cur_row and str(cur_row.get("status") or "") == "superseded":
-                    retired += 1
-                    continue
-                if await self.forget_fact(old_fid, reason="forgotten:revised_by_self"):
-                    retired += 1
+            async with self.db.transaction():
+                for scope_vis in new_scopes:
+                    fid = await self.upsert_fact(
+                        person_id=pid,
+                        category=chosen_cat,
+                        slot_key=chosen_slot,
+                        content=body,
+                        visibility=scope_vis,
+                        source_stream=source_stream,
+                        confidence=0.90,
+                        require_corroboration=False,
+                    )
+                    if not fid:
+                        return {"ok": False, "changed": 0, "action": "replace"}
+                    if fid not in new_ids:
+                        new_ids.append(fid)
+                for r in targets:
+                    old_fid = str(r["fact_id"])
+                    if old_fid in new_ids:
+                        continue
+                    # 若 upsert_fact 已用新 fact_id 将旧行标为 superseded，保留其 superseded_by 链路，绝不覆写成 forgotten:*
+                    cur_row = await self.db.fetchone(
+                        "SELECT status FROM person_facts WHERE fact_id = ?",
+                        (old_fid,),
+                    )
+                    if cur_row and str(cur_row.get("status") or "") == "superseded":
+                        retired += 1
+                        continue
+                    if await self.forget_fact(old_fid, reason="forgotten:revised_by_self"):
+                        retired += 1
             return {
                 "ok": True,
                 "changed": 1,

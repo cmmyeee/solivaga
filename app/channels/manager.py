@@ -150,22 +150,25 @@ class OutboxReviewQueue:
         return await self.get(draft_id)
 
     async def mark_failed(self, draft_id: str, error: str, *, edited_text: str = "") -> OutboxDraft | None:
+        did = str(draft_id or "").strip()
         now = int(time.time() * 1000)
         await self.db.execute(
             """UPDATE channel_outbox
                SET status = 'failed', edited_text = ?, error = ?, updated_at = ?
-               WHERE draft_id = ?""",
-            (str(edited_text or ""), str(error or "")[:300], now, draft_id),
+               WHERE draft_id = ? AND status IN ('pending', 'failed')""",
+            (str(edited_text or ""), str(error or "")[:300], now, did),
         )
-        return await self.get(draft_id)
+        return await self.get(did)
 
     async def discard(self, draft_id: str) -> OutboxDraft | None:
+        did = str(draft_id or "").strip()
         now = int(time.time() * 1000)
         await self.db.execute(
-            "UPDATE channel_outbox SET status = 'discarded', updated_at = ? WHERE draft_id = ?",
-            (now, draft_id),
+            "UPDATE channel_outbox SET status = 'discarded', updated_at = ? "
+            "WHERE draft_id = ? AND status IN ('pending', 'failed')",
+            (now, did),
         )
-        return await self.get(draft_id)
+        return await self.get(did)
 
 
 class ChannelManager:
@@ -403,10 +406,12 @@ class ChannelManager:
         # 否则外部确实发出的内容会被 UI/重试逻辑误判为没发。此判定必须在任何 await 之前。
         if did in self._in_flight_drafts:
             return {"ok": False, "error": "该草稿正在发送中，发送完成前不能丢弃"}
-        draft = await self.outbox.get(draft_id)
+        draft = await self.outbox.get(did)
         if draft is None:
             return {"ok": False, "error": "草稿不存在"}
-        updated = await self.outbox.discard(draft_id)
+        if draft.status not in ("pending", "failed"):
+            return {"ok": False, "error": f"当前状态（{draft.status}）不可丢弃"}
+        updated = await self.outbox.discard(did)
         if self.broadcast is not None and updated is not None:
             try:
                 await self.broadcast("outbox_update", {"action": "discarded", "draft": updated.to_dict()})

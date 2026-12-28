@@ -98,6 +98,11 @@ export function openCloseDialog() {
 
   if ($("dt-close-quit")) {
     $("dt-close-quit").onclick = async () => {
+      const qBtn = $("dt-close-quit");
+      if (qBtn) {
+        qBtn.disabled = true;
+        qBtn.textContent = "正在退出...";
+      }
       await maybeRemember("quit");
       toast("正在保存记忆库并关闭 SoulFlow...");
       try {
@@ -130,6 +135,12 @@ export async function openDesktopHubModal() {
   const closeBehavior = String(info.close_behavior || "ask");
   const bridge = Boolean(info.bridge_ready);
 
+  const defaultManifestUrl = String(info.default_update_manifest_url || "https://github.com/cmmyeee/solivaga/releases/latest/download/manifest.json");
+  const rawManifestUrl = String(info.update_manifest_url || "").trim();
+  const isCustomManifest = Boolean(rawManifestUrl);
+  const effectiveManifestUrl = rawManifestUrl || defaultManifestUrl;
+  const isGitHubSource = /github\.com|githubusercontent\.com/i.test(effectiveManifestUrl);
+
   body.innerHTML = `
     <div class="modal-head">
       <div>
@@ -149,6 +160,10 @@ export async function openDesktopHubModal() {
           <span class="muted">可回滚槽位</span>
           <span>${prevVer ? `v${esc(prevVer)}` : "<span class='muted'>暂无（首次安装）</span>"}</span>
         </div>
+        <div class="row" style="justify-content:space-between">
+          <span class="muted">在线更新源</span>
+          <span>${isCustomManifest ? (isGitHubSource ? "自定义 GitHub 源" : "自定义 HTTPS 源") : "GitHub Releases（默认）"}</span>
+        </div>
         <div class="row" style="justify-content:space-between;gap:12px">
           <span class="muted" style="flex-shrink:0">用户数据目录</span>
           <code style="font-size:11px;word-break:break-all;text-align:right">${esc(info.data_dir || "")}</code>
@@ -161,15 +176,18 @@ export async function openDesktopHubModal() {
 
       <div class="card" style="padding:12px;display:grid;gap:8px">
         <div style="font-weight:600;font-size:13px">一键升级与维护</div>
+        <div id="dt-action-status" class="hidden" style="font-size:12px;padding:8px 10px;border-radius:6px;background:var(--bg-elevated,rgba(127,127,127,0.12));line-height:1.5"></div>
         <div class="row" style="flex-wrap:wrap;gap:8px">
           <button type="button" class="btn primary small" id="dt-btn-local-upd" ${bridge ? "" : "disabled"}>从更新包热更新 (.zip)</button>
-          <button type="button" class="btn small" id="dt-btn-remote-upd" ${bridge ? "" : "disabled"}>检查在线更新</button>
+          <button type="button" class="btn small" id="dt-btn-remote-upd" ${bridge ? "" : "disabled"}>检查在线更新（GitHub）</button>
           ${prevVer ? `<button type="button" class="btn small" id="dt-btn-rollback" ${bridge ? "" : "disabled"}>回滚到 v${esc(prevVer)}</button>` : ""}
           <button type="button" class="btn small" id="dt-btn-open-data" ${bridge ? "" : "disabled"}>打开数据目录</button>
           <button type="button" class="btn small" id="dt-btn-restart" ${bridge ? "" : "disabled"}>重启后端</button>
           <button type="button" class="btn small" id="dt-btn-quit" ${bridge ? "" : "disabled"} style="color:var(--red,#dc2626);border-color:var(--red,#dc2626)">彻底退出软件</button>
         </div>
-        <small class="muted">每次热更新前都会自动用 SQLite 在线备份 <code>brain.sqlite</code> 至 <code>user_data/backups/</code>，若新版本启动失败会自动回滚，且 QQ 引擎不断线。</small>
+        <small class="muted">
+          在线更新从 <strong>${isGitHubSource ? "GitHub" : "远程 HTTPS 地址"}</strong> 拉取清单与更新包${isGitHubSource ? "，自动读取 Windows HTTP 系统代理；国内直连可能较慢或失败（暂不支持 SOCKS/PAC 自动代理）" : ""}。若拉取失败，可手动下载更新包后点「从更新包热更新 (.zip)」。每次升级前都会自动备份 <code>brain.sqlite</code> 至 <code>user_data/backups/</code>，新版本启动失败会自动回滚。
+        </small>
       </div>
 
       <div class="card" style="padding:12px;display:grid;gap:8px">
@@ -184,9 +202,9 @@ export async function openDesktopHubModal() {
       </div>
 
       <div class="card" style="padding:12px;display:grid;gap:8px">
-        <label style="font-weight:600;font-size:13px" for="dt-manifest-url">远程更新清单地址（可选，manifest.json）</label>
+        <label style="font-weight:600;font-size:13px" for="dt-manifest-url">远程更新清单地址（留空使用 GitHub Releases 默认源）</label>
         <div class="row" style="gap:8px">
-          <input id="dt-manifest-url" type="url" style="flex:1" placeholder="https://example.com/soulflow/manifest.json" value="${esc(info.update_manifest_url || "")}" />
+          <input id="dt-manifest-url" type="url" style="flex:1" placeholder="${esc(defaultManifestUrl)}" value="${esc(rawManifestUrl)}" />
           <button type="button" class="btn small" id="dt-btn-save-url">保存</button>
         </div>
       </div>
@@ -202,11 +220,33 @@ export async function openDesktopHubModal() {
     if (e.target === dlg) close();
   };
 
+  let _actionBusy = false;
+  const setStatus = (msg, isErr = false) => {
+    const el = $("dt-action-status");
+    if (!el) return;
+    if (!msg) {
+      el.classList.add("hidden");
+      el.textContent = "";
+      return;
+    }
+    el.classList.remove("hidden");
+    el.style.color = isErr ? "var(--red,#dc2626)" : "";
+    el.textContent = msg;
+  };
+  const setBusyButtons = (busy) => {
+    _actionBusy = busy;
+    for (const id of ["dt-btn-local-upd", "dt-btn-remote-upd", "dt-btn-rollback", "dt-btn-restart"]) {
+      const btn = $(id);
+      if (btn) btn.disabled = busy || !bridge;
+    }
+  };
+
   const waitForReload = (prevPid) => {
     const startedAt = Date.now();
     const timer = setInterval(async () => {
       if (Date.now() - startedAt > 45000) {
         clearInterval(timer);
+        toast("等待新版本重启超时，请查看日志或手动重启桌面端", true);
         return;
       }
       try {
@@ -225,19 +265,32 @@ export async function openDesktopHubModal() {
   };
 
   const runAction = async (action, label) => {
+    if (_actionBusy) return;
+    setBusyButtons(true);
+    const hint = action === "check_remote_update"
+      ? `${label}中（正在从 ${isGitHubSource ? "GitHub" : "远程地址"} 拉取，如走代理或网速较慢可能需要数秒至数十秒）...`
+      : action === "pick_local_update"
+        ? "请在弹出的系统文件窗口中选择热更新包 (.zip)..."
+        : `${label}中，请稍候...`;
+    setStatus(hint, false);
     toast(`${label}...`);
     try {
       const res = await api("/api/desktop/action", {
         method: "POST",
         body: JSON.stringify({ action }),
       });
+      setStatus(res.message || `${label}完成`, false);
       toast(res.message || `${label}完成`);
       if (res.reloading) {
         close();
         waitForReload(info.pid);
       }
     } catch (e) {
-      toast(`${label}失败: ${e.message || e}`);
+      const msg = `${label}失败: ${e.message || e}`;
+      setStatus(msg, true);
+      toast(msg, true);
+    } finally {
+      setBusyButtons(false);
     }
   };
 

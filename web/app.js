@@ -540,7 +540,7 @@ function connectWS() {
         });
       }
       if (msg.type === "outbox_update") {
-        if (msg.payload && msg.payload.action === "created") {
+        if (msg.data && msg.data.action === "created") {
           toast("收到一条待审阅的外发草稿（平台与插件 → 多平台总览）");
         }
         syncTopBar().then(() => renderTopSubnav());
@@ -548,7 +548,7 @@ function connectWS() {
         if (window.__sfRefreshHome) window.__sfRefreshHome();
       }
       if (msg.type === "growth_proposal_update") {
-        if (msg.payload && msg.payload.action === "created") {
+        if (msg.data && msg.data.action === "created") {
           toast("收到一条待审成长提案（人设与记忆 → 成长与技能）");
         }
         syncTopBar().then(() => renderTopSubnav());

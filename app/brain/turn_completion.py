@@ -40,11 +40,6 @@ class TurnCompletionMixin:
                 [*decision.used_memory_ids, *[f"self:{x}" for x in used_note_ids]]
             )
         )
-        if decision.used_memory_ids:
-            try:
-                await self.recall.indexer.bump_cited(decision.used_memory_ids)
-            except Exception as exc:
-                self._log("debug", f"记忆 cited 统计失败：{type(exc).__name__}")
         recalled_ids = injected_ids
         used_refs = used_ids
 
@@ -316,7 +311,7 @@ class TurnCompletionMixin:
                     emit_payload={"drafts": delivered_texts},
                 )
                 return {"decision": "drafted", "bubbles": delivered_texts, "trace_id": trace_id}
-            if err_reason:
+            if err_reason and not delivered_texts:
                 _invalidate_hot_on_abort(f"deliver_error:{err_reason}")
                 if not is_public_thread:
                     self._schedule_background_compaction(stream_id)
@@ -342,7 +337,13 @@ class TurnCompletionMixin:
             if trigger_type == "followup":
                 self._last_followup_spoke_at[stream_id] = int(time.time() * 1000)
 
-            if not getattr(decision, "used_memory_ids", None):
+            explicit_mems = list(dict.fromkeys(getattr(decision, "used_memory_ids", None) or ()))
+            if explicit_mems:
+                try:
+                    await self.recall.indexer.bump_cited(explicit_mems)
+                except Exception as exc:
+                    self._log("debug", f"记忆 cited 统计失败：{type(exc).__name__}")
+            else:
                 from .citation_infer import infer_used_memory_ids
 
                 inferred_mems = infer_used_memory_ids(
@@ -360,22 +361,26 @@ class TurnCompletionMixin:
 
             # 确认真实发出后才落盘心境/独白，避免被撤回/过时丢弃的未发草稿提前污染下轮心境（如自以为已认错）
             await _apply_mood_now()
-            if use_hot_session:
+            if err_reason:
+                _invalidate_hot_on_abort(f"partial_deliver_error:{err_reason}")
+            elif use_hot_session:
                 _commit_hot_turn(extra_seen_ids=delivered_msg_ids)
             await self.streams.mark_checked(stream_id, sensor_summary or None)
             await self._record_trace(
                 trace_id=trace_id,
                 stream_id=stream_id,
                 trigger_type=trigger_type,
-                decision="spoke",
+                decision="partial_spoke" if err_reason else "spoke",
                 compressor_out=sensor_summary,
                 recalled_refs=recalled_ids,
                 used_refs=used_refs,
                 tool_calls=ctx.trace_calls,
                 planner_out=planner_raw,
                 expressor_out=json.dumps(delivered_texts, ensure_ascii=False),
-                emit_payload={"bubbles": delivered_texts},
+                emit_payload={"bubbles": delivered_texts, **({"partial_error": err_reason} if err_reason else {})},
             )
             if not is_public_thread:
                 self._schedule_background_compaction(stream_id)
+            if err_reason:
+                return {"decision": "partial_error", "reason": err_reason, "bubbles": delivered_texts, "trace_id": trace_id}
             return {"decision": "spoke", "bubbles": delivered_texts, "trace_id": trace_id}

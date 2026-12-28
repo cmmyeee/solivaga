@@ -962,16 +962,19 @@ class MemoryConsolidator(ThreadClusterMixin):
                         )
                         owner_pids = {str(r["person_id"]) for r in owner_rows if r.get("person_id")}
                         owner_uids |= {str(r["platform_uid"]) for r in owner_rows if r.get("platform_uid")}
-                        for m in msgs:
-                            if m.get("is_self"):
-                                continue
-                            # 严禁用可随意修改的群名片 sender_name 判定主人身份（防止冒充解锁 SELF.md 直写）
-                            if (
+                        human_msgs = [m for m in msgs if not m.get("is_self")]
+                        # 严禁用可随意修改的群名片 sender_name 判定主人身份；
+                        # 群聊批次若夹杂非主人发言，不能仅因主人同批说过话就把整批反馈当作可信主人反馈。
+                        def _is_owner_msg(m: dict[str, Any]) -> bool:
+                            return (
                                 str(m.get("person_id") or "") in owner_pids
                                 or str(m.get("sender_uid") or "") in owner_uids
-                            ):
-                                owner_in_batch = True
-                                break
+                            )
+                        if human_msgs:
+                            if chat_type == "group":
+                                owner_in_batch = all(_is_owner_msg(m) for m in human_msgs)
+                            else:
+                                owner_in_batch = any(_is_owner_msg(m) for m in human_msgs)
                     except Exception:
                         owner_in_batch = False
                 try:
@@ -1480,17 +1483,6 @@ class MemoryConsolidator(ThreadClusterMixin):
                                     and str(m.get("person_id") or "") not in ("", "SELF", "UNKNOWN")
                                 },
                             )
-                            await self._apply_side_effects(
-                                parsed,
-                                sid=sid,
-                                chat_type=chat_type,
-                                msgs=seg,
-                                bot_pids=bot_pids,
-                                bot_names=bot_names,
-                                name_to_pid=ctx["name_to_pid"],
-                                recent_eps=ctx["recent_eps"],
-                                write_hot_episode=True,
-                            )
                             await self.db.executemany(
                                 "UPDATE raw_messages SET consolidated = 1 WHERE msg_id = ?",
                                 [(mid,) for mid in pending_ids],
@@ -1512,6 +1504,23 @@ class MemoryConsolidator(ThreadClusterMixin):
                             await self.indexer.upsert_consolidation_checkpoint(
                                 sid, last_ts=seg_last, last_id=pending_ids[-1], conn=self.db.conn
                             )
+                        # Side effects invoke nested transactions (revise_v2_fact / personality upsert_fact)
+                        # and intentionally swallow soft errors; run AFTER outer commit so a soft failure
+                        # cannot poison `_tx_failed` and roll back the entire cluster + consolidation cycle.
+                        try:
+                            await self._apply_side_effects(
+                                parsed,
+                                sid=sid,
+                                chat_type=chat_type,
+                                msgs=seg,
+                                bot_pids=bot_pids,
+                                bot_names=bot_names,
+                                name_to_pid=ctx["name_to_pid"],
+                                recent_eps=ctx["recent_eps"],
+                                write_hot_episode=True,
+                            )
+                        except Exception as se_exc:
+                            self._log("warn", f"整编副作用应用失败（主记忆已落盘）：{type(se_exc).__name__}: {se_exc}")
                         stats["memories"] += 1
                         stats["facts"] += len(fact_ids)
                         stats["threads_flushed"] += 1

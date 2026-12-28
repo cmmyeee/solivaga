@@ -154,10 +154,15 @@ def register_persons_routes(ctx: RouterContext) -> None:
 
     @app.get("/api/persons/{person_id}")
     async def get_person(person_id: str) -> dict[str, Any]:
-        payload = await list_persons()
-        for item in payload.get("items") or []:
-            if str(item.get("person_id")) == str(person_id):
-                return item
+        p = await runtime.persons.get(person_id)
+        if p is not None:
+            item = p.model_dump() if hasattr(p, "model_dump") else dict(p)
+            try:
+                facts = await runtime.persons.list_facts(person_id, include_legacy=True)
+                item["facts"] = [f.model_dump() if hasattr(f, "model_dump") else dict(f) for f in facts]
+            except Exception:
+                pass
+            return item
         raise HTTPException(status_code=404, detail="人物不存在")
 
     @app.patch("/api/persons/{person_id}")

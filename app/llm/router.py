@@ -337,40 +337,20 @@ class BrainModelRouter:
                 response_format=response_format,
                 reasoning_effort=reasoning_effort,
             )
-            await self.usage.record(
-                role=role,
-                provider_id=provider.id,
-                model_name=provider.model,
-                prompt_tokens=res.prompt_tokens,
-                completion_tokens=res.completion_tokens,
-                total_tokens=res.total_tokens,
-                latency_ms=res.latency_ms,
-                ok=True,
-                cached_tokens=res.cached_tokens,
-            )
-            self._record_flow(
-                role=role,
-                provider=provider,
-                messages=messages,
-                tools=tools,
-                temperature=temperature,
-                top_p=top_p,
-                max_tokens=max_tokens,
-                reasoning_effort=reasoning_effort,
-                res=res,
-            )
-            return res
         except Exception as exc:
-            await self.usage.record(
-                role=role,
-                provider_id=provider.id,
-                model_name=provider.model,
-                prompt_tokens=0,
-                completion_tokens=0,
-                total_tokens=0,
-                latency_ms=0,
-                ok=False,
-            )
+            try:
+                await self.usage.record(
+                    role=role,
+                    provider_id=provider.id,
+                    model_name=provider.model,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    total_tokens=0,
+                    latency_ms=0,
+                    ok=False,
+                )
+            except Exception:
+                pass
             self._record_flow(
                 role=role,
                 provider=provider,
@@ -405,17 +385,47 @@ class BrainModelRouter:
                             response_format=response_format,
                             reasoning_effort=reasoning_effort,
                         )
-                        await self.usage.record(
+                    except Exception as fb_exc:
+                        try:
+                            await self.usage.record(
+                                role=role,
+                                provider_id=fb.id,
+                                model_name=fb.model,
+                                prompt_tokens=0,
+                                completion_tokens=0,
+                                total_tokens=0,
+                                latency_ms=0,
+                                ok=False,
+                            )
+                        except Exception:
+                            pass
+                        self._record_flow(
                             role=role,
-                            provider_id=fb.id,
-                            model_name=fb.model,
-                            prompt_tokens=res.prompt_tokens,
-                            completion_tokens=res.completion_tokens,
-                            total_tokens=res.total_tokens,
-                            latency_ms=res.latency_ms,
-                            ok=True,
-                            cached_tokens=res.cached_tokens,
+                            provider=fb,
+                            messages=messages,
+                            tools=tools,
+                            temperature=temperature,
+                            top_p=top_p,
+                            max_tokens=max_tokens,
+                            reasoning_effort=reasoning_effort,
+                            error=f"fallback {type(fb_exc).__name__}: {fb_exc}",
+                            fallback_used=True,
                         )
+                    else:
+                        try:
+                            await self.usage.record(
+                                role=role,
+                                provider_id=fb.id,
+                                model_name=fb.model,
+                                prompt_tokens=res.prompt_tokens,
+                                completion_tokens=res.completion_tokens,
+                                total_tokens=res.total_tokens,
+                                latency_ms=res.latency_ms,
+                                ok=True,
+                                cached_tokens=res.cached_tokens,
+                            )
+                        except Exception:
+                            pass
                         self._record_flow(
                             role=role,
                             provider=fb,
@@ -429,17 +439,30 @@ class BrainModelRouter:
                             fallback_used=True,
                         )
                         return res
-                    except Exception as fb_exc:
-                        self._record_flow(
-                            role=role,
-                            provider=fb,
-                            messages=messages,
-                            tools=tools,
-                            temperature=temperature,
-                            top_p=top_p,
-                            max_tokens=max_tokens,
-                            reasoning_effort=reasoning_effort,
-                            error=f"fallback {type(fb_exc).__name__}: {fb_exc}",
-                            fallback_used=True,
-                        )
             raise
+        try:
+            await self.usage.record(
+                role=role,
+                provider_id=provider.id,
+                model_name=provider.model,
+                prompt_tokens=res.prompt_tokens,
+                completion_tokens=res.completion_tokens,
+                total_tokens=res.total_tokens,
+                latency_ms=res.latency_ms,
+                ok=True,
+                cached_tokens=res.cached_tokens,
+            )
+        except Exception:
+            pass
+        self._record_flow(
+            role=role,
+            provider=provider,
+            messages=messages,
+            tools=tools,
+            temperature=temperature,
+            top_p=top_p,
+            max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
+            res=res,
+        )
+        return res

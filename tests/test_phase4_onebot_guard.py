@@ -124,11 +124,12 @@ async def test_risk_breaker_and_qq_tools_approvals(tmp_path):
     assert "[链接]" in hist["messages"][0]["text"]
     assert "evil.example.com" not in hist["messages"][0]["text"]
 
-    # Stranger profile requires confirmation first, then succeeds after approval
+    # Stranger profile requires confirmation first (keyed by opaque apr_* ID, not raw QQ ID)
     prof_wait = await reg.execute("qq_read_profile", {"userId": "55667788"}, grp_ctx)
     assert prof_wait["ok"] is False
     assert prof_wait["status"] == "needs_confirmation"
-    assert "55667788" in approvals
+    assert "55667788" not in approvals
+    assert any(k.startswith("apr_") and v.get("target_uid") == "55667788" for k, v in approvals.items())
 
     mentions["55667788"] = 9999999999.0
     prof_ok = await reg.execute("qq_read_profile", {"userId": "55667788"}, grp_ctx)

@@ -130,6 +130,11 @@ def register_config_models_routes(ctx: RouterContext) -> None:
                     cands = [x for x in old_list if mask_account(x) == s]
                     if len(cands) == 1:
                         rebuilt_b.append(cands[0])
+                    elif len(cands) > 1:
+                        raise HTTPException(
+                            status_code=409,
+                            detail=f"channels.bilibili.{list_key} 存在掩码冲突（{s}），请逐项重新输入完整 UID 后再保存。",
+                        )
                 bc_in[list_key] = list(dict.fromkeys(rebuilt_b))
         next_cfg = AppConfig.model_validate(payload)
         bili_ch_changed = old.channels.bilibili.enabled != next_cfg.channels.bilibili.enabled
@@ -171,7 +176,7 @@ def register_config_models_routes(ctx: RouterContext) -> None:
             if old.onebot.access_token != next_cfg.onebot.access_token:
                 _audit.append("onebot.access_token: （已变更）")
             if _audit:
-                runtime.add_log("warn", "配置变更：" + "；".join(_audit)[:400])
+                runtime.add_log("warn", "config", "配置变更：" + "；".join(_audit)[:400])
         except Exception:
             pass
         if onebot_changed:
@@ -194,10 +199,29 @@ def register_config_models_routes(ctx: RouterContext) -> None:
 
     @app.put("/api/config/models")
     async def put_models_config(payload: dict[str, Any]) -> dict[str, Any]:
-        old_map = {p.id: p.api_key for p in runtime.config.models.providers}
+        from urllib.parse import urlparse
+
+        def _origin_of(raw_url: str) -> tuple[str, str, int]:
+            pu = urlparse((raw_url or "").strip())
+            sch = pu.scheme.lower()
+            return (sch, (pu.hostname or "").lower(), pu.port or (443 if sch == "https" else 80))
+
+        old_providers = {p.id: p for p in runtime.config.models.providers}
         for p in payload.get("providers") or []:
             if isinstance(p, dict) and _is_masked(p.get("api_key", "")):
-                p["api_key"] = old_map.get(str(p.get("id") or ""), "")
+                pid = str(p.get("id") or "")
+                old_p = old_providers.get(pid)
+                if old_p is None:
+                    p["api_key"] = ""
+                    continue
+                new_origin = _origin_of(str(p.get("base_url") or ""))
+                old_origin = _origin_of(str(old_p.base_url or ""))
+                if old_p.api_key and (not new_origin[1] or new_origin != old_origin):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"服务商「{pid}」的 base_url 已变更，禁止复用旧 API Key，请重新填写。",
+                    )
+                p["api_key"] = old_p.api_key
         next_m = ModelsConfig.model_validate(payload)
         runtime.config.save_models(next_m)
         try:
@@ -329,6 +353,8 @@ def register_config_models_routes(ctx: RouterContext) -> None:
                 runtime.config.write_persona_text(body.content)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
+                runtime.heartflow.hot_sessions.invalidate_all(reason="persona_updated")
             return {
                 "ok": True,
                 "item": runtime.config.prompts.describe(

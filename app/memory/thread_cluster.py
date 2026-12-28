@@ -13,7 +13,7 @@ _FOLLOWUP_ANAPHORA_RE = re.compile(
 _SYNTHETIC_EVENT_PREFIXES = ("recall_", "poke_")
 _CONTENT_STOPWORDS = frozenset({"什么", "怎么", "为什", "这个", "那个", "不是", "还是", "就是", "可以", "觉得", "知道", "你们", "我们", "他们", "自己", "这样", "那样"})
 _MEDIA_PLACEHOLDER_RE = re.compile(
-    r"\[(?:图片|动画表情|表情|表情包|视频|语音)(?::\[[^\[\]]*\]|[^\[\]\n]*)*\]"
+    r"\[(?:图片|动画表情|表情|表情包|视频|语音)(?::\[[^\[\]]*\])?[^\[\]\n]*\]"
     r"|\[(?:图片|视频)#img_[0-9a-f]{6,16}(?:\|[^\]\n]*)?\]",
     re.IGNORECASE,
 )
@@ -114,17 +114,26 @@ def _scrub_ghost_fields(parsed: dict[str, Any], ghosts: list[str]) -> None:
             f for f in facts
             if not _mentions_any_name(json.dumps(f, ensure_ascii=False), ghosts)
         ]
-    for key in ("feedback_lesson",):
+    for key in ("feedback_lesson", "personality"):
         val = parsed.get(key)
         if isinstance(val, dict) and _mentions_any_name(json.dumps(val, ensure_ascii=False), ghosts):
             parsed[key] = None
-    for key in ("person_updates",):
+    for key in ("person_updates", "memory_corrections"):
         val = parsed.get(key)
         if isinstance(val, list):
             parsed[key] = [
                 x for x in val
                 if not _mentions_any_name(json.dumps(x, ensure_ascii=False), ghosts)
             ]
+    if isinstance(parsed.get("supersedes"), list):
+        parsed["supersedes"] = [
+            x for x in parsed["supersedes"]
+            if not _mentions_any_name(str(x), ghosts)
+        ]
+    kw = parsed.get("keywords_aliases")
+    if isinstance(kw, str) and kw.strip():
+        parts = [p for p in re.split(r"[\s,;，；、]+", kw.strip()) if p and not _mentions_any_name(p, ghosts)]
+        parsed["keywords_aliases"] = " ".join(parts)
 
 
 class ThreadClusterMixin:
@@ -415,7 +424,7 @@ class ThreadClusterMixin:
                 threads[assigned] = {
                     "thread_id": assigned,
                     "root_msg_id": root_id,
-                    "ancestors": list(reversed(hydrated)),
+                    "ancestors": [],
                     "msgs": [],
                     "all_ids": set(),
                     "last_ts": ts,
@@ -429,7 +438,7 @@ class ThreadClusterMixin:
                 threads[assigned] = {
                     "thread_id": assigned,
                     "root_msg_id": hydrated[-1]["msg_id"] if hydrated else mid,
-                    "ancestors": list(reversed(hydrated)),
+                    "ancestors": [],
                     "msgs": [],
                     "all_ids": set(),
                     "last_ts": ts,

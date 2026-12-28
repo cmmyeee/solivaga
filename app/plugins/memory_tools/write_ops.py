@@ -101,11 +101,15 @@ def build_write_ops_handlers(env):
         if pool == "intention":
             if intentions is None:
                 return {"ok": False, "pool": "intention", "error": "未完成念头存储未初始化"}
+            try:
+                due_min = max(0, min(43200, int(args.get("due_minutes") or 0)))
+            except (TypeError, ValueError):
+                due_min = 0
             item = intentions.add(
                 content=content[:220],
                 kind=str(args.get("kind") or "chat_followup"),
                 target_stream_id=ctx.stream_id,
-                due_minutes=int(args.get("due_minutes") or 0),
+                due_minutes=due_min,
             )
             return await _log_route({"ok": True, "pool": "intention", "note_id": item.get("intention_id"), "item": item, "routed_reason": reason})
 

@@ -421,7 +421,8 @@ class SelfReflectionEngine:
             return {"ok": False, "decision": "parse_failed", "reason": "invalid_json", "reviewed": len(turns)}
 
         thought = str(parsed.get("thought") or "").strip()
-        deltas = parsed.get("deltas") if isinstance(parsed.get("deltas"), list) else []
+        raw_deltas = parsed.get("deltas") if isinstance(parsed.get("deltas"), list) else []
+        deltas = [d for d in raw_deltas if isinstance(d, dict)]
         synth = parsed.get("synthesis_sections") if isinstance(parsed.get("synthesis_sections"), dict) else None
         retire_nids = [str(x).strip() for x in (parsed.get("retire_note_ids") or []) if str(x).strip()]
 

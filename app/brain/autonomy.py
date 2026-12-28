@@ -129,8 +129,18 @@ class IntentionStore:
             lines.append(f"- [{item['intention_id']} | {item['kind']} | {due_txt}{tgt}] {item['content']}")
         return "\n".join(lines)
 
-    def render_all_snapshot(self, limit: int = 8) -> str:
-        opens = self.list_open(limit=limit)
+    def render_all_snapshot(self, limit: int = 8, *, exclude_private_web: bool = False) -> str:
+        opens = self.list_open(limit=limit * 2 if exclude_private_web else limit)
+        if exclude_private_web:
+            opens = [
+                it for it in opens
+                if not (
+                    str(it.get("target_stream_id") or "").startswith("web")
+                    or ":private:" in str(it.get("target_stream_id") or "")
+                    or str(it.get("origin_stream_id") or "").startswith("web")
+                    or ":private:" in str(it.get("origin_stream_id") or "")
+                )
+            ][:limit]
         if not opens:
             return "（暂无未完成念头）"
         now = int(time.time() * 1000)

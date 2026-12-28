@@ -19,7 +19,7 @@ DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soul
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
 DEFAULT_ANCHOR_SRC = REPO_ROOT / "anchor"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_VERSION = "1.2.23"
+DEFAULT_VERSION = "1.2.24"
 DEFAULT_CHANGELOG = "v1.2.23：修复后台记忆整编拆簇丢追问、僵尸 open 水位线、引用计数停摆 9 天、last_recalled_at 误初始化、person_facts 脏/反装槽位与 7 处 ruff 高危隐患（含 delivery.py F821、app.memory→app.brain 循环导入）；新增只读 memory_health_report.py、历史存量清理脚本 cleanup_memory_hygiene.py、ruff 门禁与 build_beta 基础包缓存加速（全量+轻量 270s→11s）。"
 
 EXCLUDE_CODE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".git", "node_modules"}
@@ -500,7 +500,12 @@ def _check_exe_fresh(exe: Path) -> None:
     rust_inputs = [
         *(REPO_ROOT / "desktop" / "src-tauri" / "src").rglob("*.rs"),
         *(REPO_ROOT / "desktop" / "dist").rglob("*"),
+        *(REPO_ROOT / "desktop" / "src-tauri" / "icons").rglob("*"),
         REPO_ROOT / "desktop" / "src-tauri" / "tauri.conf.json",
+        REPO_ROOT / "desktop" / "src-tauri" / "Cargo.toml",
+        REPO_ROOT / "desktop" / "src-tauri" / "Cargo.lock",
+        REPO_ROOT / "desktop" / "src-tauri" / "build.rs",
+        REPO_ROOT / "desktop" / "src-tauri" / "capabilities" / "default.json",
     ]
     newest_rs = max((p.stat().st_mtime for p in rust_inputs if p.is_file()), default=0)
     if exe.stat().st_mtime + 1 < newest_rs:
@@ -697,9 +702,11 @@ def build_beta(
         sample = "\n".join(scan["name_hits"][:20] + scan["secret_like_hits"][:20])
         raise RuntimeError(f"beta residual scan failed (names={scan['name_hit_count']}, secrets={scan['secret_like_count']})\n{sample}")
 
-    if zip_path.exists():
-        zip_path.unlink()
-    files_in_zip, bytes_in_zip = _zip_tree(stage, zip_path)
+    tmp_zip = zip_path.with_suffix(".zip.tmp")
+    if tmp_zip.exists():
+        tmp_zip.unlink()
+    files_in_zip, bytes_in_zip = _zip_tree(stage, tmp_zip)
+    tmp_zip.replace(zip_path)
     sha = _sha256_file(zip_path)
     (Path(str(zip_path) + ".sha256")).write_text(f"{sha}  {zip_path.name}\n", encoding="utf-8")
     report = {

@@ -85,6 +85,7 @@ def register_health_desktop_routes(ctx: RouterContext) -> None:
             "qq_engine_launched_by_us": str(getattr(runtime, "_qq_engine_launched_by_us", "") or ""),
             "slots": slot_state,
             "update_manifest_url": str(settings_data.get("update_manifest_url") or ""),
+            "default_update_manifest_url": "https://github.com/cmmyeee/solivaga/releases/latest/download/manifest.json",
             "close_behavior": close_behavior,
         }
 
@@ -101,16 +102,22 @@ def register_health_desktop_routes(ctx: RouterContext) -> None:
                 data = {}
         if "update_manifest_url" in payload:
             url = str(payload.get("update_manifest_url") or "").strip()
-            if url and not url.lower().startswith(("http://", "https://")):
-                raise HTTPException(status_code=400, detail="更新清单地址必须以 http:// 或 https:// 开头")
+            if url:
+                from urllib.parse import urlparse
+
+                parsed = urlparse(url)
+                scheme = parsed.scheme.lower()
+                host = (parsed.hostname or "").lower()
+                is_loopback = host in ("localhost", "127.0.0.1", "::1")
+                if scheme != "https" and not (scheme == "http" and is_loopback):
+                    raise HTTPException(status_code=400, detail="更新清单地址必须使用 https://（仅本机回环调试允许 http://）")
             data["update_manifest_url"] = url[:512]
         if "close_behavior" in payload:
             cb = str(payload.get("close_behavior") or "ask").strip().lower()
             if cb not in ("ask", "minimize", "quit"):
                 raise HTTPException(status_code=400, detail="close_behavior 仅支持 ask / minimize / quit")
             data["close_behavior"] = cb
-        settings_path.parent.mkdir(parents=True, exist_ok=True)
-        settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(settings_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         return {
             "ok": True,
             "update_manifest_url": str(data.get("update_manifest_url") or ""),

@@ -170,6 +170,7 @@ class _MCPConnection:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            limit=4 * 1024 * 1024,
             env=env,
         )
         self._reader_task = asyncio.create_task(self._stdio_reader_loop())
@@ -272,8 +273,14 @@ class _MCPConnection:
                     await self._proc.stdin.drain()
                 return await asyncio.wait_for(fut, timeout=timeout)
             except asyncio.TimeoutError:
-                # 遵循 MCP 协议：超时取消时通知对端释放计算资源
-                await self.notify("notifications/cancelled", {"requestId": rid, "reason": "timeout"})
+                # 遵循 MCP 协议：超时取消时通知对端释放计算资源（加短超时防止子进程 stdin 阻塞死锁）
+                try:
+                    await asyncio.wait_for(
+                        self.notify("notifications/cancelled", {"requestId": rid, "reason": "timeout"}),
+                        timeout=1.0,
+                    )
+                except Exception:
+                    pass
                 raise
             finally:
                 self._pending.pop(rid, None)
@@ -337,7 +344,7 @@ class _MCPConnection:
                             if expected_id is None or str(parsed.get("id")) == str(expected_id):
                                 data_obj = parsed
                                 break
-                    if data_obj is None:
+                    if data_obj is None and expected_id is None:
                         data_obj = last_valid
                     if data_obj is None:
                         raise RuntimeError("MCP SSE 响应中未找到有效 JSON-RPC 帧")
@@ -551,6 +558,7 @@ class MCPClientManager:
                     "allowed_tiers": list(srv.allowed_tiers or ["owner_private"]),
                     "read_only": bool(srv.read_only),
                     "deferred": bool(srv.deferred),
+                    "timeout_sec": float(srv.timeout_sec),
                     "tools": list(self._registered_tools.get(srv.server_id) or []),
                     "server_info": dict(conn.server_info) if conn else {},
                     "last_error": self._last_errors.get(srv.server_id) or (conn.last_error if conn else ""),

@@ -92,8 +92,8 @@ def register_stream_vision_guard_routes(ctx: RouterContext) -> None:
             "onebot": runtime.qq_adapter.status_dict(),
             "pending_profile_approvals": [
                 {k: v for k, v in item.items() if k != "target_uid"}
-                | {"approval_id": uid}
-                for uid, item in runtime.pending_profile_approvals.items()
+                | {"approval_id": aid}
+                for aid, item in runtime.pending_profile_approvals.items()
             ],
         }
 

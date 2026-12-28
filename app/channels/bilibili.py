@@ -665,8 +665,16 @@ class BilibiliChannelAdapter(ChannelAdapter):
                 params={"talker_id": talker_id, "session_type": 1, "size": 10},
                 headers=self._headers("https://message.bilibili.com/"),
             )
-            m_body = m_resp.json()
-            if int(m_body.get("code", -1)) != 0:
+            if m_resp.status_code == 412:
+                self._handle_bili_risk_code(412, "fetch_session_msgs")
+                continue
+            if m_resp.status_code != 200:
+                continue
+            try:
+                m_body = m_resp.json()
+            except Exception:
+                continue
+            if not isinstance(m_body, dict) or int(m_body.get("code", -1)) != 0:
                 continue
             raw_msgs = ((m_body.get("data") or {}).get("messages")) or []
             for m in reversed(raw_msgs):
@@ -818,7 +826,12 @@ class BilibiliChannelAdapter(ChannelAdapter):
             if resp.status_code == 412:
                 self._handle_bili_risk_code(412, "reply/add")
                 return DeliveryReceipt(ok=False, error="bilibili_http_412", retcode=412)
-            body = resp.json()
+            if resp.status_code != 200:
+                return DeliveryReceipt(ok=False, error=f"bilibili_http_{resp.status_code}", retcode=resp.status_code)
+            try:
+                body = resp.json()
+            except Exception:
+                return DeliveryReceipt(ok=False, error="bilibili_invalid_json", retcode=resp.status_code)
             code = int(body.get("code", -1))
             if code != 0:
                 self._handle_bili_risk_code(code, "reply/add")
@@ -893,7 +906,12 @@ class BilibiliChannelAdapter(ChannelAdapter):
             if resp.status_code == 412:
                 self._handle_bili_risk_code(412, "dm/send_msg")
                 return DeliveryReceipt(ok=False, error="bilibili_http_412", retcode=412)
-            body = resp.json()
+            if resp.status_code != 200:
+                return DeliveryReceipt(ok=False, error=f"bilibili_http_{resp.status_code}", retcode=resp.status_code)
+            try:
+                body = resp.json()
+            except Exception:
+                return DeliveryReceipt(ok=False, error="bilibili_invalid_json", retcode=resp.status_code)
             code = int(body.get("code", -1))
             if code != 0:
                 self._handle_bili_risk_code(code, "dm/send_msg")

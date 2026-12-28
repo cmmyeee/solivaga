@@ -209,18 +209,30 @@ def register_growth_skills_mcp_routes(ctx: RouterContext) -> None:
         existing = next((s for s in next_cfg.mcp.servers if s.server_id == sid), None)
         raw_headers = payload.get("headers") if isinstance(payload.get("headers"), dict) else {}
         if existing is not None:
-            merged_headers = dict(existing.headers or {})
+            old_headers = dict(existing.headers or {})
+            rebuilt_headers: dict[str, str] = {}
             for k, v in raw_headers.items():
-                if not _is_masked(str(v)):
-                    merged_headers[str(k)] = str(v)
-            raw_headers = merged_headers
+                sk = str(k)
+                sv = str(v)
+                if _is_masked(sv):
+                    if sk in old_headers:
+                        rebuilt_headers[sk] = old_headers[sk]
+                else:
+                    rebuilt_headers[sk] = sv
+            raw_headers = rebuilt_headers
         raw_env = payload.get("env") if isinstance(payload.get("env"), dict) else {}
         if existing is not None:
-            merged_env = dict(existing.env or {})
+            old_env = dict(existing.env or {})
+            rebuilt_env: dict[str, str] = {}
             for k, v in raw_env.items():
-                if not _is_masked(str(v)):
-                    merged_env[str(k)] = str(v)
-            raw_env = merged_env
+                sk = str(k)
+                sv = str(v)
+                if _is_masked(sv):
+                    if sk in old_env:
+                        rebuilt_env[sk] = old_env[sk]
+                else:
+                    rebuilt_env[sk] = sv
+            raw_env = rebuilt_env
 
         args_val = payload.get("args")
         if isinstance(args_val, str):

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import re
 import time
@@ -623,7 +624,7 @@ class VisionReader:
 
         # 纯文字诉求：先走本机 Windows OCR（零 token、逐字准确），失败再交给视觉模型
         if text_only and cfg.windows_ocr_fallback:
-            text = self._ocr(prepared)
+            text = await asyncio.to_thread(self._ocr, prepared)
             if text:
                 limit = max(200, int(cfg.detail_max_chars))
                 if self.cache is not None:

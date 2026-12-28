@@ -114,16 +114,21 @@ class QQOneBotAdapter:
                 droot = droot if droot.is_absolute() else self.config.resolve_path(droot)
             else:
                 droot = Path(getattr(self.config, "napuketto_dir", self.config.root_dir / "napuketto")) / "data"
+            uin = str((getattr(npk_cfg, "qq_uin", "") if npk_cfg else "") or self.config.app.onebot.account_id or "").strip()
+            sup_key = ""
             sup = droot / "supervisor.json"
             if sup.is_file():
                 j = json.loads(sup.read_text(encoding="utf-8-sig"))
                 if isinstance(j, dict) and j.get("pid"):
-                    return f"sup:{j.get('pid')}:{j.get('startedAt') or ''}"
-            uin = str((getattr(npk_cfg, "qq_uin", "") if npk_cfg else "") or self.config.app.onebot.account_id or "").strip()
+                    sup_key = f"sup:{j.get('pid')}:{j.get('startedAt') or ''}"
+            acct_key = ""
             if uin and (droot / uin / "runtime.json").is_file():
                 j = json.loads((droot / uin / "runtime.json").read_text(encoding="utf-8-sig"))
                 if isinstance(j, dict) and j.get("pid"):
-                    return f"acct:{j.get('pid')}:{j.get('startedAt') or ''}"
+                    acct_key = f"acct:{j.get('pid')}:{j.get('startedAt') or ''}"
+            if acct_key and sup_key:
+                return f"{sup_key}|{acct_key}"
+            return acct_key or sup_key
         except Exception:
             pass
         return ""
@@ -228,6 +233,11 @@ class QQOneBotAdapter:
                 await self._task
             except (asyncio.CancelledError, Exception):
                 pass
+        bg_pending = [t for t in list(self._bg_tasks) if not t.done()]
+        for t in bg_pending:
+            t.cancel()
+        if bg_pending:
+            await asyncio.gather(*bg_pending, return_exceptions=True)
         self._task = None
         await self._emit_status()
 
@@ -503,13 +513,18 @@ class QQOneBotAdapter:
                     # 仅对发送类动作（或明确冻结/禁言/下线告警）触发全局熔断，避免普通查询频繁/参数异常导致 30 分钟断线
                     if _RISK_NOTICE_RE.search(msg) and (not act_name or act_name in _RISK_SEND_ACTIONS):
                         self.risk_breaker.trigger(f"OneBot 风险告警: {msg[:100]}", duration_sec=int(self.config.app.guard.risk_pause_sec or 1800))
-                        asyncio.create_task(self._close_ws())
-                        asyncio.create_task(self._emit_status())
+                        t1 = asyncio.create_task(self._close_ws())
+                        t2 = asyncio.create_task(self._emit_status())
+                        for _t in (t1, t2):
+                            self._bg_tasks.add(_t)
+                            _t.add_done_callback(self._bg_tasks.discard)
                     fut.set_exception(RuntimeError(f"OneBot 操作失败 (retcode={retcode}): {msg or data.get('status')}"))
             return
 
         if data.get("post_type") in ("message", "notice"):
-            asyncio.create_task(self._process_incoming_payload(data))
+            t = asyncio.create_task(self._process_incoming_payload(data))
+            self._bg_tasks.add(t)
+            t.add_done_callback(self._bg_tasks.discard)
 
     async def handle_raw_event_for_test(self, payload: dict[str, Any]) -> None:
         await self._process_incoming_payload(payload)
@@ -537,12 +552,22 @@ class QQOneBotAdapter:
             ntype = str(payload.get("notice_type") or "")
             sub = str(payload.get("sub_type") or "")
             uid = str(payload.get("user_id") or payload.get("sender_id") or "").strip()
+            ban_dur = 0
+            try:
+                ban_dur = int(payload.get("duration") or 0)
+            except (TypeError, ValueError):
+                ban_dur = 0
+            is_lift_or_zero = (sub == "lift_ban") or (
+                payload.get("duration") is not None and ban_dur <= 0
+            )
             if (ntype == "kicked_offline" and (not self_id or uid == self_id)) or (
-                ntype == "group_ban" and bool(self_id) and uid == self_id
+                ntype == "group_ban" and bool(self_id) and uid == self_id and not is_lift_or_zero
             ):
                 self.risk_breaker.trigger(f"OneBot notice risk: {ntype}", duration_sec=int(self.config.app.guard.risk_pause_sec or 1800))
                 if self._ws is not None:
-                    asyncio.create_task(self._close_ws())
+                    t = asyncio.create_task(self._close_ws())
+                    self._bg_tasks.add(t)
+                    t.add_done_callback(self._bg_tasks.discard)
                 await self._emit_status()
                 return
 
@@ -636,7 +661,7 @@ class QQOneBotAdapter:
                 # 撤回通知用于擦除原消息（G12）和留存现场记录，但不应被当作新对话唤醒 followup
                 safe_meta["passive_notice"] = True
                 ev = UnifiedMessageEvent(
-                    msg_id=f"recall_{recalled_mid or uuid.uuid4().hex[:8]}",
+                    msg_id=f"recall_{norm_mid or uuid.uuid4().hex[:8]}",
                     stream_id=stream_id,
                     platform="qq",
                     chat_type=chat_type,  # type: ignore[arg-type]

@@ -177,6 +177,10 @@ class NapukettoService:
         except Exception:
             return False
 
+    def detach_owned_process(self) -> None:
+        """Detach the managed Napuketto process so Python shutdown (hot-update/restart) keeps QQ online."""
+        self._proc = None
+
     def _atexit_cleanup(self) -> None:
         """Safety net: if Python exits unexpectedly while owning a real managed Napuketto subprocess, terminate it."""
         proc = self._proc
@@ -499,6 +503,7 @@ class NapukettoService:
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 errors="replace",
                 timeout=15,
                 creationflags=_CREATE_NO_WINDOW if os.name == "nt" else 0,
@@ -1358,6 +1363,7 @@ class NapukettoService:
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             errors="replace",
             timeout=25,
             creationflags=_CREATE_NO_WINDOW if os.name == "nt" else 0,
@@ -1572,6 +1578,7 @@ class NapukettoService:
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 errors="replace",
                 timeout=20,
                 creationflags=_CREATE_NO_WINDOW if os.name == "nt" else 0,

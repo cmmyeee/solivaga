@@ -517,13 +517,22 @@ class AutonomyRunnerMixin:
                 try:
                     c_db = getattr(self.streams, "db", None)
                     if c_db is not None:
-                        c_rows = await c_db.fetchall(
-                            "SELECT sender_name, content_text FROM raw_messages "
-                            "WHERE (stream_id LIKE '%:group:%' OR stream_id = 'web:main') "
-                            "AND is_self = 0 AND created_at >= ? "
-                            "ORDER BY created_at DESC LIMIT 24",
-                            (now_ms - 24 * 3600_000,),
-                        )
+                        if has_group_cand:
+                            c_rows = await c_db.fetchall(
+                                "SELECT sender_name, content_text FROM raw_messages "
+                                "WHERE stream_id = ? "
+                                "AND is_self = 0 AND created_at >= ? "
+                                "ORDER BY created_at DESC LIMIT 24",
+                                (first_group_sid, now_ms - 24 * 3600_000),
+                            )
+                        else:
+                            c_rows = await c_db.fetchall(
+                                "SELECT sender_name, content_text FROM raw_messages "
+                                "WHERE (stream_id LIKE '%:group:%' OR stream_id = 'web:main') "
+                                "AND is_self = 0 AND created_at >= ? "
+                                "ORDER BY created_at DESC LIMIT 24",
+                                (now_ms - 24 * 3600_000,),
+                            )
                         for cr in c_rows or []:
                             txt_c = re.sub(r"\[[^\]]+\]", " ", str(cr.get("content_text") or "")).strip()
                             txt_c = re.sub(r"\s+", " ", txt_c)
@@ -552,12 +561,21 @@ class AutonomyRunnerMixin:
 
                     p_db = getattr(self.streams, "db", None)
                     if p_db is not None:
-                        pro_rows = await p_db.fetchall(
-                            "SELECT stream_id, expressor_out, tool_calls_json, planner_out, created_at FROM thought_traces "
-                            "WHERE trigger_type = 'proactive' AND decision = 'spoke' AND created_at >= ? "
-                            "ORDER BY created_at DESC LIMIT 12",
-                            (now_ms - 24 * 3600_000,),
-                        )
+                        if has_group_cand:
+                            pro_rows = await p_db.fetchall(
+                                "SELECT stream_id, expressor_out, tool_calls_json, planner_out, created_at FROM thought_traces "
+                                "WHERE trigger_type = 'proactive' AND decision = 'spoke' "
+                                "AND stream_id LIKE '%:group:%' AND created_at >= ? "
+                                "ORDER BY created_at DESC LIMIT 12",
+                                (now_ms - 24 * 3600_000,),
+                            )
+                        else:
+                            pro_rows = await p_db.fetchall(
+                                "SELECT stream_id, expressor_out, tool_calls_json, planner_out, created_at FROM thought_traces "
+                                "WHERE trigger_type = 'proactive' AND decision = 'spoke' AND created_at >= ? "
+                                "ORDER BY created_at DESC LIMIT 12",
+                                (now_ms - 24 * 3600_000,),
+                            )
                         proactive_dedup_keys, proactive_dedup_texts = extract_proactive_dedup_state(pro_rows or [])
                         for pr in pro_rows or []:
                             raw_e = str(pr.get("expressor_out") or "").strip()
@@ -579,7 +597,11 @@ class AutonomyRunnerMixin:
                     recent_proactive_lines = []
                     proactive_dedup_keys = set()
                     proactive_dedup_texts = []
-                intentions_snap = self.intentions.render_all_snapshot(limit=8) if self.intentions is not None else "（暂无）"
+                intentions_snap = (
+                    self.intentions.render_all_snapshot(limit=8, exclude_private_web=has_group_cand)
+                    if self.intentions is not None
+                    else "（暂无）"
+                )
                 if chosen_mode == "self_evolve":
                     with llm_flow_scope(trace_id, stream_id="autonomy:self", stream_name="证据复盘与睡眠整合", trigger_type="autonomy:self_evolve"):
                         result = await self.reflection.review_once(

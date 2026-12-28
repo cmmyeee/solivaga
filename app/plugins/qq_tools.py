@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 import time
+import uuid
 from collections import deque
 from datetime import datetime
 from typing import Any, Protocol
@@ -156,10 +158,16 @@ def register_qq_tools(
         if mode == "whitelist" and not in_whitelist:
             return {"ok": False, "status": "blocked", "error": "当前仅允许查询白名单好友资料。"}
         if mode == "confirm" and not in_whitelist and not recently_mentioned and not explicit_web:
-            pending_approvals[target] = {
+            approval_id = f"apr_{uuid.uuid4().hex[:12]}"
+            safe_stream = re.sub(r"\d{5,}", lambda m: f"{m.group(0)[:2]}***{m.group(0)[-2:]}", str(ctx.stream_id or ""))
+            # Deduplicate repeated requests for the same target UID
+            for existing_id, existing_item in list(pending_approvals.items()):
+                if existing_item.get("target_uid") == target:
+                    pending_approvals.pop(existing_id, None)
+            pending_approvals[approval_id] = {
                 "user_id_masked": f"{target[:2]}***{target[-2:]}",
                 "target_uid": target,
-                "requested_from": ctx.stream_id,
+                "requested_from": safe_stream,
                 "requested_at": int(now * 1000),
             }
             return {

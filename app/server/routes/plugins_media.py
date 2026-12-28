@@ -579,7 +579,15 @@ def register_media_routes(ctx: RouterContext) -> None:
             "accent_preset",
         ):
             if key in raw_br and raw_br[key] is not None:
-                merged_br[key] = str(raw_br[key]).strip()
+                val = str(raw_br[key]).strip()
+                if key in ("avatar_url", "banner_url") and val:
+                    low_v = val.lower()
+                    if not (low_v.startswith(("https://", "http://")) or (val.startswith("/") and not val.startswith("//"))):
+                        val = ""
+                if key in ("avatar_focus", "banner_focus") and val:
+                    if not re.fullmatch(r"\d{1,3}%\s+\d{1,3}%", val):
+                        val = "50% 50%"
+                merged_br[key] = val
         next_cfg.branding = BrandingConfig.model_validate(merged_br)
         if isinstance(payload.get("bot_name"), str) and payload["bot_name"].strip():
             next_cfg.persona.name = payload["bot_name"].strip()[:40]

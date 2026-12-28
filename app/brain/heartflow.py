@@ -657,7 +657,14 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                     turn_t0=turn_t0, is_direct=is_direct, is_public_thread=is_public_thread, must_reply=must_reply,
                     recent=recent, ctx=ctx, decision=decision, planner_raw=planner_raw,
                     recalled_ids=ctx.injected_memory_ids, used_refs=list(
-                        dict.fromkeys([*decision.used_memory_ids, *[f"self:{x}" for x in decision.used_self_note_ids]])
+                        dict.fromkeys([
+                            *decision.used_memory_ids,
+                            *[
+                                f"self:{x}"
+                                for x in (decision.used_self_note_ids or ())
+                                if x in (ctx.injected_self_note_ids or ())
+                            ],
+                        ])
                     ),
                     use_hot_session=use_hot_session, planner_focus_ids=planner_focus_ids, quote_map=quote_map,
                     bot_person_ids=bot_person_ids, commit_hot_turn=_commit_hot_turn,

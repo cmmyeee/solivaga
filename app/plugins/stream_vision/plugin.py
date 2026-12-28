@@ -390,9 +390,9 @@ def register_stream_vision_tools(
             return {"ok": False, "error": "没有可用的画面帧"}
         if not service.router.is_ready("vision"):
             return {"ok": False, "error": "未配置 vision 多模态模型，无法识图；可改用 sv_blocks 或 sv_text。", "sample": path.name}
-        img = Image.open(path)
         buf = io.BytesIO()
-        img.save(buf, format="PNG")
+        with Image.open(path) as img:
+            img.save(buf, format="PNG")
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         resp = await service.router.complete(
             "vision",
@@ -433,7 +433,7 @@ def register_stream_vision_tools(
         ToolSpec("sv_scenes", "观察一段画面并抽取变化最剧烈的场景峰值时刻。", {"type": "object", "properties": {"seconds": {"type": "number"}, "top_k": {"type": "integer"}}}, h_sv_scenes, category="stream_vision", is_enabled=_enabled),
         ToolSpec("sv_blocks", "读取最新帧的 32x18 矢量块布局 SVG（零图片 Token）。", {"type": "object", "properties": {"mode": {"type": "string", "enum": ["latest", "live"]}}}, h_sv_blocks, category="stream_vision", is_enabled=_enabled),
         ToolSpec("sv_frame", "仅当块布局与 OCR 看不明白时，按需提取原图帧交给视觉模型简短解答。", {"type": "object", "properties": {"sample_id": {"type": "string"}, "question": {"type": "string"}}}, h_sv_frame, category="stream_vision", is_enabled=_enabled),
-        ToolSpec("sv_memory", "读写或清空 StreamVision 视觉工作记忆（sink/ring/text）。", {"type": "object", "properties": {"op": {"type": "string", "enum": ["read", "append", "clear"]}, "layer": {"type": "string", "enum": ["sink", "ring", "text"]}}}, h_sv_memory, category="stream_vision", is_enabled=_enabled),
+        ToolSpec("sv_memory", "读写或清空 StreamVision 视觉工作记忆（sink/ring/text）。", {"type": "object", "properties": {"op": {"type": "string", "enum": ["read", "append", "clear"]}, "layer": {"type": "string", "enum": ["sink", "ring", "text"]}, "item": {"type": "object"}}}, h_sv_memory, category="stream_vision", is_enabled=_enabled),
     ]
     for s in specs:
         registry.register(s)

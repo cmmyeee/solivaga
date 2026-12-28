@@ -30,6 +30,21 @@ pub struct DesktopActions {
     pub sidecar: SidecarManager,
     pub op_lock: Arc<Mutex<()>>,
     pub op_in_progress: Arc<AtomicBool>,
+    pub quitting: Arc<AtomicBool>,
+}
+
+pub const DEFAULT_UPDATE_MANIFEST_URL: &str =
+    "https://github.com/cmmyeee/solivaga/releases/latest/download/manifest.json";
+
+impl DesktopActions {
+    pub fn wait_op_and_quit(&self, stop_anchor: bool) {
+        self.quitting.store(true, Ordering::Release);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while self.op_in_progress.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.sidecar.stop_graceful(stop_anchor);
+    }
 }
 
 fn explicit_override_allowed() -> bool {
@@ -94,6 +109,9 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max_len: usize) -> std::io::Res
 
 impl DesktopActions {
     pub fn try_begin_op(&self) -> Result<OpBusyGuard, String> {
+        if self.quitting.load(Ordering::Acquire) {
+            return Err("软件正在退出，已拒绝新的维护操作".to_string());
+        }
         if self
             .op_in_progress
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -234,12 +252,6 @@ impl DesktopActions {
                 }))
             }
             Err(boot_err) => {
-                let err_summary = format!(
-                    "新版本 v{} 启动自检失败，已自动回滚到 v{}：{}",
-                    meta.version, old_ver, boot_err
-                );
-                append_desktop_log(data_dir, &err_summary);
-                // Restore same-version overwritten slot if applicable
                 updater::restore_replaced_dir(&new_code_dir, replaced_backup);
                 let _ = updater::write_slot_state(
                     app_root,
@@ -247,12 +259,24 @@ impl DesktopActions {
                         active: old_ver.clone(),
                         previous: prior_previous.filter(|p| p != &old_ver),
                         updated_at: updater::now_unix(),
-                        last_error: Some(err_summary.clone()),
+                        last_error: Some(format!("新版本 v{} 启动自检失败：{boot_err}", meta.version)),
                     },
                 );
-                let _ = self.sidecar.start_slot(&old_ver, &old_code_dir);
-                let url = self.sidecar.current_url();
-                self.navigate_main(&url);
+                let recovery_msg = match self.sidecar.start_slot(&old_ver, &old_code_dir) {
+                    Ok(_) => {
+                        let url = self.sidecar.current_url();
+                        self.navigate_main(&url);
+                        format!("已自动回滚到 v{old_ver}")
+                    }
+                    Err(rb_start_err) => format!(
+                        "尝试自动回滚到 v{old_ver} 但重启旧版本也失败：{rb_start_err}"
+                    ),
+                };
+                let err_summary = format!(
+                    "新版本 v{} 启动自检失败，{recovery_msg}：{}",
+                    meta.version, boot_err
+                );
+                append_desktop_log(data_dir, &err_summary);
                 Err(err_summary)
             }
         }
@@ -294,10 +318,22 @@ impl DesktopActions {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
             })
-            .ok_or_else(|| "尚未配置远程更新清单地址（可在左下角「桌面版 → 更新」弹窗中填写 manifest.json URL）".to_string())?;
+            .unwrap_or_else(|| DEFAULT_UPDATE_MANIFEST_URL.to_string());
 
+        let proxy_hint = updater::describe_proxy_for_url(&manifest_url);
+        append_desktop_log(
+            &self.sidecar.paths.data_dir,
+            &format!("Checking remote update manifest (url={manifest_url}, proxy={proxy_hint})"),
+        );
         let manifest = updater::fetch_remote_manifest(&manifest_url)?;
         let (cur_ver, _, _) = self.sidecar.current_info();
+        append_desktop_log(
+            &self.sidecar.paths.data_dir,
+            &format!(
+                "Remote manifest resolved: latest=v{}, current=v{}",
+                manifest.version, cur_ver
+            ),
+        );
         if updater::compare_semver(&manifest.version, &cur_ver) != std::cmp::Ordering::Greater {
             return Ok(None);
         }
@@ -308,6 +344,11 @@ impl DesktopActions {
             .data_dir
             .join("backups")
             .join(format!("download_v{}_{}.zip", manifest.version, updater::now_unix()));
+        let pkg_proxy = updater::describe_proxy_for_url(&manifest.package_url);
+        append_desktop_log(
+            &self.sidecar.paths.data_dir,
+            &format!("Downloading remote update v{} (proxy={pkg_proxy})", manifest.version),
+        );
         updater::download_remote_package(&manifest.package_url, &tmp_zip)?;
         let staged = self.stage_local_zip(&tmp_zip, Some(&manifest.sha256));
         let _ = fs::remove_file(&tmp_zip);
@@ -403,11 +444,17 @@ impl DesktopActions {
                         last_error: Some(format!("回滚 v{prev} 失败: {rb_err}")),
                     },
                 );
-                if let Ok(port) = self.sidecar.start_slot(&cur_active, &old_code_dir) {
-                    let url = format!("http://127.0.0.1:{port}/");
-                    self.navigate_main(&url);
-                }
-                Err(format!("回滚到 v{prev} 失败，已恢复到 v{cur_active}: {rb_err}"))
+                let recover_note = match self.sidecar.start_slot(&cur_active, &old_code_dir) {
+                    Ok(port) => {
+                        let url = format!("http://127.0.0.1:{port}/");
+                        self.navigate_main(&url);
+                        format!("已恢复到 v{cur_active}")
+                    }
+                    Err(restore_err) => {
+                        format!("尝试恢复 v{cur_active} 也失败：{restore_err}")
+                    }
+                };
+                Err(format!("回滚到 v{prev} 失败，{recover_note}: {rb_err}"))
             }
         }
     }
@@ -645,7 +692,10 @@ fn handle_conn(
                         }
                     });
                 }
-                Err(m) => write_http_json(&mut stream, 400, &json!({ "ok": false, "detail": m })),
+                Err(m) => {
+                    append_desktop_log(&actions.sidecar.paths.data_dir, &format!("Remote update failed: {m}"));
+                    write_http_json(&mut stream, 400, &json!({ "ok": false, "detail": m }));
+                }
             }
         }
         "/ctl/rollback_version" => {
@@ -713,7 +763,7 @@ fn handle_conn(
             write_http_json(&mut stream, 200, &json!({ "ok": true, "quitting": true }));
             let act_clone = actions.clone();
             std::thread::spawn(move || {
-                act_clone.sidecar.stop_graceful(stop_anchor);
+                act_clone.wait_op_and_quit(stop_anchor);
                 act_clone.app.exit(0);
             });
         }

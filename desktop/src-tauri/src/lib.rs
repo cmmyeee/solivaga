@@ -94,6 +94,7 @@ pub fn run() {
                 sidecar: sidecar_for_setup.clone(),
                 op_lock: Arc::new(Mutex::new(())),
                 op_in_progress: Arc::new(AtomicBool::new(false)),
+                quitting: Arc::new(AtomicBool::new(false)),
             };
             *actions_slot_setup.lock().unwrap() = Some(actions.clone());
 
@@ -230,7 +231,7 @@ pub fn run() {
                         "quit" => {
                             let app_q = app_handle.clone();
                             std::thread::spawn(move || {
-                                act.sidecar.stop_graceful(true);
+                                act.wait_op_and_quit(true);
                                 app_q.exit(0);
                             });
                         }
@@ -258,7 +259,7 @@ pub fn run() {
                             "quit" => {
                                 let act_q = close_actions.clone();
                                 std::thread::spawn(move || {
-                                    act_q.sidecar.stop_graceful(true);
+                                    act_q.wait_op_and_quit(true);
                                     act_q.app.exit(0);
                                 });
                             }
@@ -270,7 +271,7 @@ pub fn run() {
                                 } else {
                                     let act_q = close_actions.clone();
                                     std::thread::spawn(move || {
-                                        act_q.sidecar.stop_graceful(true);
+                                        act_q.wait_op_and_quit(true);
                                         act_q.app.exit(0);
                                     });
                                 }

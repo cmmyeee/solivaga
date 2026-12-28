@@ -19,7 +19,7 @@ SoulFlow Desktop — 发行包 v{{VERSION}}
 3. 打开控制台后，在「04 核心配置 → 模型与路由 → 模型网关管理」给已有模型填入 api_key，或点上方模板新增你的模型（OpenAI / 百炼 / OpenRouter / Gemini / Ollama 等），然后到「脑区与心流」点「测试」确认连通。
    - 若主脑是纯文本模型（如 DeepSeek 官方 deepseek-chat），建议另外在「视觉模型」填一个支持看图的模型 Key（如 gpt-4o-mini / qwen-vl-plus / gemini-2.5-flash），不填时也能正常纯文字聊天不会报错。
 4. 先在「01 对话现场」网页直聊验证对话与记忆正常。
-   - 为防刚填完 Key 就在后台消耗额度，模板默认关闭了「自主探索」与「自动启动 QQ 协议端」，夜间静默也默认关闭方便随时调试；熟悉后可在对应页面开启。
+   - 为防刚填完 Key 就在后台消耗额度，模板默认关闭了「自主探索」，夜间静默也默认关闭方便随时调试；Napuketto 模式在填好 Bot QQ 号并开启 QQ 通道后默认随软件自动托管启动（可随时在面板中关闭）。
 5. 如需接入 QQ：在「03 通道与扩展 → QQ 与风控」先修改白名单，再选择并接入你的协议端：
    - 私聊白名单默认是占位符“请先填写你的QQ号”，必须改成你自己的 QQ 号（并建议填入主人 QQ）；
    - 群聊开关默认关闭。需要群聊时，先在「允许群号」填具体群号，再打开「允许群聊互动」；
@@ -30,7 +30,7 @@ SoulFlow Desktop — 发行包 v{{VERSION}}
 【后续版本热更新】
 - 日后收到新的小体积热更新包（soulflow-update-vX.Y.Z.zip，约 1 MB）时，无需重新下载整包：
   右键系统托盘图标或点击控制台左下角「桌面版 → 从更新包热更新 (.zip)」，选中该 zip 即可自动备份数据库、切槽升级，user_data 下的记忆、人设、配置与本地插件 100% 保留。
-- 「检查在线更新」仅在你配置了自定义远程 manifest.json URL 时使用，常规直接用本地 .zip 热更新即可。
+- 「检查在线更新（GitHub）」默认从 GitHub Releases（https://github.com/cmmyeee/solivaga/releases/latest/download/manifest.json）拉取；桌面端会自动读取 Windows HTTP 系统代理（暂不支持 SOCKS/PAC 自动脚本）。若国内网络直连 GitHub 失败，请开启 HTTP 代理或下载更新包后改用「从更新包热更新 (.zip)」。
 
 【常见问题与排障】
 - Windows SmartScreen 拦截（蓝屏提示“Windows 已保护你的电脑”）：暂无商业代码签名，点「更多信息 → 仍要运行」即可。

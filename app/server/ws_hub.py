@@ -29,7 +29,11 @@ class WSHub:
         clients = list(self._clients)
 
         async def _send_one(client: WebSocket) -> WebSocket | None:
-            lock = self._client_locks.setdefault(client, asyncio.Lock())
+            if client not in self._clients:
+                return None
+            lock = self._client_locks.get(client)
+            if lock is None:
+                return None
             try:
                 async with lock:
                     await asyncio.wait_for(client.send_text(msg), timeout=2.0)

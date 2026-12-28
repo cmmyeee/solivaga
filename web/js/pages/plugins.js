@@ -515,21 +515,39 @@ export async function renderPlugins(root) {
       state.biliQrMsg = "请手机 B 站扫码";
       if (state._biliPollTimer) clearInterval(state._biliPollTimer);
       renderPlugins(root);
+      let _biliPollCount = 0;
       state._biliPollTimer = setInterval(async () => {
         if (!state.biliQrKey || state.page !== "channels" || state.channelsTab !== "network") {
           clearInterval(state._biliPollTimer);
           state._biliPollTimer = null;
           return;
         }
-        const p = await api("/api/plugins/bilibili/login/poll", { method: "POST", body: JSON.stringify({ qrcode_key: state.biliQrKey }) });
-        if (p.state === "logged_in") {
+        _biliPollCount += 1;
+        if (_biliPollCount > 90) {
           clearInterval(state._biliPollTimer);
-          state.biliQrKey = "";
-          state.biliQrImg = "";
-          state.biliQrSvg = "";
-          renderPlugins(root);
-        } else if ($("bili-qr-msg")) {
-          $("bili-qr-msg").textContent = p.message || "";
+          state._biliPollTimer = null;
+          if ($("bili-qr-msg")) $("bili-qr-msg").textContent = "扫码超时，请重新生成二维码";
+          return;
+        }
+        try {
+          const p = await api("/api/plugins/bilibili/login/poll", { method: "POST", body: JSON.stringify({ qrcode_key: state.biliQrKey }) });
+          if (p.state === "logged_in") {
+            clearInterval(state._biliPollTimer);
+            state._biliPollTimer = null;
+            state.biliQrKey = "";
+            state.biliQrImg = "";
+            state.biliQrSvg = "";
+            renderPlugins(root);
+          } else if (p.state === "expired") {
+            clearInterval(state._biliPollTimer);
+            state._biliPollTimer = null;
+            state.biliQrMsg = p.message || "二维码已过期，请重新获取";
+            if ($("bili-qr-msg")) $("bili-qr-msg").textContent = state.biliQrMsg;
+          } else if ($("bili-qr-msg")) {
+            $("bili-qr-msg").textContent = p.message || "";
+          }
+        } catch (err) {
+          if ($("bili-qr-msg")) $("bili-qr-msg").textContent = `轮询异常：${err.message || err}`;
         }
       }, 2000);
     };

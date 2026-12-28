@@ -97,7 +97,7 @@ async def _fallback_resolve_quotes(
             f"SELECT msg_id, stream_id, person_id, sender_name, is_self, is_at_bot, "
             f"content_text, raw_meta_json, created_at, "
             f"CAST(json_extract(raw_meta_json, '$.message_seq') AS INTEGER) AS _mseq "
-            f"FROM raw_messages WHERE stream_id = ? "
+            f"FROM raw_messages WHERE stream_id = ? AND json_valid(raw_meta_json) "
             f"AND CAST(json_extract(raw_meta_json, '$.message_seq') AS INTEGER) IN ({seq_phs})",
             (stream_id, *seq_to_qids.keys()),
         )
@@ -133,12 +133,13 @@ async def _fallback_resolve_quotes(
                     matched = cand
                     break
             if matched is None:
+                esc_snip = snip.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                 matched = await q_db.fetchone(
                     "SELECT msg_id, stream_id, person_id, sender_name, is_self, is_at_bot, "
                     "content_text, raw_meta_json, created_at FROM raw_messages "
-                    "WHERE stream_id = ? AND msg_id != ? AND created_at <= ? AND content_text LIKE ? "
+                    "WHERE stream_id = ? AND msg_id != ? AND created_at <= ? AND content_text LIKE ? ESCAPE '\\' "
                     "ORDER BY created_at DESC LIMIT 1",
-                    (stream_id, rm_mid, rm_ts or int(time.time() * 1000), f"%{snip}%"),
+                    (stream_id, rm_mid, rm_ts or int(time.time() * 1000), f"%{esc_snip}%"),
                 )
         elif (not snip or snip in _placeholders) and qname and not int(hint.get("seq") or 0):
             # 已知明确 seq 却在本地库未命中，说明原消息大概率发在离线空洞期间——

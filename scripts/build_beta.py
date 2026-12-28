@@ -11,6 +11,7 @@ import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BETA_TEMPLATE = REPO_ROOT / "desktop" / "beta_template"
@@ -18,8 +19,8 @@ DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soul
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
 DEFAULT_ANCHOR_SRC = REPO_ROOT / "anchor"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_VERSION = "1.2.12"
-DEFAULT_CHANGELOG = "v1.2.12：新增 3 模式解耦 QQ 协议引擎（Napuketto MIT 开源托管 / 外部自备 OneBot v11 / 本机兼容 Anchor）、WebUI 三态切换与一键环境体检 (Doctor)，公开分发包彻底去除闭源 Anchor 依赖；包含 v1.2.11 低频工具折叠、MemeVault 1h 缓存色板与 7200s 长热窗口优化。"
+DEFAULT_VERSION = "1.2.23"
+DEFAULT_CHANGELOG = "v1.2.23：修复后台记忆整编拆簇丢追问、僵尸 open 水位线、引用计数停摆 9 天、last_recalled_at 误初始化、person_facts 脏/反装槽位与 7 处 ruff 高危隐患（含 delivery.py F821、app.memory→app.brain 循环导入）；新增只读 memory_health_report.py、历史存量清理脚本 cleanup_memory_hygiene.py、ruff 门禁与 build_beta 基础包缓存加速（全量+轻量 270s→11s）。"
 
 EXCLUDE_CODE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".git", "node_modules"}
 EXCLUDE_CODE_SUFFIXES = {".pyc", ".pyo", ".tmp", ".log"}
@@ -279,19 +280,231 @@ def _write_template_config(user_data: Path, *, engine: str = "external") -> str:
     return readme
 
 
-def _zip_tree(src_dir: Path, zip_path: Path) -> tuple[int, int]:
+def _zip_tree(
+    src_dir: Path,
+    zip_path: Path,
+    *,
+    root_name: str | None = None,
+    mode: str = "w",
+    compresslevel: int = 6,
+) -> tuple[int, int]:
     count = 0
     total = 0
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as zf:
+    top = root_name or src_dir.name
+    existing_names: set[str] = set()
+    if mode == "a" and zip_path.is_file():
+        with zipfile.ZipFile(zip_path, "r") as prev_zf:
+            existing_names = set(prev_zf.namelist())
+    with zipfile.ZipFile(
+        zip_path,
+        mode,
+        compression=zipfile.ZIP_DEFLATED,
+        compresslevel=compresslevel,
+        allowZip64=True,
+    ) as zf:
         for p in sorted(src_dir.rglob("*")):
-            arc = f"{src_dir.name}/{p.relative_to(src_dir).as_posix()}"
+            arc = f"{top}/{p.relative_to(src_dir).as_posix()}"
             if p.is_dir():
-                zf.writestr(arc + "/", b"")
+                dir_arc = arc + "/"
+                if dir_arc not in existing_names:
+                    zf.writestr(dir_arc, b"")
+                    existing_names.add(dir_arc)
             else:
+                if arc in existing_names:
+                    continue
                 zf.write(p, arc)
+                existing_names.add(arc)
                 count += 1
                 total += p.stat().st_size
     return count, total
+
+
+def _tree_fingerprint(root: Path, *, exclude_dirs: set[str] = frozenset(), top_only_exclude: bool = False) -> dict[str, object]:
+    """Fast metadata-only directory fingerprint (count, bytes, newest mtime_ns) for cache invalidation."""
+    if not root.is_dir():
+        return {"exists": False}
+    root_s = str(root)
+    count = 0
+    total_bytes = 0
+    newest_ns = 0
+    stack = [root_s]
+    while stack:
+        cur = stack.pop()
+        is_top = cur == root_s
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    name = entry.name
+                    if name in exclude_dirs and (not top_only_exclude or is_top):
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            st = entry.stat(follow_symlinks=False)
+                            count += 1
+                            total_bytes += st.st_size
+                            if st.st_mtime_ns > newest_ns:
+                                newest_ns = st.st_mtime_ns
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return {"exists": True, "files": count, "bytes": total_bytes, "newest_ns": newest_ns}
+
+
+def _file_fingerprint(path: Path | None) -> dict[str, object]:
+    if path is None or not path.is_file():
+        return {"exists": False}
+    st = path.stat()
+    return {"exists": True, "name": path.name, "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+def _base_cache_key(
+    *,
+    prefix: str,
+    engine: str,
+    lite: bool,
+    exe: Path,
+    runtime_src: Path,
+    napuketto_src: Path | None,
+    node_exe: Path | None,
+) -> str:
+    rv_file = runtime_src / "runtime_version.txt"
+    rv_txt = rv_file.read_text(encoding="utf-8", errors="ignore").strip() if rv_file.is_file() else ""
+    patch_src = REPO_ROOT / "app" / "adapters" / "napuketto.py"
+    payload = {
+        "schema": 1,
+        "prefix": prefix,
+        "engine": engine,
+        "lite": bool(lite),
+        "exe": _file_fingerprint(exe),
+        "runtime_version": rv_txt,
+        "runtime_python": _tree_fingerprint(runtime_src / "python", exclude_dirs=EXCLUDE_RUNTIME_DIRS),
+        "napuketto": (
+            _tree_fingerprint(napuketto_src, exclude_dirs=NAPUKETTO_EXCLUDE_DIRS, top_only_exclude=True)
+            if napuketto_src is not None
+            else {"exists": False}
+        ),
+        "node": _file_fingerprint(node_exe),
+        "napuketto_patcher": _file_fingerprint(patch_src) if napuketto_src is not None else {"exists": False},
+        "name_re": NAME_RE.pattern,
+        "secret_re": SECRETISH_RE.pattern,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _ensure_base_cache(
+    *,
+    cache_dir: Path,
+    cache_key: str,
+    zip_root: str,
+    exe: Path,
+    runtime_src: Path,
+    engine: str,
+    napuketto_src: Path | None,
+    node_exe: Path | None,
+    lite: bool,
+) -> tuple[Path, dict[str, Any], bool]:
+    """Return `(base_zip_path, base_meta, cache_hit)`. Rebuilds only when heavy static inputs change."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    variant = f"{zip_root}-{'lite' if lite else 'full'}-{engine}-{cache_key}"
+    base_zip = cache_dir / f"{variant}.base.zip"
+    meta_path = cache_dir / f"{variant}.base.json"
+    if base_zip.is_file() and meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("cache_key") == cache_key and meta.get("zip_root") == zip_root:
+                return base_zip, meta, True
+        except Exception:
+            pass
+
+    stage = cache_dir / f"_build_{variant}"
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copy2(exe, stage / "SoulFlow.exe")
+        _copy_runtime(runtime_src, stage / "runtime", lite=lite)
+        bundled_napuketto = False
+        bundled_node = False
+        if engine == "napuketto":
+            if napuketto_src is not None:
+                _copy_napuketto(napuketto_src, stage / "user_data" / "napuketto")
+                try:
+                    from app.adapters.napuketto import NapukettoService
+                    NapukettoService.ensure_kernel_reply_patch(stage / "user_data" / "napuketto")
+                except Exception:
+                    pass
+                bundled_napuketto = True
+            else:
+                (stage / "user_data" / "napuketto" / "data").mkdir(parents=True, exist_ok=True)
+            if node_exe is not None:
+                _copy_portable_node(node_exe, stage / "runtime" / "node")
+                bundled_node = True
+        else:
+            for d in ("data", "data/memory", "logs", "backups"):
+                (stage / "user_data" / d).mkdir(parents=True, exist_ok=True)
+        if engine == "napuketto":
+            for d in ("data", "data/memory", "logs", "backups"):
+                (stage / "user_data" / d).mkdir(parents=True, exist_ok=True)
+
+        base_scan = _scan(stage)
+        if base_scan["name_hit_count"] or base_scan["secret_like_count"]:
+            sample = "\n".join(base_scan["name_hits"][:20] + base_scan["secret_like_hits"][:20])
+            raise RuntimeError(
+                f"base cache residual scan failed (names={base_scan['name_hit_count']}, secrets={base_scan['secret_like_count']})\n{sample}"
+            )
+        tmp_zip = cache_dir / f".{variant}.base.zip.tmp"
+        if tmp_zip.exists():
+            tmp_zip.unlink()
+        files_in_base, bytes_in_base = _zip_tree(stage, tmp_zip, root_name=zip_root, mode="w", compresslevel=6)
+        tmp_zip.replace(base_zip)
+        meta = {
+            "cache_key": cache_key,
+            "zip_root": zip_root,
+            "files": files_in_base,
+            "uncompressed_bytes": bytes_in_base,
+            "bundled_napuketto": bundled_napuketto,
+            "bundled_node": bundled_node,
+            "scan": base_scan,
+            "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return base_zip, meta, False
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _engine_notes(engine: str, *, bundled_napuketto: bool, bundled_node: bool) -> dict[str, str]:
+    return {
+        "external": (
+            "本发行包为「纯协议解耦公开版（External OneBot v11）」，不包含任何第三方 QQ 协议端二进制。"
+            "可在控制台「03 通道与扩展 → QQ 与风控」自由连接任意自备 OneBot v11 协议端（Napuketto / NapCat / Lagrange / LLOneBot），"
+            "或按需在 user_data\\napuketto 中安装开源 MIT 协议端 @napuketto/cli。"
+        ),
+        "napuketto": (
+            "本发行包默认启用开源 MIT 协议端「Napuketto」模式（不含闭源 Anchor）"
+            + ("，已内置 @napuketto/cli" if bundled_napuketto else "，请先在 user_data\\napuketto 安装 @napuketto/cli")
+            + (" 与便携 Node.js 24。" if bundled_node else "（需本机安装 Node.js >= 24.11）。")
+        ),
+        "anchor": "本内部包显式启用了本机旧版兼容引擎 Anchor（仅供内部测试，请勿公开再分发）。",
+    }
+
+
+def _check_exe_fresh(exe: Path) -> None:
+    if not exe.is_file():
+        raise FileNotFoundError(exe)
+    # Refuse to reuse an exe older than the modified Rust sources, Tauri config, or splash HTML.
+    rust_inputs = [
+        *(REPO_ROOT / "desktop" / "src-tauri" / "src").rglob("*.rs"),
+        *(REPO_ROOT / "desktop" / "dist").rglob("*"),
+        REPO_ROOT / "desktop" / "src-tauri" / "tauri.conf.json",
+    ]
+    newest_rs = max((p.stat().st_mtime for p in rust_inputs if p.is_file()), default=0)
+    if exe.stat().st_mtime + 1 < newest_rs:
+        raise RuntimeError("release exe is older than desktop Rust/splash sources; run cargo build --release first")
 
 
 def build_beta(
@@ -308,7 +521,11 @@ def build_beta(
     prefix: str = "soulflow-beta",
     lite: bool = False,
     build_timeout_s: float = 0,
+    use_base_cache: bool = False,
+    cache_dir: Path | None = None,
+    keep_stage: bool = True,
 ) -> dict:
+    t0 = time.perf_counter()
     version = str(version).strip().lstrip("v")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("version must be X.Y.Z")
@@ -316,20 +533,117 @@ def build_beta(
     if engine not in ("napuketto", "external", "anchor"):
         raise ValueError("engine must be one of: napuketto, external, anchor")
     prefix = re.sub(r"[^A-Za-z0-9._-]+", "-", str(prefix or "soulflow-beta").strip()).strip("-") or "soulflow-beta"
-    if not exe.is_file():
-        raise FileNotFoundError(exe)
-    # Refuse to reuse an exe older than the modified Rust sources, Tauri config, or splash HTML.
-    rust_inputs = [
-        *(REPO_ROOT / "desktop" / "src-tauri" / "src").rglob("*.rs"),
-        *(REPO_ROOT / "desktop" / "dist").rglob("*"),
-        REPO_ROOT / "desktop" / "src-tauri" / "tauri.conf.json",
-    ]
-    newest_rs = max((p.stat().st_mtime for p in rust_inputs if p.is_file()), default=0)
-    if exe.stat().st_mtime + 1 < newest_rs:
-        raise RuntimeError("release exe is older than desktop Rust/splash sources; run cargo build --release first")
+    _check_exe_fresh(exe)
 
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    built_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    readme_name = "README.txt" if ("public" in prefix.lower() or "lite" in prefix.lower()) else "README_BETA.txt"
+    zip_path = out_dir / f"{prefix}-v{version}.zip"
+
+    # Fast incremental path: reuse pre-scanned, pre-compressed base archive (exe + Python + Node + Napuketto)
+    # and append only the ~174 versioned overlay files. Never used for internal Anchor bundles.
+    if use_base_cache and engine != "anchor":
+        eff_cache = (cache_dir or (out_dir / ".base_cache")).resolve()
+        zip_root = prefix
+        key = _base_cache_key(
+            prefix=prefix,
+            engine=engine,
+            lite=lite,
+            exe=exe,
+            runtime_src=runtime_src,
+            napuketto_src=napuketto_src,
+            node_exe=node_exe,
+        )
+        base_zip, base_meta, cache_hit = _ensure_base_cache(
+            cache_dir=eff_cache,
+            cache_key=key,
+            zip_root=zip_root,
+            exe=exe,
+            runtime_src=runtime_src,
+            engine=engine,
+            napuketto_src=napuketto_src,
+            node_exe=node_exe,
+            lite=lite,
+        )
+        bundled_napuketto = bool(base_meta.get("bundled_napuketto", False))
+        bundled_node = bool(base_meta.get("bundled_node", False))
+
+        overlay_stage = out_dir / f"{prefix}-v{version}-overlay"
+        if overlay_stage.exists():
+            shutil.rmtree(overlay_stage)
+        overlay_stage.mkdir(parents=True, exist_ok=True)
+        try:
+            user_data = overlay_stage / "user_data"
+            slot = overlay_stage / "versions" / f"v{version}"
+            slot.mkdir(parents=True, exist_ok=True)
+            user_data.mkdir(parents=True, exist_ok=True)
+            skipped = _copy_code_slot(slot, version, built_at=built_at, changelog=changelog, lite=lite)
+            notes = _engine_notes(engine, bundled_napuketto=bundled_napuketto, bundled_node=bundled_node)
+            readme = (
+                _write_template_config(user_data, engine=engine)
+                .replace("{{VERSION}}", version)
+                .replace("{{ENGINE_NOTE}}", notes[engine])
+            )
+            (overlay_stage / readme_name).write_text(readme, encoding="utf-8")
+            (overlay_stage / "versions" / "current.json").write_text(
+                json.dumps({"active": version, "previous": None, "updated_at": int(time.time())}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            overlay_scan = _scan(overlay_stage)
+            if overlay_scan["name_hit_count"] or overlay_scan["secret_like_count"]:
+                sample = "\n".join(overlay_scan["name_hits"][:20] + overlay_scan["secret_like_hits"][:20])
+                raise RuntimeError(
+                    f"overlay residual scan failed (names={overlay_scan['name_hit_count']}, secrets={overlay_scan['secret_like_count']})\n{sample}"
+                )
+            tmp_zip = out_dir / f".{prefix}-v{version}.zip.tmp"
+            if tmp_zip.exists():
+                tmp_zip.unlink()
+            shutil.copy2(base_zip, tmp_zip)
+            ov_files, ov_bytes = _zip_tree(overlay_stage, tmp_zip, root_name=zip_root, mode="a", compresslevel=5)
+            tmp_zip.replace(zip_path)
+        finally:
+            if not keep_stage:
+                shutil.rmtree(overlay_stage, ignore_errors=True)
+
+        sha = _sha256_file(zip_path)
+        (Path(str(zip_path) + ".sha256")).write_text(f"{sha}  {zip_path.name}\n", encoding="utf-8")
+        base_scan = base_meta.get("scan") or {}
+        combined_scan = {
+            "text_files": int(base_scan.get("text_files") or 0) + int(overlay_scan["text_files"]),
+            "paths": int(base_scan.get("paths") or 0) + int(overlay_scan["paths"]),
+            "name_hits": [],
+            "name_hit_count": 0,
+            "secret_like_hits": [],
+            "secret_like_count": 0,
+        }
+        report = {
+            "version": version,
+            "prefix": prefix,
+            "lite": lite,
+            "engine": engine,
+            "bundled_napuketto": bundled_napuketto,
+            "bundled_node": bundled_node,
+            "bundled_anchor": False,
+            "base_cache_hit": cache_hit,
+            "base_cache_key": key,
+            "zip_root": zip_root,
+            "stage_dir": str(overlay_stage) if keep_stage else "",
+            "zip": str(zip_path),
+            "zip_sha256": sha,
+            "zip_bytes": zip_path.stat().st_size,
+            "files_in_zip": int(base_meta["files"]) + ov_files,
+            "uncompressed_bytes": int(base_meta["uncompressed_bytes"]) + ov_bytes,
+            "skipped_paths": skipped,
+            "scan": combined_scan,
+            "elapsed_sec": round(time.perf_counter() - t0, 2),
+            "built_at": built_at,
+        }
+        (out_dir / f"{prefix}-v{version}.manifest.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        return report
+
     stage_name = f"{prefix}-v{version}"
     stage = out_dir / stage_name
     if stage.exists():
@@ -341,7 +655,6 @@ def build_beta(
     (stage / "versions").mkdir(parents=True, exist_ok=True)
     user_data.mkdir(parents=True, exist_ok=True)
 
-    built_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     shutil.copy2(exe, stage / "SoulFlow.exe")
     skipped = _copy_code_slot(slot, version, built_at=built_at, changelog=changelog, lite=lite)
     _copy_runtime(runtime_src, stage / "runtime", lite=lite)
@@ -367,25 +680,12 @@ def build_beta(
             _copy_portable_node(node_exe, stage / "runtime" / "node")
             bundled_node = True
 
-    engine_notes = {
-        "external": (
-            "本发行包为「纯协议解耦公开版（External OneBot v11）」，不包含任何第三方 QQ 协议端二进制。"
-            "可在控制台「03 通道与扩展 → QQ 与风控」自由连接任意自备 OneBot v11 协议端（Napuketto / NapCat / Lagrange / LLOneBot），"
-            "或按需在 user_data\\napuketto 中安装开源 MIT 协议端 @napuketto/cli。"
-        ),
-        "napuketto": (
-            "本发行包默认启用开源 MIT 协议端「Napuketto」模式（不含闭源 Anchor）"
-            + ("，已内置 @napuketto/cli" if bundled_napuketto else "，请先在 user_data\\napuketto 安装 @napuketto/cli")
-            + (" 与便携 Node.js 24。" if bundled_node else "（需本机安装 Node.js >= 24.11）。")
-        ),
-        "anchor": "本内部包显式启用了本机旧版兼容引擎 Anchor（仅供内部测试，请勿公开再分发）。",
-    }
+    engine_notes = _engine_notes(engine, bundled_napuketto=bundled_napuketto, bundled_node=bundled_node)
     readme = (
         _write_template_config(user_data, engine=engine)
         .replace("{{VERSION}}", version)
         .replace("{{ENGINE_NOTE}}", engine_notes[engine])
     )
-    readme_name = "README.txt" if ("public" in prefix.lower() or "lite" in prefix.lower()) else "README_BETA.txt"
     (stage / readme_name).write_text(readme, encoding="utf-8")
     (stage / "versions" / "current.json").write_text(
         json.dumps({"active": version, "previous": None, "updated_at": int(time.time())}, ensure_ascii=False, indent=2) + "\n",
@@ -397,7 +697,6 @@ def build_beta(
         sample = "\n".join(scan["name_hits"][:20] + scan["secret_like_hits"][:20])
         raise RuntimeError(f"beta residual scan failed (names={scan['name_hit_count']}, secrets={scan['secret_like_count']})\n{sample}")
 
-    zip_path = out_dir / f"{prefix}-v{version}.zip"
     if zip_path.exists():
         zip_path.unlink()
     files_in_zip, bytes_in_zip = _zip_tree(stage, zip_path)
@@ -411,7 +710,8 @@ def build_beta(
         "bundled_napuketto": bundled_napuketto,
         "bundled_node": bundled_node,
         "bundled_anchor": engine == "anchor",
-        "stage_dir": str(stage),
+        "base_cache_hit": False,
+        "stage_dir": str(stage) if keep_stage else "",
         "zip": str(zip_path),
         "zip_sha256": sha,
         "zip_bytes": zip_path.stat().st_size,
@@ -419,8 +719,11 @@ def build_beta(
         "uncompressed_bytes": bytes_in_zip,
         "skipped_paths": skipped,
         "scan": scan,
+        "elapsed_sec": round(time.perf_counter() - t0, 2),
         "built_at": built_at,
     }
+    if not keep_stage:
+        shutil.rmtree(stage, ignore_errors=True)
     (out_dir / f"{prefix}-v{version}.manifest.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -445,6 +748,9 @@ def main() -> int:
     ap.add_argument("--exe", default=str(DEFAULT_EXE))
     ap.add_argument("--changelog", default="")
     ap.add_argument("--lite", action="store_true", help="Omit bundled ffmpeg binary and memes.db for a ~40MB lightweight package")
+    ap.add_argument("--use-base-cache", action="store_true", help="Reuse cached pre-scanned runtime/node/napuketto base zip (10x-30x faster incremental builds)")
+    ap.add_argument("--cache-dir", default="", help="Optional base cache directory (default: <out-dir>/.base_cache)")
+    ap.add_argument("--no-keep-stage", action="store_true", help="Delete unpacked stage/overlay directory after zipping to save disk space")
     args = ap.parse_args()
     npk_src = Path(args.napuketto_src) if str(args.napuketto_src or "").strip() else None
     node_p = Path(args.node_exe) if str(args.node_exe or "").strip() else None
@@ -461,6 +767,9 @@ def main() -> int:
         changelog=args.changelog,
         prefix=args.prefix,
         lite=bool(args.lite),
+        use_base_cache=bool(args.use_base_cache),
+        cache_dir=Path(args.cache_dir) if str(args.cache_dir or "").strip() else None,
+        keep_stage=not bool(args.no_keep_stage),
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

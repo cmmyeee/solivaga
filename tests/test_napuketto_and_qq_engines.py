@@ -394,6 +394,51 @@ def test_build_beta_anchor_free_public_modes(tmp_path: Path):
     assert app_npk["onebot"]["engine_mode"] == "napuketto"
 
 
+def test_build_beta_base_cache_reuses_static_zip_without_duplicates(tmp_path: Path):
+    import zipfile
+    from scripts.build_beta import build_beta
+
+    fake_exe = tmp_path / "soulflow-desktop.exe"
+    fake_exe.write_bytes(b"MZ" + b"\x00" * 32)
+    future = time.time() + 3600
+    os.utime(fake_exe, (future, future))
+
+    fake_runtime = tmp_path / "runtime"
+    (fake_runtime / "python").mkdir(parents=True)
+    (fake_runtime / "python" / "python.exe").write_bytes(b"MZ")
+    (fake_runtime / "runtime_version.txt").write_text("3.12.10\n", encoding="utf-8")
+
+    fake_npk = _make_fake_napuketto(tmp_path / "src_npk")
+    fake_node = tmp_path / "node_bin" / "node.exe"
+    fake_node.parent.mkdir()
+    fake_node.write_bytes(b"MZ")
+
+    out_dir = tmp_path / "out_cached"
+    cache_dir = tmp_path / "base_cache"
+    rep1 = build_beta(
+        version="1.2.23", prefix="soulflow-public", out_dir=out_dir, runtime_src=fake_runtime,
+        engine="napuketto", napuketto_src=fake_npk, node_exe=fake_node, exe=fake_exe,
+        use_base_cache=True, cache_dir=cache_dir, keep_stage=False,
+    )
+    rep2 = build_beta(
+        version="1.2.24", prefix="soulflow-public", out_dir=out_dir, runtime_src=fake_runtime,
+        engine="napuketto", napuketto_src=fake_npk, node_exe=fake_node, exe=fake_exe,
+        use_base_cache=True, cache_dir=cache_dir, keep_stage=False,
+    )
+    assert rep1["base_cache_hit"] is False
+    assert rep2["base_cache_hit"] is True
+    assert rep1["base_cache_key"] == rep2["base_cache_key"]
+    assert rep2["stage_dir"] == ""
+    with zipfile.ZipFile(rep2["zip"], "r") as zf:
+        assert zf.testzip() is None
+        names = zf.namelist()
+        assert len(names) == len(set(names)), "zip must not contain duplicate entries"
+        assert "soulflow-public/SoulFlow.exe" in names
+        assert "soulflow-public/runtime/node/node.exe" in names
+        assert "soulflow-public/versions/v1.2.24/version.json" in names
+        assert "soulflow-public/versions/v1.2.23/version.json" not in names
+
+
 def test_qq_channel_adapter_health_reads_online_flag(tmp_path: Path):
     """QQOneBotAdapter exposes `.online` (not `.connected`); channel hub health must report running when online."""
     from types import SimpleNamespace

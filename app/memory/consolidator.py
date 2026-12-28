@@ -59,18 +59,11 @@ _OTHER_BOT_CONTENT_RE = AliasRegex(r"{other}|其他机器人")
 # Prompt 片段：V1 侧产（人物速写/语感/黑话/群梗/成长反馈/纠错）与 V2 抽取共用同一份调用，
 # 避免 V1+V2 双跑带来的两倍 token 消耗。
 # ---------------------------------------------------------------------------
-_SIDE_PRODUCT_RULES = (
-    "同时客观维护长期档案与纠错字段（没有就留空/null，宁缺毋滥）：\n"
-    "1) person_updates：仅对真人群友提取【跨天有用的稳定客观特征】（身份关系、固定喜好/习惯）。"
-    "严禁把单轮临时动作、一次追问、或对机器人记事/回复的吐槽抱怨写成人物总印象，本轮只是普通闲聊或拌嘴则 short_gist 和 short_gist_update 全部留空！"
-    "【严格归因隔离】：群聊里只能记本人真实属性/对我（机器人本人）的明确要求，严禁把“某人逗/考/调侃[其他机器人:...]”记进真人群友档案；也严禁把他人转述的传闻当本人事实！"
-    "若原本 short_gist 为空且本次看出稳定客观印象才填 short_gist；已有健康印象时禁止因单轮摩擦覆写，仅在原印象明显过时或为流水账/调试污染时用 short_gist_update 纠偏；"
-    "若某非主人账号明显是群内功能/游戏/猜谜/抽卡/播报机器人，在该人条目里填 \"is_bot\": true 并在 short_gist 写清用途；若被标成机器人的人其实像真人在聊天，填 \"is_bot\": false；\n"
-    "2) personality：仅当真人群友表现出**稳定**的性格倾向或相处模式（不是一次性情绪、不是流水账事件）时记 1 条 "
-    "{\"person_id\":\"...\",\"slot_key\":\"trait|interaction_pattern|temper|trigger\",\"content\":\"10~40字稳定倾向\"}；"
-    "同一个人已有性格记录就复用同一个 slot_key 覆盖；若发现【已有槽位】里的旧标签明显与近期表现矛盾，可在 person_updates.fact_ops 里用 op='replace'|'delete' 主动修订或删掉；看不出来就 null；\n"
-    "3) memory_corrections：若对话中明确否认或纠正了已有记忆中的错误/胡说内容，输出最多 2 条 {\"target_type\":\"memory|hot_episode\",\"target_id\":\"mem_xxx\",\"action\":\"delete|replace\",\"corrected_text\":\"仅replace时填写修正后事实\"}；无则 []。\n"
-)
+def _default_side_product_rules() -> str:
+    """Lazy import to avoid `app.memory -> app.brain -> app.memory` import cycle."""
+    from app.brain.prompt_overrides import DEFAULT_CONSOLIDATOR_SIDE_PRODUCTS
+
+    return DEFAULT_CONSOLIDATOR_SIDE_PRODUCTS
 _V1_JSON_TAIL = (
     "严格输出 JSON：{\"skip\":false,\"summary\":\"...\",\"keywords\":\"词1 词2 词3\","
     "\"emotion\":\"neutral|happy|funny|tired|annoyed\",\"importance\":0.5,"
@@ -320,6 +313,9 @@ class MemoryConsolidator(ThreadClusterMixin):
         # 每个流的整理模型连续失败计数（避免毒批无限重试，也避免一次性把消息当"无内容"丢掉）
         self._summarize_failures: dict[str, int] = {}
         self._summarize_max_retries = 3
+        # Per-stream transient error backoff (ms epoch) to avoid hammering dead APIs 10x in 1s.
+        self._stream_backoff_until: dict[str, int] = {}
+        self._stream_backoff_sec = 600
         self._personality_review_at: dict[str, int] = {}
         self.last_failed_batches = 0
         self.last_extract_error = ""
@@ -449,9 +445,9 @@ class MemoryConsolidator(ThreadClusterMixin):
             "   - 明显玩笑起哄/夸张反话/斗图斗嘴不要提取为人格事实；确需记录时必须标 is_banter: true、confidence <= 0.45。\n"
             + _SKIP_RULE
             + (
-                self.config.get_prompt("consolidator_side_products", _SIDE_PRODUCT_RULES)
+                self.config.get_prompt("consolidator_side_products", _default_side_product_rules())
                 if hasattr(self.config, "get_prompt")
-                else _SIDE_PRODUCT_RULES
+                else _default_side_product_rules()
             )
             + "严格输出单个 JSON：{\"skip\":false,\"summary\":\"...\",\"entities\":[],\"keywords_aliases\":\"...\","
             "\"category\":\"episode\",\"supersedes\":[],\"facts\":[],"
@@ -1182,168 +1178,93 @@ class MemoryConsolidator(ThreadClusterMixin):
                 )
                 stats["skipped"] += 1
                 continue
-            msgs = await self.db.fetchall(
-                "SELECT * FROM raw_messages WHERE stream_id = ? AND consolidated = 0 AND created_at <= ? "
-                "ORDER BY created_at ASC, message_seq ASC, rowid ASC LIMIT 80",
-                (sid, cutoff),
-            )
-            if not msgs:
+            if int(self._stream_backoff_until.get(sid) or 0) > now:
                 continue
-            clusters, filler_ids = await self.disentangle_for_consolidation(sid, msgs)
-            if filler_ids:
-                await self.db.executemany(
-                    "UPDATE raw_messages SET consolidated = 2 WHERE msg_id = ?",
-                    [(mid,) for mid in filler_ids],
+            max_batches_per_stream = 3
+            stream_aborted = False
+            for _batch_idx in range(max_batches_per_stream):
+                if stream_aborted:
+                    break
+                msgs = await self.db.fetchall(
+                    "SELECT * FROM raw_messages WHERE stream_id = ? AND consolidated = 0 AND created_at <= ? "
+                    "ORDER BY created_at ASC, message_seq ASC, rowid ASC LIMIT 80",
+                    (sid, cutoff),
                 )
-            if not clusters:
-                continue
-
-            quote_map = await self._load_quote_map(sid, msgs)
-            visibility = self._cluster_visibility(chat_type, sid, msgs)
-            scope = self._cluster_scope(chat_type, sid)
-            # 硬上限切段长度：单次喂给模型的段不超过 40 条（与 prompt 渲染窗口一致）
-            seg_size = max(4, min(max_pending, 40))
-            # 被硬上限复位过（first_msg_ts=0）的线程，若新簇没有引用锚点，按**时间邻近**认领：
-            # 旧实现只允许"本流唯一一个复位线程"才认领，多个时就一律放弃，
-            # 结果是续聊永远挂不回 parent_memory_id。现在改成：
-            #   候选 = 与本簇首条消息相差 ≤ max_span 的复位线程；
-            #   只有 1 个候选 → 认领；多个候选但最近的那个比次近的早/晚 ≥1 分钟 → 认领最近的；
-            #   否则（时间上分不清）宁可新开一线，也不瞎并。
-            # 水位线里只存消息号不存发言人，所以这里只按时间判定，不做"人"的猜测。
-            open_wms = await self.indexer.list_open_watermarks(sid)
-            reset_threads = [w for w in open_wms if int(w.get("first_msg_ts") or 0) == 0]
-            reset_thread_ids = {str(w.get("thread_id") or "") for w in reset_threads}
-
-            for cluster in clusters:
-                c_msgs: list[dict[str, Any]] = list(cluster["msgs"])
-                c_msgs.sort(key=lambda m: int(m.get("created_at") or 0))
-                if not c_msgs:
-                    continue
-                thread_id = str(cluster["thread_id"])
-                if not cluster.get("ancestors") and reset_threads and thread_id not in reset_thread_ids:
-                    first_ts_of_cluster = int(c_msgs[0].get("created_at") or 0)
-                    hits = sorted(
-                        (
-                            (abs(first_ts_of_cluster - int(w.get("last_msg_ts") or 0)),
-                             int(w.get("last_msg_ts") or 0),
-                             str(w.get("thread_id") or ""))
-                            for w in reset_threads
-                            if w.get("last_msg_ts")
-                            and abs(first_ts_of_cluster - int(w.get("last_msg_ts") or 0)) <= max_span_ms
-                        ),
-                        key=lambda x: x[0],
+                if not msgs:
+                    break
+                batch_progressed = False
+                batch_had_open = False
+                clusters, filler_ids = await self.disentangle_for_consolidation(sid, msgs)
+                if filler_ids:
+                    await self.db.executemany(
+                        "UPDATE raw_messages SET consolidated = 2 WHERE msg_id = ?",
+                        [(mid,) for mid in filler_ids],
                     )
-                    if len(hits) == 1:
-                        thread_id = hits[0][2]
-                    elif len(hits) > 1 and (hits[1][0] - hits[0][0]) >= 60_000:
-                        thread_id = hits[0][2]
-                segments = [c_msgs[i : i + seg_size] for i in range(0, len(c_msgs), seg_size)]
-                prior = await self.indexer.get_thread_watermark(sid, thread_id)
-                last_mem_id = (prior or {}).get("last_memory_id")
-                wm_first = int((prior or {}).get("first_msg_ts") or 0)
-
-                for seg_idx, seg in enumerate(segments):
-                    seg_first = int(seg[0].get("created_at") or now)
-                    seg_last = int(seg[-1].get("created_at") or now)
-                    pending_ids = [str(m["msg_id"]) for m in seg]
-                    first_ts = wm_first or seg_first
-                    is_last_seg = seg_idx == len(segments) - 1
-                    hard_cap = (
-                        (not is_last_seg)
-                        or len(seg) >= max_pending
-                        or (now - first_ts) >= max_span_ms
-                    )
-                    idle_closed = (now - seg_last) >= idle_ms
-                    if is_last_seg and not (hard_cap or idle_closed):
-                        # 线程还热着，先落水位线，等下一轮再收口
-                        await self.indexer.upsert_thread_watermark(
-                            stream_id=sid,
-                            thread_id=thread_id,
-                            root_msg_id=str(cluster["root_msg_id"]),
-                            last_msg_id=pending_ids[-1],
-                            last_memory_id=last_mem_id,
-                            first_msg_ts=first_ts,
-                            last_msg_ts=seg_last,
-                            pending_count=len(seg),
-                            pending_msg_ids=pending_ids,
-                            state="open",
-                            now_ms=now,
-                        )
-                        stats["threads_open"] += 1
+                    batch_progressed = True
+                if not clusters:
+                    if len(msgs) < 80:
                         break
+                    continue
 
-                    seg_cluster = {
-                        **cluster,
-                        "thread_id": thread_id,
-                        "msgs": seg,
-                        # 前情只在第一段给：后续段的上下文已经在 parent memory 里
-                        "ancestors": (cluster.get("ancestors") or []) if seg_idx == 0 else [],
-                    }
-                    ctx = await self._stream_context(sid, seg, bot_pids, bot_names)
-                    peer_pid_vis = ""
-                    if chat_type == "private":
-                        priv_vis = self._cluster_visibility(chat_type, sid, seg)
-                        if priv_vis.startswith("private:"):
-                            peer_pid_vis = priv_vis.split(":", 1)[1]
-                    existing_facts = await self.persons.list_active_slots(
-                        ctx["batch_pids"],
-                        chat_type=chat_type,
-                        stream_id=sid,
-                        peer_pid=peer_pid_vis,
-                        is_owner=(chat_type == "web"),
-                        strict_group=bool(getattr(self.config.app.memory, "strict_group_privacy", True)),
-                        now_ms=now,
-                    )
-                    recent_active = [
-                        {"memory_id": r["memory_id"], "thread_id": r["thread_id"], "summary": str(r["summary"])[:120]}
-                        for r in await self.db.fetchall(
-                            "SELECT memory_id, thread_id, summary FROM memories "
-                            "WHERE stream_id = ? AND status = 'active' AND legacy = 0 AND event_ts >= ? "
-                            "ORDER BY event_ts DESC LIMIT 8",
-                            (sid, now - settle_ms),
+                quote_map = await self._load_quote_map(sid, msgs)
+                visibility = self._cluster_visibility(chat_type, sid, msgs)
+                scope = self._cluster_scope(chat_type, sid)
+                # 硬上限切段长度：单次喂给模型的段不超过 40 条（与 prompt 渲染窗口一致）
+                seg_size = max(4, min(max_pending, 40))
+                # 被硬上限复位过（first_msg_ts=0）的线程，若新簇没有引用锚点，按**时间邻近**认领：
+                # 水位线里只存消息号不存发言人，所以这里只按时间判定，不做"人"的猜测。
+                open_wms = await self.indexer.list_open_watermarks(sid)
+                reset_threads = [w for w in open_wms if int(w.get("first_msg_ts") or 0) == 0]
+                reset_thread_ids = {str(w.get("thread_id") or "") for w in reset_threads}
+
+                for cluster in clusters:
+                    if stream_aborted:
+                        break
+                    c_msgs: list[dict[str, Any]] = list(cluster["msgs"])
+                    c_msgs.sort(key=lambda m: int(m.get("created_at") or 0))
+                    if not c_msgs:
+                        continue
+                    thread_id = str(cluster["thread_id"])
+                    if not cluster.get("ancestors") and reset_threads and thread_id not in reset_thread_ids:
+                        first_ts_of_cluster = int(c_msgs[0].get("created_at") or 0)
+                        hits = sorted(
+                            (
+                                (abs(first_ts_of_cluster - int(w.get("last_msg_ts") or 0)),
+                                 int(w.get("last_msg_ts") or 0),
+                                 str(w.get("thread_id") or ""))
+                                for w in reset_threads
+                                if w.get("last_msg_ts")
+                                and abs(first_ts_of_cluster - int(w.get("last_msg_ts") or 0)) <= max_span_ms
+                            ),
+                            key=lambda x: x[0],
                         )
-                    ]
+                        if len(hits) == 1:
+                            thread_id = hits[0][2]
+                        elif len(hits) > 1 and (hits[1][0] - hits[0][0]) >= 60_000:
+                            thread_id = hits[0][2]
+                    segments = [c_msgs[i : i + seg_size] for i in range(0, len(c_msgs), seg_size)]
+                    prior = await self.indexer.get_thread_watermark(sid, thread_id)
+                    last_mem_id = (prior or {}).get("last_memory_id")
+                    wm_first = int((prior or {}).get("first_msg_ts") or 0)
 
-                    # 第 2 段起没有 ancestors（前情已在前一段落盘），把上一段摘要当上下文补回来，
-                    # 否则"关键假设在第 1~40 条、反转发生在第 45 条"这种长线程会被模型判错。
-                    parent_summary = ""
-                    if seg_idx > 0 and last_mem_id:
-                        try:
-                            prev_mem = await self.indexer.get_memory(str(last_mem_id))
-                        except Exception:
-                            prev_mem = None
-                        if prev_mem is not None:
-                            parent_summary = str(prev_mem.summary)[:220]
-
-                    try:
-                        parsed = await self._extract_cluster(
-                            stream_id=sid,
-                            chat_type=chat_type,
-                            cluster=seg_cluster,
-                            parent_summary=parent_summary,
-                            bot_pids=bot_pids,
-                            bot_names=bot_names,
-                            canon_names=ctx["canon_names"],
-                            quote_map=quote_map,
-                            recent_active=recent_active,
-                            existing_facts=existing_facts,
-                            self_name=self_name,
+                    for seg_idx, seg in enumerate(segments):
+                        seg_first = int(seg[0].get("created_at") or now)
+                        seg_last = int(seg[-1].get("created_at") or now)
+                        pending_ids = [str(m["msg_id"]) for m in seg]
+                        first_ts = wm_first or seg_first
+                        is_last_seg = seg_idx == len(segments) - 1
+                        hard_cap = (
+                            (not is_last_seg)
+                            or len(seg) >= max_pending
+                            or (now - first_ts) >= max_span_ms
                         )
-                    except ConsolidationError:
-                        stats["failed"] += 1
-                        # 失败计数按 (流, 线程) 记：按流记的话，同流里"好簇 + 毒簇"并存时
-                        # 每个好簇都会把计数清零，毒簇永远到不了上限 → 无限重试。
-                        fail_key = f"{sid}::{thread_id}"
-                        fails = self._summarize_failures.get(fail_key, 0) + 1
-                        self._summarize_failures[fail_key] = fails
-                        self.last_failed_batches += 1
-                        if fails >= self._summarize_max_retries:
-                            # 毒批：标掉免得每轮都烧一次模型调用
-                            self._summarize_failures.pop(fail_key, None)
-                            await self.db.executemany(
-                                "UPDATE raw_messages SET consolidated = 1 WHERE msg_id = ?",
-                                [(mid,) for mid in pending_ids],
-                            )
+                        idle_closed = (now - seg_last) >= idle_ms
+                        # Only reset first_msg_ts=0 / keep state='open' when a long thread is STILL active.
+                        # If the thread has already gone idle (idle_closed=True), close it cleanly instead
+                        # of leaving zombie open watermarks behind (consolidate_interval == max_span_sec).
+                        hard_cap_reset = bool(hard_cap and not idle_closed)
+                        if is_last_seg and not (hard_cap or idle_closed):
+                            # 线程还热着，先落水位线，等下一轮再收口
                             await self.indexer.upsert_thread_watermark(
                                 stream_id=sid,
                                 thread_id=thread_id,
@@ -1352,18 +1273,224 @@ class MemoryConsolidator(ThreadClusterMixin):
                                 last_memory_id=last_mem_id,
                                 first_msg_ts=first_ts,
                                 last_msg_ts=seg_last,
-                                pending_count=0,
-                                pending_msg_ids=[],
-                                state="closed",
+                                pending_count=len(seg),
+                                pending_msg_ids=pending_ids,
+                                state="open",
                                 now_ms=now,
                             )
-                        break
-                    self._summarize_failures.pop(f"{sid}::{thread_id}", None)
-                    if parsed is None:
-                        # 模型判定"这段没信息量"：消息照常标掉，但水位线必须跟着走，
-                        # 否则那条 open 行会成为僵尸，永远占着 pending、也再没人来关它。
-                        stats["skipped"] += 1
+                            stats["threads_open"] += 1
+                            batch_had_open = True
+                            break
+
+                        seg_cluster = {
+                            **cluster,
+                            "thread_id": thread_id,
+                            "msgs": seg,
+                            # 前情只在第一段给：后续段的上下文已经在 parent memory 里
+                            "ancestors": (cluster.get("ancestors") or []) if seg_idx == 0 else [],
+                        }
+                        ctx = await self._stream_context(sid, seg, bot_pids, bot_names)
+                        peer_pid_vis = ""
+                        if chat_type == "private":
+                            priv_vis = self._cluster_visibility(chat_type, sid, seg)
+                            if priv_vis.startswith("private:"):
+                                peer_pid_vis = priv_vis.split(":", 1)[1]
+                        existing_facts = await self.persons.list_active_slots(
+                            ctx["batch_pids"],
+                            chat_type=chat_type,
+                            stream_id=sid,
+                            peer_pid=peer_pid_vis,
+                            is_owner=(chat_type == "web"),
+                            strict_group=bool(getattr(self.config.app.memory, "strict_group_privacy", True)),
+                            now_ms=now,
+                        )
+                        recent_active = [
+                            {"memory_id": r["memory_id"], "thread_id": r["thread_id"], "summary": str(r["summary"])[:120]}
+                            for r in await self.db.fetchall(
+                                "SELECT memory_id, thread_id, summary FROM memories "
+                                "WHERE stream_id = ? AND status = 'active' AND legacy = 0 AND event_ts >= ? "
+                                "ORDER BY event_ts DESC LIMIT 8",
+                                (sid, now - settle_ms),
+                            )
+                        ]
+
+                        # 第 2 段起没有 ancestors（前情已在前一段落盘），把上一段摘要当上下文补回来，
+                        # 否则"关键假设在第 1~40 条、反转发生在第 45 条"这种长线程会被模型判错。
+                        parent_summary = ""
+                        if seg_idx > 0 and last_mem_id:
+                            try:
+                                prev_mem = await self.indexer.get_memory(str(last_mem_id))
+                            except Exception:
+                                prev_mem = None
+                            if prev_mem is not None:
+                                parent_summary = str(prev_mem.summary)[:220]
+
+                        try:
+                            parsed = await self._extract_cluster(
+                                stream_id=sid,
+                                chat_type=chat_type,
+                                cluster=seg_cluster,
+                                parent_summary=parent_summary,
+                                bot_pids=bot_pids,
+                                bot_names=bot_names,
+                                canon_names=ctx["canon_names"],
+                                quote_map=quote_map,
+                                recent_active=recent_active,
+                                existing_facts=existing_facts,
+                                self_name=self_name,
+                            )
+                        except ConsolidationError as exc:
+                            stats["failed"] += 1
+                            # 失败计数按 (流, 线程) 记：按流记的话，同流里"好簇 + 毒簇"并存时
+                            # 每个好簇都会把计数清零，毒簇永远到不了上限 → 无限重试。
+                            fail_key = f"{sid}::{thread_id}"
+                            fails = self._summarize_failures.get(fail_key, 0) + 1
+                            self._summarize_failures[fail_key] = fails
+                            self.last_failed_batches += 1
+                            err_s = str(exc or "").lower()
+                            is_transient = any(
+                                k in err_s
+                                for k in ("connect", "timeout", "timed out", "429", "502", "503", "504", "network", "unreachable")
+                            )
+                            if fails >= self._summarize_max_retries:
+                                # 毒批：标掉免得每轮都烧一次模型调用
+                                self._summarize_failures.pop(fail_key, None)
+                                await self.db.executemany(
+                                    "UPDATE raw_messages SET consolidated = 1 WHERE msg_id = ?",
+                                    [(mid,) for mid in pending_ids],
+                                )
+                                await self.indexer.upsert_thread_watermark(
+                                    stream_id=sid,
+                                    thread_id=thread_id,
+                                    root_msg_id=str(cluster["root_msg_id"]),
+                                    last_msg_id=pending_ids[-1],
+                                    last_memory_id=last_mem_id,
+                                    first_msg_ts=first_ts,
+                                    last_msg_ts=seg_last,
+                                    pending_count=0,
+                                    pending_msg_ids=[],
+                                    state="closed",
+                                    now_ms=now,
+                                )
+                                batch_progressed = True
+                            if is_transient:
+                                self._stream_backoff_until[sid] = now + self._stream_backoff_sec * 1000
+                                stream_aborted = True
+                            break
+                        self._summarize_failures.pop(f"{sid}::{thread_id}", None)
+                        self._stream_backoff_until.pop(sid, None)
+                        batch_progressed = True
+                        if parsed is None:
+                            # 模型判定"这段没信息量"：消息照常标掉，但水位线必须跟着走，
+                            # 否则那条 open 行会成为僵尸，永远占着 pending、也再没人来关它。
+                            stats["skipped"] += 1
+                            async with self.db.transaction():
+                                await self.db.executemany(
+                                    "UPDATE raw_messages SET consolidated = 1 WHERE msg_id = ?",
+                                    [(mid,) for mid in pending_ids],
+                                )
+                                await self.indexer.upsert_thread_watermark(
+                                    stream_id=sid,
+                                    thread_id=thread_id,
+                                    root_msg_id=str(cluster["root_msg_id"]),
+                                    last_msg_id=pending_ids[-1],
+                                    last_memory_id=last_mem_id,
+                                    first_msg_ts=0 if hard_cap_reset else first_ts,
+                                    last_msg_ts=seg_last,
+                                    pending_count=0,
+                                    pending_msg_ids=[],
+                                    state="open" if hard_cap_reset else "closed",
+                                    now_ms=now,
+                                    conn=self.db.conn,
+                                )
+                            wm_first = 0 if hard_cap_reset else first_ts
+                            continue
+
+                        # 一次事务内：事件 + 槽位事实 + V1 侧产 + 水位线 + 已整编标记
                         async with self.db.transaction():
+                            ent_list = [str(e) for e in (parsed.get("entities") or []) if str(e).strip()]
+                            imp_value = _boost_importance(
+                                _safe_float(parsed.get("importance"), 0.6),
+                                " ".join([str(parsed.get("summary") or ""), str(parsed.get("keywords_aliases") or "")]),
+                            )
+                            # 知识池（自主上网见闻）同题材去重：命中近 24h 共享实体的条目就原地合并，
+                            # 不再新写一条平行知识（否则同一新闻反复入库，占满注入预算）。
+                            merge_id = ""
+                            if scope == "autonomy" and ent_list:
+                                merge_id = await self._find_autonomy_topic_match(ent_list, now=now)
+                            if merge_id:
+                                await self.indexer.merge_autonomy_memory(
+                                    memory_id=merge_id,
+                                    importance=imp_value,
+                                    event_ts=seg_last,
+                                    source_msg_ids=pending_ids,
+                                )
+                                mem_id = merge_id
+                                stats["merged_into_existing"] += 1
+                                await self._log_route(
+                                    pool="knowledge",
+                                    reason="autonomy_topic_merge",
+                                    content=clip_memory_summary(parsed.get("summary") or "", 400),
+                                    source_stream=sid,
+                                    target_ref=mem_id,
+                                    evidence_ids=pending_ids,
+                                    now=now,
+                                )
+                            else:
+                                mem_id = await self.indexer.write_memory(
+                                    summary=str(parsed["summary"]),
+                                    entities=ent_list,
+                                    keywords_aliases=str(parsed.get("keywords_aliases") or ""),
+                                    category=str(parsed.get("category") or "episode"),
+                                    source_scope=scope,
+                                    visibility=visibility,
+                                    stream_id=sid,
+                                    thread_id=thread_id,
+                                    participants=[str(p) for p in (parsed.get("_part_pids") or [])],
+                                    addressee_ids=[str(a) for a in (parsed.get("_addressees") or [])],
+                                    source_msg_ids=pending_ids,
+                                    importance=imp_value,
+                                    parent_memory_id=last_mem_id,
+                                    # 自指由 write_memory 内部过滤（这里读 mem_id 会撞上"先求值后赋值"）
+                                    supersedes=[str(s) for s in (parsed.get("supersedes") or []) if str(s).strip()],
+                                    event_ts=seg_last,
+                                    now_ms=now,
+                                )
+                                # 分池审计：整编写入也进 memory_routes，否则审计表只反映 remember 那 3 次调用
+                                await self._log_route(
+                                    pool="knowledge" if str(parsed.get("category") or "") == "knowledge" else "episode",
+                                    reason=str(parsed.get("category") or "episode"),
+                                    content=clip_memory_summary(parsed.get("summary") or "", 400),
+                                    source_stream=sid,
+                                    target_ref=mem_id,
+                                    evidence_ids=pending_ids,
+                                    now=now,
+                                )
+                            fact_ids = await self._write_cluster_facts(
+                                parsed,
+                                stream_id=sid,
+                                visibility=visibility,
+                                msg_ids=pending_ids,
+                                name_to_pid=ctx["name_to_pid"],
+                                now=now,
+                                authors={
+                                    str(m.get("person_id") or "")
+                                    for m in seg
+                                    if not m.get("is_self")
+                                    and str(m.get("person_id") or "") not in ("", "SELF", "UNKNOWN")
+                                },
+                            )
+                            await self._apply_side_effects(
+                                parsed,
+                                sid=sid,
+                                chat_type=chat_type,
+                                msgs=seg,
+                                bot_pids=bot_pids,
+                                bot_names=bot_names,
+                                name_to_pid=ctx["name_to_pid"],
+                                recent_eps=ctx["recent_eps"],
+                                write_hot_episode=True,
+                            )
                             await self.db.executemany(
                                 "UPDATE raw_messages SET consolidated = 1 WHERE msg_id = ?",
                                 [(mid,) for mid in pending_ids],
@@ -1373,129 +1500,25 @@ class MemoryConsolidator(ThreadClusterMixin):
                                 thread_id=thread_id,
                                 root_msg_id=str(cluster["root_msg_id"]),
                                 last_msg_id=pending_ids[-1],
-                                last_memory_id=last_mem_id,
-                                first_msg_ts=0 if hard_cap else first_ts,
+                                last_memory_id=mem_id,
+                                first_msg_ts=0 if hard_cap_reset else first_ts,
                                 last_msg_ts=seg_last,
                                 pending_count=0,
                                 pending_msg_ids=[],
-                                state="open" if hard_cap else "closed",
+                                state="open" if hard_cap_reset else "closed",
                                 now_ms=now,
                                 conn=self.db.conn,
                             )
-                        wm_first = 0 if hard_cap else first_ts
-                        continue
-
-                    # 一次事务内：事件 + 槽位事实 + V1 侧产 + 水位线 + 已整编标记
-                    async with self.db.transaction():
-                        ent_list = [str(e) for e in (parsed.get("entities") or []) if str(e).strip()]
-                        imp_value = _boost_importance(
-                            _safe_float(parsed.get("importance"), 0.6),
-                            " ".join([str(parsed.get("summary") or ""), str(parsed.get("keywords_aliases") or "")]),
-                        )
-                        # 知识池（自主上网见闻）同题材去重：命中近 24h 共享实体的条目就原地合并，
-                        # 不再新写一条平行知识（否则同一新闻反复入库，占满注入预算）。
-                        merge_id = ""
-                        if scope == "autonomy" and ent_list:
-                            merge_id = await self._find_autonomy_topic_match(ent_list, now=now)
-                        if merge_id:
-                            await self.indexer.merge_autonomy_memory(
-                                memory_id=merge_id,
-                                importance=imp_value,
-                                event_ts=seg_last,
-                                source_msg_ids=pending_ids,
+                            await self.indexer.upsert_consolidation_checkpoint(
+                                sid, last_ts=seg_last, last_id=pending_ids[-1], conn=self.db.conn
                             )
-                            mem_id = merge_id
-                            stats["merged_into_existing"] += 1
-                            await self._log_route(
-                                pool="knowledge",
-                                reason="autonomy_topic_merge",
-                                content=clip_memory_summary(parsed.get("summary") or "", 400),
-                                source_stream=sid,
-                                target_ref=mem_id,
-                                evidence_ids=pending_ids,
-                                now=now,
-                            )
-                        else:
-                            mem_id = await self.indexer.write_memory(
-                                summary=str(parsed["summary"]),
-                                entities=ent_list,
-                                keywords_aliases=str(parsed.get("keywords_aliases") or ""),
-                                category=str(parsed.get("category") or "episode"),
-                                source_scope=scope,
-                                visibility=visibility,
-                                stream_id=sid,
-                                thread_id=thread_id,
-                                participants=[str(p) for p in (parsed.get("_part_pids") or [])],
-                                addressee_ids=[str(a) for a in (parsed.get("_addressees") or [])],
-                                source_msg_ids=pending_ids,
-                                importance=imp_value,
-                                parent_memory_id=last_mem_id,
-                                # 自指由 write_memory 内部过滤（这里读 mem_id 会撞上"先求值后赋值"）
-                                supersedes=[str(s) for s in (parsed.get("supersedes") or []) if str(s).strip()],
-                                event_ts=seg_last,
-                                now_ms=now,
-                            )
-                            # 分池审计：整编写入也进 memory_routes，否则审计表只反映 remember 那 3 次调用
-                            await self._log_route(
-                                pool="knowledge" if str(parsed.get("category") or "") == "knowledge" else "episode",
-                                reason=str(parsed.get("category") or "episode"),
-                                content=clip_memory_summary(parsed.get("summary") or "", 400),
-                                source_stream=sid,
-                                target_ref=mem_id,
-                                evidence_ids=pending_ids,
-                                now=now,
-                            )
-                        fact_ids = await self._write_cluster_facts(
-                            parsed,
-                            stream_id=sid,
-                            visibility=visibility,
-                            msg_ids=pending_ids,
-                            name_to_pid=ctx["name_to_pid"],
-                            now=now,
-                            authors={
-                                str(m.get("person_id") or "")
-                                for m in seg
-                                if not m.get("is_self")
-                                and str(m.get("person_id") or "") not in ("", "SELF", "UNKNOWN")
-                            },
-                        )
-                        await self._apply_side_effects(
-                            parsed,
-                            sid=sid,
-                            chat_type=chat_type,
-                            msgs=seg,
-                            bot_pids=bot_pids,
-                            bot_names=bot_names,
-                            name_to_pid=ctx["name_to_pid"],
-                            recent_eps=ctx["recent_eps"],
-                            write_hot_episode=True,
-                        )
-                        await self.db.executemany(
-                            "UPDATE raw_messages SET consolidated = 1 WHERE msg_id = ?",
-                            [(mid,) for mid in pending_ids],
-                        )
-                        await self.indexer.upsert_thread_watermark(
-                            stream_id=sid,
-                            thread_id=thread_id,
-                            root_msg_id=str(cluster["root_msg_id"]),
-                            last_msg_id=pending_ids[-1],
-                            last_memory_id=mem_id,
-                            first_msg_ts=0 if hard_cap else first_ts,
-                            last_msg_ts=seg_last,
-                            pending_count=0,
-                            pending_msg_ids=[],
-                            state="open" if hard_cap else "closed",
-                            now_ms=now,
-                            conn=self.db.conn,
-                        )
-                        await self.indexer.upsert_consolidation_checkpoint(
-                            sid, last_ts=seg_last, last_id=pending_ids[-1], conn=self.db.conn
-                        )
-                    stats["memories"] += 1
-                    stats["facts"] += len(fact_ids)
-                    stats["threads_flushed"] += 1
-                    last_mem_id = mem_id
-                    wm_first = 0 if hard_cap else first_ts
+                        stats["memories"] += 1
+                        stats["facts"] += len(fact_ids)
+                        stats["threads_flushed"] += 1
+                        last_mem_id = mem_id
+                        wm_first = 0 if hard_cap_reset else first_ts
+                if not batch_progressed or batch_had_open or len(msgs) < 80:
+                    break
             # 本流处理完毕
         return stats
 

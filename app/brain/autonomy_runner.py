@@ -787,6 +787,21 @@ class AutonomyRunnerMixin:
 
             self._reset_autonomy_backoff()
             self._unreplied_proactive[target_sid] = self._unreplied_proactive.get(target_sid, 0) + 1
+            if not decision.used_memory_ids:
+                from .citation_infer import infer_used_memory_ids
+
+                inferred_auto = infer_used_memory_ids(
+                    searched_ids=getattr(ctx, "searched_memory_ids", ()),
+                    injected_ids=recall_bundle.recalled_refs,
+                    spoken_texts=delivered,
+                    memories=getattr(recall_bundle, "memories", ()),
+                )
+                if inferred_auto:
+                    auto_used_refs = list(dict.fromkeys([*auto_used_refs, *inferred_auto]))
+                    try:
+                        await self.recall.indexer.bump_cited(inferred_auto)
+                    except Exception as exc:
+                        self._log("debug", f"自动回合 cited 推断回执失败：{type(exc).__name__}")
             await self._record_trace(
                 trace_id=trace_id,
                 stream_id=target_sid,

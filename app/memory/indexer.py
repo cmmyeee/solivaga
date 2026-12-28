@@ -615,10 +615,9 @@ class MemoryIndexer:
 
         # V2 记忆同样要掉强度：以前只有指针会衰减，memories 永远是 1.0，
         # 于是「三个月前的一句闲聊」和「昨天的承诺」同权竞争。
-        # 反馈强化 & 噪声加速衰减：
+        # 反馈强化（仅正向）：
         # - 被引用过的事件衰减更慢（cited_count 延长半衰期，有用的记得更久）；
-        # - 反复被召回注入（recall_count >= 5）却从未被实际引用（cited_count == 0）的普通 episode 噪音，
-        #   加速衰减并在长期零引用时提早归档，腾出 top-K 召回名额（绝不误伤 knowledge / stream_lore / owner_only）。
+        # - 未被显式引用不再加速衰减（漏写引用标记属于正常噪声）。
         mem_updates: list[tuple[float, int, str]] = []
         archive_ids: list[str] = []
         try:
@@ -650,8 +649,7 @@ class MemoryIndexer:
                 new_s = max(0.05, old_s * factor)
                 if abs(new_s - old_s) >= 1e-4:
                     mem_updates.append((new_s, now, str(r["memory_id"])))
-            # 淘汰：只归档、不物理删除（可回捞）。
-            # ① 常规超期低强度淘汰；② 多次被召回注入却零引用的 episode 噪声加速归档。
+            # 淘汰：仅归档、不物理删除（可回捞），只按超期低强度淘汰。
             stale_low = (
                 new_s < float(min_strength)
                 and imp < 0.5
@@ -858,7 +856,7 @@ class MemoryIndexer:
                     (str(parent_memory_id) if parent_memory_id else None),
                     json.dumps(parts, ensure_ascii=False), json.dumps(addrs, ensure_ascii=False),
                     json.dumps(msg_ids, ensure_ascii=False), clean_raw_ref, imp, init_strength,
-                    ev_ts, now, now, now, now,
+                    ev_ts, now, now, 0, now,
                 ),
             )
             await self._index_fts(self.db.conn, mid, clean_sum, clean_ents, kw_alias)

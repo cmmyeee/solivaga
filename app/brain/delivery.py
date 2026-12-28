@@ -276,7 +276,7 @@ async def deliver_plans(
                             )
                             in_this_group = bool(seen_row)
                         except Exception as exc:
-                            self._log("debug", f"@成员群内验证查询失败：{type(exc).__name__}")
+                            dctx._log("debug", f"@成员群内验证查询失败：{type(exc).__name__}")
                             in_this_group = False
                 if in_this_group:
                     mention_uid, mention_label = mp.platform_uid, mp.display_name

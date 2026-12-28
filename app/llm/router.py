@@ -13,7 +13,7 @@ from app.schemas import RoleName
 from .gateway import LLMError, LLMGateway, LLMResponse
 from .usage import UsageTracker
 
-_FLOW_CTX: ContextVar[dict[str, str]] = ContextVar("sf_llm_flow_ctx", default={})
+_FLOW_CTX: ContextVar[dict[str, str] | None] = ContextVar("sf_llm_flow_ctx", default=None)
 _STAGE_CTX: ContextVar[str] = ContextVar("sf_llm_stage_ctx", default="")
 
 _MAX_FLOW_MSG_CHARS = 24_000

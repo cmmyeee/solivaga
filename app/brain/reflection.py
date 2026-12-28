@@ -445,11 +445,20 @@ class SelfReflectionEngine:
                     "version": cur_state.get("version"),
                 }
             first_stmt = str((deltas[0] or {}).get("statement") or thought or "自我认知更新")[:48]
+            delta_ev_ids: list[str] = []
+            for d in deltas:
+                if not isinstance(d, dict):
+                    continue
+                for raw_id in (d.get("evidence_msg_ids") or d.get("evidence_ids") or []):
+                    sid_ev = str(raw_id or "").strip()
+                    if sid_ev and sid_ev not in delta_ev_ids:
+                        delta_ev_ids.append(sid_ev)
             pr_res = await self.proposal_store.submit_proposal(
                 kind="self_belief",
                 title=f"SELF.md 提案：{first_stmt}",
                 summary=thought[:200] or f"睡眠复盘 {len(turns)} 轮产出的 {len(deltas)} 条信念变更",
                 payload={"deltas": deltas, "synthesis_sections": synth, "retire_note_ids": retire_nids},
+                evidence_msg_ids=delta_ev_ids,
                 source="sleep_curator",
                 current_self_md=str(cur_state.get("markdown") or ""),
             )

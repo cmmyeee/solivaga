@@ -56,7 +56,11 @@ _FACT_COUNT_RE = re.compile(r"\s*\[×(?P<cnt>\d+)\]\s*$")
 _LEAD_FILLER_RE = re.compile(
     r"^(?:平常|平时|最近|其实|反正|绝对|特别|非常|真的|一直|有点|最|很|超|也|还|就|只|都|不)+"
 )
+_LEAD_SELF_CLAIM_RE = re.compile(r"^(?:自称是|自称为|自称|说是|说自己|表示自己|觉得自己)")
 _LEAD_VERB_RE = re.compile(r"^(?:爱玩|爱喝|爱吃|爱看|喜欢玩|喜欢喝|喜欢吃|喜欢|讨厌|不吃|不喝|不爱|常喝|常吃|玩|喝|吃|看)")
+_POSITIVE_FAV_PREFIXES = frozenset({"game_fav", "food_fav", "drink_fav", "music_fav", "topic_fav"})
+_NEGATIVE_PREF_RE = re.compile(r"不感兴趣|没兴趣|无兴趣|不喜欢|不爱玩|不爱吃|不爱喝|讨厌|反感|无感|劝退")
+_VAGUE_INCOMPLETE_FACT_RE = re.compile(r"未说明具体|未说明是哪|具体哪款.{0,4}未|本轮未说明|未知游戏")
 
 def is_polluted_short_gist(text: str) -> bool:
     """判定一段候选人物总印象（short_gist）是否属于机器人调试/相处摩擦抱怨。"""
@@ -83,6 +87,10 @@ def is_polluted_person_fact(
     if cat == "bot_meta" and addr == "OTHER_BOT":
         return True
     if _DEBUG_COMPLAINT_RE.search(f"{slot} {body}"):
+        return True
+    if _VAGUE_INCOMPLETE_FACT_RE.search(body) and (
+        cat == "preference" or slot.startswith(("game_fav", "food_fav", "drink_fav", "music_fav", "topic_fav"))
+    ):
         return True
     # 客观归属/关系（如某人是某机器人的养主、某人否认是其主人）属于重要身份事实，不能按“别人家bot规则”误杀；
     # 但字数/语气/称呼规则类条目即使写成 identity 也不放行。
@@ -175,6 +183,7 @@ def _derive_slot_suffix(content: str) -> str:
     """
     body = re.sub(r"\s+", "", str(content or ""))
     body = _LEAD_FILLER_RE.sub("", body)
+    body = _LEAD_SELF_CLAIM_RE.sub("", body)
     body = _LEAD_VERB_RE.sub("", body)
     m = re.match(rf"[\u4e00-\u9fffA-Za-z0-9]{{1,{_SLOT_SUFFIX_MAX}}}", body)
     cand = (m.group(0) if m else body)[:_SLOT_SUFFIX_MAX]
@@ -216,6 +225,8 @@ def normalize_slot_key(category: str, slot_key: str, content: str) -> str:
     multi = cat in _MULTI_VALUE_PREFIXES
     if multi:
         head = _canonical_multi_prefix(cat, head)
+    if cat == "preference" and head in _POSITIVE_FAV_PREFIXES and _NEGATIVE_PREF_RE.search(str(content or "")):
+        head = "dislike"
 
     if not tail:
         if head in _SINGLE_VALUE_SLOTS.get(cat, set()):

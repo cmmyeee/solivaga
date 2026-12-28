@@ -663,6 +663,7 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                     bot_person_ids=bot_person_ids, commit_hot_turn=_commit_hot_turn,
                     apply_mood_now=_apply_mood_now, invalidate_hot_on_abort=_invalidate_hot_on_abort,
                     plans=plans, state_snapshot=state_snapshot,
+                    recalled_memories=list(getattr(recall_bundle, "memories", None) or ()),
                 )
         finally:
             self._active_chat_turns = max(0, self._active_chat_turns - 1)

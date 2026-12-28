@@ -6,6 +6,12 @@ import re
 from typing import Any
 
 _QUESTION_RE = re.compile(r"[?？]|什么|啥|怎么|为什么|为啥|是不是|是谁|还有|吗|几|哪|咋|多少")
+_FOLLOWUP_ANAPHORA_RE = re.compile(
+    r"^(?:为什么|为啥|怎么(?!样)|凭什么|那你|那不|那它|那他|那她|那这|那还|可是|但是|不过|所以|然后|而且|还有|"
+    r"哪来的?|什么意思|啥意思|什么味|真的吗|是不是真的|对不对|行不行|然后呢|后来呢)"
+)
+_SYNTHETIC_EVENT_PREFIXES = ("recall_", "poke_")
+_CONTENT_STOPWORDS = frozenset({"什么", "怎么", "为什", "这个", "那个", "不是", "还是", "就是", "可以", "觉得", "知道", "你们", "我们", "他们", "自己", "这样", "那样"})
 _MEDIA_PLACEHOLDER_RE = re.compile(
     r"\[(?:图片|动画表情|表情|表情包|视频|语音)(?::\[[^\[\]]*\]|[^\[\]\n]*)*\]"
     r"|\[(?:图片|视频)#img_[0-9a-f]{6,16}(?:\|[^\]\n]*)?\]",
@@ -279,7 +285,7 @@ class ThreadClusterMixin:
             if not mid:
                 continue
             raw_txt = str(m.get("content_text") or "")
-            if _is_low_signal_text(raw_txt):
+            if mid.startswith(_SYNTHETIC_EVENT_PREFIXES) or _is_low_signal_text(raw_txt):
                 filler_ids.append(mid)
                 continue
 
@@ -355,9 +361,34 @@ class ThreadClusterMixin:
                 ]
                 if len(active_recent) == 1:
                     tid_c = active_recent[0]
-                    last_pid = str(threads[tid_c]["msgs"][-1].get("person_id") or "")
-                    if _QUESTION_RE.search(body) and last_pid and pid and pid != last_pid:
-                        # 另一个人突然抛出一个新问题：这是新话题，不能并进上一条线程（防乱炖）
+                    t_msgs = threads[tid_c]["msgs"]
+                    last_m = t_msgs[-1]
+                    last_pid = str(last_m.get("person_id") or "")
+                    speaker_in_thread = bool(pid) and any(str(x.get("person_id") or "") == pid for x in t_msgs)
+                    is_bot_reply_followup = bool(last_m.get("is_self")) and speaker_in_thread
+                    body_clean = re.sub(r"[\s，。！？、；：,.!?;…\"'“”‘’()（）\[\]【】]+", "", body).lower()
+                    t_text = " ".join(
+                        re.sub(r"[\s，。！？、；：,.!?;…\"'“”‘’()（）\[\]【】]+", "", _split_quote_prefix(x.get("content_text"))[2]).lower()
+                        for x in t_msgs[-6:]
+                    )
+                    body_bgs = {
+                        body_clean[i : i + 2]
+                        for i in range(max(0, len(body_clean) - 1))
+                        if body_clean[i : i + 2] not in _CONTENT_STOPWORDS
+                    }
+                    has_topic_overlap = bool(body_bgs) and any(bg in t_text for bg in body_bgs)
+                    looks_new_topic_question = bool(
+                        _QUESTION_RE.search(body)
+                        and last_pid
+                        and pid
+                        and pid != last_pid
+                        and not is_bot_reply_followup
+                        and len(body_clean) >= 8
+                        and not _FOLLOWUP_ANAPHORA_RE.search(body.strip())
+                        and not has_topic_overlap
+                    )
+                    if looks_new_topic_question:
+                        # 另一人抛出无衔接、无词重合的独立长问句：这是新话题，不能并进上一条线程（防乱炖）
                         assigned = ""
                     else:
                         assigned = tid_c

@@ -112,6 +112,10 @@ def build_search_handlers(env):
                     )
             v2_memories = mem_out
             v2_raw_quotes = raw_quotes
+            for m in units[:6]:
+                mid = str(getattr(m, "memory_id", "") or "").strip()
+                if mid and mid not in ctx.searched_memory_ids:
+                    ctx.searched_memory_ids.append(mid)
 
         hot_matches: list[dict[str, Any]] = []
         items: list[dict[str, Any]] = []

@@ -912,7 +912,7 @@ class QQOneBotAdapter:
                         msg_id=norm_msg_id,
                     )
                     if desc_note:
-                        img_notes.append(desc_note if idx == 0 else desc_note)
+                        img_notes.append(desc_note)
                 if img_notes:
                     note_str = " ".join(img_notes)
                     content_text = f"{content_text} {note_str}".strip() if content_text else note_str

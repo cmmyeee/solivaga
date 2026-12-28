@@ -130,6 +130,7 @@ class TurnCompletionMixin:
         bot_person_ids: set[str], commit_hot_turn: Callable[..., None],
         apply_mood_now: Callable[[], Awaitable[None]], invalidate_hot_on_abort: Callable[[str], None],
         plans: list[Any], state_snapshot: Any,
+        recalled_memories: list[Any] | None = None,
     ) -> dict[str, Any]:
         _commit_hot_turn = commit_hot_turn
         _apply_mood_now = apply_mood_now
@@ -340,6 +341,22 @@ class TurnCompletionMixin:
 
             if trigger_type == "followup":
                 self._last_followup_spoke_at[stream_id] = int(time.time() * 1000)
+
+            if not getattr(decision, "used_memory_ids", None):
+                from .citation_infer import infer_used_memory_ids
+
+                inferred_mems = infer_used_memory_ids(
+                    searched_ids=getattr(ctx, "searched_memory_ids", ()),
+                    injected_ids=recalled_ids,
+                    spoken_texts=delivered_texts,
+                    memories=recalled_memories or (),
+                )
+                if inferred_mems:
+                    used_refs = list(dict.fromkeys([*used_refs, *inferred_mems]))
+                    try:
+                        await self.recall.indexer.bump_cited(inferred_mems)
+                    except Exception as exc:
+                        self._log("debug", f"记忆 cited 推断回执失败：{type(exc).__name__}")
 
             # 确认真实发出后才落盘心境/独白，避免被撤回/过时丢弃的未发草稿提前污染下轮心境（如自以为已认错）
             await _apply_mood_now()

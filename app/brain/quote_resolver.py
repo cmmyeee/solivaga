@@ -147,9 +147,9 @@ async def _fallback_resolve_quotes(
             # 一级：3 分钟内同发信人任意未撤回图片/表情；
             # 二级：48 小时内同发信人未撤回的非表情普通图片（表情包限 30 分钟），跳过撤回消息，
             #       若对方是在问文件/转发且无视觉词则不误匹配旧图。
-            def _same_sender(row: dict[str, Any]) -> bool:
+            def _same_sender(row: dict[str, Any], _qname: str = qname, _qname_low: str = qname_low) -> bool:
                 sn = str(row.get("sender_name") or "").strip()
-                return sn == qname or (bool(sn) and sn.lower() == qname_low)
+                return sn == _qname or (bool(sn) and sn.lower() == _qname_low)
 
             def _is_usable_img(txt: str) -> bool:
                 return "[图片#img_" in txt and "[已撤回]" not in txt[:16]

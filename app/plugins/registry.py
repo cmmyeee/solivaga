@@ -23,6 +23,8 @@ class ToolContext:
     trace_calls: list[dict[str, Any]] = field(default_factory=list)
     trace_id: str = ""
     injected_memory_ids: list[str] = field(default_factory=list)
+    # V2 memory IDs returned by `memory_search` tool calls during this turn
+    searched_memory_ids: list[str] = field(default_factory=list)
     # 本轮【背景记忆】行首编号 → memory_id：模型只填编号，这里负责还原
     injected_memory_index: dict[int, str] = field(default_factory=dict)
     injected_self_note_ids: list[str] = field(default_factory=list)

@@ -856,7 +856,9 @@ class AutonomyRunnerMixin:
                 from app.memory.scopes import stream_visibility
 
                 if st.chat_type == "web":
-                    bili_vis = "owner_only"
+                    _mem_cfg = getattr(getattr(self.config, "app", None), "memory", None)
+                    strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", False)) if _mem_cfg is not None else False
+                    bili_vis = "owner_only" if strict_priv else stream_visibility(sid)
                 elif st.chat_type == "private":
                     parts = sid.split(":", 2)
                     peer_plat = parts[0] if len(parts) == 3 else st.platform

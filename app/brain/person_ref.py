@@ -41,6 +41,7 @@ def build_display_names(messages: Iterable[dict[str, Any]] | None, bot_person_id
 def build_person_refs(
     messages: Iterable[dict[str, Any]] | None = None,
     persons: Iterable[Any] | None = None,
+    stream_id: str = "",
 ) -> dict[str, str]:
     """构造 ref(小写) → person_id 的查找表；多个人撞同一个裸昵称时不任意指派（需用 #a1/#a2 或 person_id）。"""
     refs: dict[str, str] = {}
@@ -65,6 +66,7 @@ def build_person_refs(
         for nm in (
             getattr(p, "display_name", "") or "",
             getattr(p, "canonical_name", "") or "",
+            (p.display_name_for_stream(stream_id) if stream_id and hasattr(p, "display_name_for_stream") else ""),
             *(getattr(p, "aliases", None) or []),
         ):
             s = str(nm or "").strip()
@@ -131,12 +133,17 @@ async def resolve_person_ref_async(ref: Any, ctx: Any = None, persons: Any = Non
             return ""
         suffix_idx = raw_num - 1
     exact: list[Any] = []
+    ctx_stream = str(getattr(ctx, "stream_id", "") or "").strip()
     for p in cands:
         names = [
             _norm_name(getattr(p, "display_name", "") or ""),
             _norm_name(getattr(p, "canonical_name", "") or ""),
             *[_norm_name(a) for a in (getattr(p, "aliases", None) or [])],
         ]
+        # Only the current surface's group card is eligible. Registering every card
+        # from every group would let group A resolve a nickname that exists only in B.
+        if ctx_stream and hasattr(p, "display_name_for_stream"):
+            names.append(_norm_name(p.display_name_for_stream(ctx_stream)))
         for a in (getattr(p, "aliases", None) or []):
             if ":" in str(a):
                 names.append(_norm_name(str(a).split(":", 1)[1]))

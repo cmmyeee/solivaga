@@ -137,47 +137,50 @@ def visibility_clause(
     peer_pid: str = "",
     is_owner: bool = False,
     strict_group: bool = False,
+    unified: bool = True,
 ) -> tuple[str, list[Any]]:
     """Return `(sql_fragment, params)` for the current surface. Prefix with `AND`.
 
-    `strict_group` 表示**严格隐私模式**，即 `config.memory.strict_group_privacy` 原值，
-    与 `chat_type` 无关。
+    1. 公开评论区（`public_thread`，如 B 站公开评论）：始终硬锁 `visibility = 'global'`，绝不外泄私聊或群聊内容；
+    2. 其余通道（QQ 群 / QQ 私聊 / 网页控制台）：当 `unified=True` 且 `strict_group=False`（默认）时，
+       共享统一单脑记忆池（`1=1`），彻底消除跨窗口失忆；
+    3. 当用户显式开启 `strict_group=True`（或 `unified=False`）时，退回原有按窗口隔离规则。
     """
     sid = str(stream_id or "")
     peer = str(peer_pid or "")
     ctype = str(chat_type or "").strip().lower()
 
-    # 1. 公开广场（B站评论/未来X）：物理硬锁死仅 global，哪怕发言人是主人也绝不查私聊/群聊秘密！
+    # 1. 公开广场（B站评论/未来X）：始终只读 global，绝不外泄私聊/群聊记录
     if ctype == "public_thread" or scope_is_public_thread(sid):
         return "(visibility = 'global')", []
 
-    # 2. 群聊
+    # 2. 默认统一单脑记忆池（QQ群 / 私聊 / 网页全通道互通）
+    if unified and not strict_group:
+        return "1=1", []
+
+    # 3. 兼容显式严格隔离模式：群聊
     if ctype == "group" or scope_is_group(sid):
         if strict_group:
             return "(visibility = 'global' OR visibility = ?)", [f"stream:{sid}"]
-        # strict=0：允许跨群与网页主窗口记忆互通，但 private:*/owner_only 一律不可见，公开广场仍硬锁 global
         return (
             f"(visibility = 'global' OR visibility = ? OR visibility LIKE '{GROUP_STREAM_LIKE}' OR visibility LIKE 'stream:web:%')",
             [f"stream:{sid}"],
         )
 
-    # 3. 主人专属私密入口（Web 控制台 或 主人 1对1 私聊）
+    # 4. 兼容显式严格隔离模式：主人专属私密入口
     if is_owner or ctype == "web" or scope_is_web(sid):
-        # 主人可看全量 global/owner_only/自己的 private/公开群事件
         return (
             "(visibility IN ('global', 'owner_only') OR visibility = ? OR visibility = ? "
             "OR visibility LIKE 'stream:%')",
             [f"stream:{sid}", f"private:{peer}"],
         )
 
-    # 4. 非主人 1对1 熟人私聊（QQ私聊 / B站私信 / 未来微信私聊）：
-    # private:<peer> 绑定的是 person_id，因此同一人跨平台私聊记忆天然贯通，绝不串给第三方。
+    # 5. 兼容显式严格隔离模式：非主人 1对1 熟人私聊
     if strict_group:
         return (
             "(visibility = 'global' OR visibility = ? OR visibility = ?)",
             [f"stream:{sid}", f"private:{peer}"],
         )
-    # 宽松模式：私聊里也能回忆公开群发生过的事，但绝不碰他人 private:*/owner_only/web
     return (
         "(visibility = 'global' OR visibility = ? OR visibility = ? "
         f"OR visibility LIKE '{GROUP_STREAM_LIKE}')",

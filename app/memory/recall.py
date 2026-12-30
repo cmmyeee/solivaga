@@ -171,6 +171,7 @@ class MemoryRecall:
         cfg = self.config.app.memory
         # 严格隐私模式 = 配置开关本身（与 chat_type 无关）：私聊也要靠它决定能否回忆公开群
         strict_group = bool(cfg.strict_group_privacy)
+        unified = bool(getattr(cfg, "unified_memory_pool", True))
         is_public_square = chat_type == "public_thread" or scope_is_public_thread(stream_id)
         if is_public_square:
             # 公开广场（轨 A）：仅保留认得熟人/主人的称呼与关系定位，strip 掉无可见域标签的 short_gist 与别名
@@ -209,6 +210,7 @@ class MemoryRecall:
                         peer_pid=peer_pid,
                         is_owner=owner_ctx,
                         strict_group=strict_group,
+                        unified=unified,
                     )
                 except Exception:
                     facts = []
@@ -233,6 +235,7 @@ class MemoryRecall:
                         peer_pid=peer_pid,
                         is_owner=owner_ctx,
                         strict_group=strict_group,
+                        unified=unified,
                     )
                 except Exception:
                     personality = []
@@ -262,6 +265,7 @@ class MemoryRecall:
                     peer_pid=peer_pid,
                     is_owner=owner_ctx,
                     strict_group=strict_group,
+                    unified=unified,
                     limit=2,
                     max_age_hours=6.0,
                 )
@@ -279,9 +283,12 @@ class MemoryRecall:
                 peer_pid=peer_pid,
                 is_owner=owner_ctx,
                 strict_group=strict_group,
+                unified=unified,
                 focus_pids=[] if is_public_square else ordered_pids[:4],
                 limit=limit,
-                min_rrf_score=0.095 if is_hot_delta else 0.045,
+                min_rrf_score=0.02 if is_hot_delta else 0.015,
+                cos_floor=0.58 if is_hot_delta else 0.54,
+                cross_stream_requires_and=is_hot_delta,
                 allow_single_char=False,
                 strip_tags=True,
                 w_relevance=float(getattr(cfg, "rank_w_relevance", 0.50) or 0.50),
@@ -289,9 +296,6 @@ class MemoryRecall:
                 w_strength=float(getattr(cfg, "rank_w_strength", 0.15) or 0.15),
                 w_recency=float(getattr(cfg, "rank_w_recency", 0.10) or 0.10),
                 topic_cap=int(getattr(cfg, "recall_topic_cap", 2) or 2),
-                associative=not is_hot_delta,
-                allow_cross_group=not is_hot_delta,
-                require_and_hit=is_hot_delta,
             )
         except Exception:
             hits = []

@@ -245,11 +245,19 @@ async def test_memory_search_hides_self_notes_in_group_and_non_owner_dm(tmp_path
             _try_write_knowledge_memory=AsyncMock(),
         )
         handlers = build_search_handlers(env)
+        # 严格隔离模式下群聊不查 self_notes；公开评论区无论是否统一池都不查 self_notes
+        env.config.app.memory.strict_group_privacy = True
         grp_res = await handlers["handle_memory_search"](
             {"query": "秘密计划"},
             ToolContext(stream_id="qq:group:1", platform="qq", chat_type="group", sender_uid="1002", person_id="p_1002", is_owner=False),
         )
         assert grp_res["self_memories"] == []
+        env.config.app.memory.strict_group_privacy = False
+        pub_res = await handlers["handle_memory_search"](
+            {"query": "秘密计划"},
+            ToolContext(stream_id="bilibili:comment:1:9:1", platform="bilibili", chat_type="public_thread", sender_uid="1002", person_id="p_1002", is_owner=False),
+        )
+        assert pub_res["self_memories"] == []
         web_res = await handlers["handle_memory_search"](
             {"query": "秘密计划"},
             ToolContext(stream_id="web:main", platform="web", chat_type="web", sender_uid="owner", person_id="OWNER", is_owner=True),

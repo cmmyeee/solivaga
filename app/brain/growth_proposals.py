@@ -72,6 +72,10 @@ async def _collect_known_names(persons: Any) -> set[str]:
             s = str(al).split(":")[-1].strip()
             if len(s) >= 2:
                 out.add(s)
+        for card in (getattr(r, "group_cards", None) or {}).values():
+            s = str(card or "").strip()
+            if len(s) >= 2:
+                out.add(s)
     return out
 
 

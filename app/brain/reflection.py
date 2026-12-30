@@ -77,7 +77,7 @@ class SelfReflectionEngine:
             return []
         private_only = str(scope or "public").strip().lower() == "private"
         _mem_cfg = getattr(getattr(self.config, "app", None), "memory", None)
-        strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", True)) if _mem_cfg is not None else True
+        strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", False)) if _mem_cfg is not None else False
         # 公开广场评论区（*:comment:* / *:thread:*）禁止直接驱动核心自我复盘，防止被路人带偏 SELF.md；
         # 仅在严格群隐私模式下把 web 主窗口划入 private 通道，宽松模式下保留网页直聊对自我认知的连续校准。
         if private_only:
@@ -304,7 +304,7 @@ class SelfReflectionEngine:
         if self.self_notes_store is not None and hasattr(self.self_notes_store, "list_active"):
             try:
                 _mem_cfg = getattr(getattr(self.config, "app", None), "memory", None)
-                strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", True)) if _mem_cfg is not None else True
+                strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", False)) if _mem_cfg is not None else False
                 notes = [
                     n
                     for n in (await self.self_notes_store.list_active(limit=20))
@@ -608,13 +608,24 @@ class SelfReflectionEngine:
                 self_name = str(getattr(self.config.app.persona, "name", "") or "")
             except Exception:
                 self_name = ""
-        rows = await self.db.fetchall("SELECT display_name, canonical_name FROM persons")
+        rows = await self.db.fetchall("SELECT display_name, canonical_name, group_cards_json FROM persons")
         known: set[str] = set()
         for r in rows:
             for k in ("display_name", "canonical_name"):
                 v = str(r.get(k) or "").strip()
                 if v:
                     known.add(v)
+            raw_cards = r.get("group_cards_json")
+            if raw_cards:
+                try:
+                    cards_obj = json.loads(raw_cards) if isinstance(raw_cards, str) else raw_cards
+                    if isinstance(cards_obj, dict):
+                        for cv in cards_obj.values():
+                            sv = str(cv or "").strip()
+                            if sv:
+                                known.add(sv)
+                except Exception:
+                    pass
         try:
             id_rows = await self.db.fetchall("SELECT latest_nickname, aliases_json FROM person_identities")
             for ir in id_rows:

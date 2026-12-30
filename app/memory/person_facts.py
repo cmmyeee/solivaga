@@ -425,7 +425,8 @@ class PersonFactsMixin:
         stream_id: str = "",
         peer_pid: str = "",
         is_owner: bool = False,
-        strict_group: bool = True,
+        strict_group: bool = False,
+        unified: bool = True,
         now_ms: int | None = None,
         limit_per_person: int = 10,
     ) -> list[dict[str, Any]]:
@@ -440,6 +441,7 @@ class PersonFactsMixin:
             peer_pid=peer_pid,
             is_owner=is_owner,
             strict_group=strict_group,
+            unified=unified,
         )
         out: list[dict[str, Any]] = []
         for pid in pids[:8]:
@@ -474,7 +476,8 @@ class PersonFactsMixin:
         stream_id: str,
         peer_pid: str = "",
         is_owner: bool = False,
-        strict_group: bool = True,
+        strict_group: bool = False,
+        unified: bool = True,
         now_ms: int | None = None,
     ) -> list[PersonFact]:
         """按三域可见性取该人的 confirmed 事实，并按类别分桶限额（bot_meta 不再挤掉别人）。"""
@@ -488,6 +491,7 @@ class PersonFactsMixin:
             peer_pid=peer_pid,
             is_owner=is_owner,
             strict_group=strict_group,
+            unified=unified,
         )
         rows = await self.db.fetchall(
             f"""
@@ -540,6 +544,7 @@ class PersonFactsMixin:
         peer_pid: str = "",
         is_owner: bool = False,
         strict_group: bool = False,
+        unified: bool = True,
     ) -> list[str]:
         """稳定性格/相处模式（category=personality），给人物块单独渲染成【性格】。
 
@@ -556,6 +561,7 @@ class PersonFactsMixin:
                 peer_pid=peer_pid,
                 is_owner=is_owner,
                 strict_group=strict_group,
+                unified=unified,
             )
         else:
             vis_sql, vis_params = "(visibility = 'global')", []

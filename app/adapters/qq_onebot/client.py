@@ -45,6 +45,58 @@ def _clean_label(val: Any, max_len: int = 40) -> str:
 class QQOneBotAdapter:
     """OneBot v11 forward/reverse WebSocket client with persistent cache and delivery pacing."""
 
+    _UNAVAILABLE_IMG_RETRY_DELAYS: tuple[float, ...] = (1.5, 3.0)
+
+    @staticmethod
+    def _has_napuketto_unavailable_image(raw_msg: Any) -> bool:
+        """Detect Napuketto's fallback literal `[图片不可用]` text segment emitted when QQNT media hasn't landed yet."""
+        if isinstance(raw_msg, list):
+            for seg in raw_msg:
+                if not isinstance(seg, dict) or seg.get("type") != "text":
+                    continue
+                txt = str((seg.get("data") or {}).get("text") or "")
+                if "[图片不可用]" in txt:
+                    return True
+            return False
+        if isinstance(raw_msg, str):
+            return "[图片不可用]" in raw_msg or "&#91;图片不可用&#93;" in raw_msg
+        return False
+
+    async def _retry_unavailable_image_msg(
+        self,
+        raw_mid: str,
+        raw_msg: Any,
+        raw_str: str,
+        *,
+        max_attempts: int | None = None,
+    ) -> tuple[Any, str]:
+        """Re-fetch a message via OneBot `get_msg` after a brief delay if Napuketto emitted `[图片不可用]`.
+
+        Napuketto's `get_msg` re-runs `picToCanonical` with a fresh `statSync` against QQNT's local
+        media cache, recovering images whose asynchronous download finished after the initial event.
+        """
+        if not self._has_napuketto_unavailable_image(raw_msg):
+            return raw_msg, raw_str
+        if not self.online or not str(raw_mid or "").strip().isdigit():
+            return raw_msg, raw_str
+        delays = self._UNAVAILABLE_IMG_RETRY_DELAYS
+        if max_attempts is not None:
+            delays = delays[:max(0, int(max_attempts))]
+        for delay in delays:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            try:
+                refetched = await self.request("get_msg", {"message_id": int(raw_mid)}, timeout_sec=3.5)
+            except Exception:
+                continue
+            if not isinstance(refetched, dict) or not refetched:
+                continue
+            new_msg = refetched.get("message")
+            new_raw = str(refetched.get("raw_message") or raw_str)
+            if new_msg is not None and not self._has_napuketto_unavailable_image(new_msg):
+                return new_msg, new_raw
+        return raw_msg, raw_str
+
     def __init__(
         self,
         config: ConfigManager,
@@ -586,11 +638,22 @@ class QQOneBotAdapter:
                         return
                     stream_id, chat_type = f"qq:private:{uid}", "private"
                 poke_sender = payload.get("sender") if isinstance(payload.get("sender"), dict) else {}
-                poke_name = _clean_label(poke_sender.get("nickname") or poke_sender.get("card") or payload.get("sender_name"))
-                if not poke_name:
-                    poke_name = self.cache.friend_name(uid) or self.cache.member_name(uid)
-                if not poke_name and gid and self.online and self._ws is not None and self.cache.can_lookup_member(uid):
-                    self.cache.mark_member_attempt(uid)
+                if gid:
+                    poke_name = (
+                        _clean_label(poke_sender.get("card"))
+                        or _clean_label(poke_sender.get("nickname"))
+                        or _clean_label(payload.get("sender_name"))
+                        or self.cache.member_name(uid, group_id=gid)
+                        or self.cache.friend_name(uid)
+                    )
+                else:
+                    poke_name = (
+                        _clean_label(poke_sender.get("remark") or poke_sender.get("nickname") or payload.get("sender_name"))
+                        or self.cache.friend_name(uid)
+                        or self.cache.member_name(uid)
+                    )
+                if not poke_name and gid and self.online and self._ws is not None and self.cache.can_lookup_member(uid, group_id=gid):
+                    self.cache.mark_member_attempt(uid, group_id=gid)
                     try:
                         mi = await self.request(
                             "get_group_member_info",
@@ -601,7 +664,7 @@ class QQOneBotAdapter:
                     except Exception:
                         pass
                 if poke_name:
-                    self.cache.set_member_name(uid, poke_name)
+                    self.cache.set_member_name(uid, poke_name, group_id=gid)
                 act_txt = " ".join(str(x.get("txt") or "") for x in (payload.get("raw_info") or []) if isinstance(x, dict)).strip()
                 ev = UnifiedMessageEvent(
                     msg_id=f"poke_{uuid.uuid4().hex[:8]}",
@@ -635,18 +698,32 @@ class QQOneBotAdapter:
                     if not uid or (ob.allowed_private_users and uid not in ob.allowed_private_users and uid not in ob.owner_ids):
                         return
                     stream_id, chat_type = f"qq:private:{uid}", "private"
-                sender_name = (
-                    _clean_label(payload.get("sender_name"))
-                    or self.cache.friend_name(uid)
-                    or self.cache.member_name(uid)
-                    or f"QQ{uid[-4:]}"
-                )
-                op_name = (
-                    _clean_label(payload.get("operator_name"))
-                    or self.cache.friend_name(op_id)
-                    or self.cache.member_name(op_id)
-                    or sender_name
-                )
+                if gid:
+                    sender_name = (
+                        _clean_label(payload.get("sender_name"))
+                        or self.cache.member_name(uid, group_id=gid)
+                        or self.cache.friend_name(uid)
+                        or f"QQ{uid[-4:]}"
+                    )
+                    op_name = (
+                        _clean_label(payload.get("operator_name"))
+                        or self.cache.member_name(op_id, group_id=gid)
+                        or self.cache.friend_name(op_id)
+                        or sender_name
+                    )
+                else:
+                    sender_name = (
+                        _clean_label(payload.get("sender_name"))
+                        or self.cache.friend_name(uid)
+                        or self.cache.member_name(uid)
+                        or f"QQ{uid[-4:]}"
+                    )
+                    op_name = (
+                        _clean_label(payload.get("operator_name"))
+                        or self.cache.friend_name(op_id)
+                        or self.cache.member_name(op_id)
+                        or sender_name
+                    )
                 recalled_mid = str(payload.get("message_id") or "").strip()
                 norm_mid = self.format_onebot_msg_id(recalled_mid) if recalled_mid else ""
                 if gid and op_id and op_id != uid:
@@ -690,8 +767,8 @@ class QQOneBotAdapter:
                 chat_name = self.cache.group_name(gid_n)
                 who_name = (
                     _clean_label(payload.get("sender_name") or payload.get("nickname"))
+                    or self.cache.member_name(uid, group_id=gid_n)
                     or self.cache.friend_name(uid)
-                    or self.cache.member_name(uid)
                     or (f"QQ{uid[-4:]}" if uid else "群友")
                 )
                 passive_txt = ""
@@ -699,7 +776,7 @@ class QQOneBotAdapter:
                     new_card = _clean_label(payload.get("card_new") or payload.get("card"), max_len=32)
                     old_card = _clean_label(payload.get("card_old"), max_len=32)
                     if new_card:
-                        self.cache.set_member_name(uid, new_card)
+                        self.cache.set_member_name(uid, new_card, group_id=gid_n)
                         if old_card and old_card != new_card:
                             passive_txt = f"[群动态: {old_card} 把群名片改成了「{new_card}」]"
                         else:
@@ -746,7 +823,7 @@ class QQOneBotAdapter:
                         passive_txt = f"[群动态: {who_name} 获得了群专属头衔「{new_t}」]"
                 elif ntype == "notify" and sub == "lucky_king":
                     target_uid = str(payload.get("target_id") or "").strip()
-                    t_name = self.cache.friend_name(target_uid) or self.cache.member_name(target_uid) or (f"QQ{target_uid[-4:]}" if target_uid else "群友")
+                    t_name = self.cache.member_name(target_uid, group_id=gid_n) or self.cache.friend_name(target_uid) or (f"QQ{target_uid[-4:]}" if target_uid else "群友")
                     passive_txt = f"[群动态: {t_name} 成了 {who_name} 红包的运气王]"
 
                 if passive_txt:
@@ -796,12 +873,26 @@ class QQOneBotAdapter:
             return
         self._inflight.add(dedup_key)
         try:
-            sender_name = (
-                self.cache.friend_name(uid)
-                or _clean_label(sender.get("remark") or sender.get("card") or sender.get("nickname"))
-                or f"QQ{uid[-4:]}"
-            )
-            self.cache.set_member_name(uid, sender_name)
+            if is_group:
+                sender_name = (
+                    _clean_label(sender.get("card"))
+                    or _clean_label(sender.get("nickname"))
+                    or self.cache.member_name(uid, group_id=gid)
+                    or self.cache.friend_name(uid)
+                    or f"QQ{uid[-4:]}"
+                )
+                self.cache.set_member_name(uid, sender_name, group_id=gid)
+            else:
+                sender_name = (
+                    self.cache.friend_name(uid)
+                    or _clean_label(sender.get("remark") or sender.get("nickname"))
+                    or f"QQ{uid[-4:]}"
+                )
+
+            def resolve_member_name(q: str) -> str:
+                if is_group:
+                    return self.cache.member_name(q, group_id=gid) or self.cache.friend_name(q)
+                return self.cache.friend_name(q) or self.cache.member_name(q)
 
             chat_name = ""
             if is_group:
@@ -821,10 +912,11 @@ class QQOneBotAdapter:
             parser = OneBotMediaParser(self.firewall, self_account_id=self_id)
             raw_msg = payload.get("message")
             raw_str = str(payload.get("raw_message") or "")
+            raw_msg, raw_str = await self._retry_unavailable_image_msg(msg_id, raw_msg, raw_str)
             parsed = parser.parse_message(
                 raw_msg,
                 raw_str,
-                name_resolver=lambda q: self.cache.friend_name(q) or self.cache.member_name(q),
+                name_resolver=resolve_member_name,
                 id_formatter=self.format_onebot_msg_id,
             )
 
@@ -848,16 +940,28 @@ class QQOneBotAdapter:
                         continue
                     q_sender_obj = q_res.get("sender") if isinstance(q_res.get("sender"), dict) else {}
                     q_uid = str(q_sender_obj.get("user_id") or q_res.get("user_id") or "").strip()
-                    q_sender = (
-                        _clean_label(q_sender_obj.get("remark") or q_sender_obj.get("card") or q_sender_obj.get("nickname"))
-                        or (self.cache.friend_name(q_uid) if q_uid else "")
-                        or (self.cache.member_name(q_uid) if q_uid else "")
-                    )
+                    if is_group:
+                        q_sender = (
+                            _clean_label(q_sender_obj.get("card"))
+                            or _clean_label(q_sender_obj.get("nickname"))
+                            or (self.cache.member_name(q_uid, group_id=gid) if q_uid else "")
+                            or (self.cache.friend_name(q_uid) if q_uid else "")
+                        )
+                    else:
+                        q_sender = (
+                            _clean_label(q_sender_obj.get("remark") or q_sender_obj.get("card") or q_sender_obj.get("nickname"))
+                            or (self.cache.friend_name(q_uid) if q_uid else "")
+                            or (self.cache.member_name(q_uid) if q_uid else "")
+                        )
                     q_raw_msg = q_res.get("message") if q_res.get("message") is not None else (q_res.get("raw_message") or "")
+                    q_raw_str = str(q_res.get("raw_message") or "")
+                    q_raw_msg, q_raw_str = await self._retry_unavailable_image_msg(
+                        raw_qid, q_raw_msg, q_raw_str, max_attempts=1
+                    )
                     q_parsed = parser.parse_message(
                         q_raw_msg,
-                        str(q_res.get("raw_message") or ""),
-                        name_resolver=lambda q: self.cache.friend_name(q) or self.cache.member_name(q),
+                        q_raw_str,
+                        name_resolver=resolve_member_name,
                         id_formatter=self.format_onebot_msg_id,
                     )
                     q_full_text = q_parsed.text
@@ -908,8 +1012,8 @@ class QQOneBotAdapter:
             # Lazy resolve unresolved @qq names in groups
             for at_item in parsed.at_targets:
                 target_qq = at_item["qq"]
-                if at_item["name"] == target_qq and is_group and self.online and self.cache.can_lookup_member(target_qq):
-                    self.cache.mark_member_attempt(target_qq)
+                if at_item["name"] == target_qq and is_group and self.online and self.cache.can_lookup_member(target_qq, group_id=gid):
+                    self.cache.mark_member_attempt(target_qq, group_id=gid)
                     try:
                         mi = await self.request(
                             "get_group_member_info",
@@ -918,7 +1022,7 @@ class QQOneBotAdapter:
                         if isinstance(mi, dict):
                             mname = _clean_label(mi.get("card") or mi.get("nickname"))
                             if mname:
-                                self.cache.set_member_name(target_qq, mname)
+                                self.cache.set_member_name(target_qq, mname, group_id=gid)
                                 content_text = content_text.replace(f"[@{target_qq}]", f"[@{mname}]")
                     except Exception:
                         pass
@@ -1205,6 +1309,8 @@ class QQOneBotAdapter:
     ) -> str:
         raw_bytes, mime, err = await self._fetch_image_bytes(img_data)
         if not raw_bytes:
+            if str(img_data.get("media_kind") or "") == "video":
+                return ""
             label = _IMAGE_ERR_LABELS.get(err, "图片无法读取")
             # Never drop an image silently: the Planner gets an explicit placeholder instead.
             self._log("warn", f"入站图片未能读取（{label}），已留可见占位")

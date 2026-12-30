@@ -100,8 +100,8 @@ _REPEAT_MIN_CHARS = 2
 _REPEAT_MAX_CHARS = 35
 _REPEAT_PROBABILITY = 0.30
 _REPEAT_TAG_RE = re.compile(r"\[[^\]]{0,80}\]")
-_REPEAT_HEAVY_RE = re.compile(r"\[图片|\[引用|\[转发|\[视频|\[语音|\[文件|https?://|www\.|BV[0-9A-Za-z]{8,}")
-_REPEAT_BLOCK_RE = re.compile(r"@|\[|https?://|^[/／!！]|命令|帮我|给我|禁言|退群|踢了|举报")
+_REPEAT_HEAVY_RE = re.compile(r"[\[〔](?:图片|引用|转发|视频|语音|文件)|图片不可用|图片加载失败|https?://|www\.|BV[0-9A-Za-z]{8,}")
+_REPEAT_BLOCK_RE = re.compile(r"@|[\[〔\]〕]|https?://|^[/／!！]|命令|帮我|给我|禁言|退群|踢了|举报")
 _AT_NAME_RE = re.compile(r"[\[〔]@([^\]〕\s]{1,24})[\]〕]")
 
 from app.guard.rate_limiter import RateLimiter
@@ -246,25 +246,35 @@ class TurnIngressMixin:
                     ev.is_owner = True
             else:
                 ev.person_id = f"guest:{ev.platform}:{ev.sender_uid}"
+        elif ev.platform == "qq" and str(ev.sender_uid or "").strip() in ("", "0"):
+            # 系统/被动通知可能带空 UID 或 "0"；绝不为它创建幽灵人物档案。
+            ev.person_id = ""
+            person = None
         else:
             person = await self.persons.upsert_seen(
                 ev.platform,
                 ev.sender_uid,
                 ev.sender_name,
+                stream_id=ev.stream_id,
                 stream_tag=ev.chat_name or ev.stream_id,
                 is_owner=ev.is_owner,
             )
             ev.person_id = person.person_id
         # Prefer already-known PersonStore display_name when an event arrives with only a raw numeric UID/placeholder
         cur_name = str(ev.sender_name or "").strip()
+        stream_name = (
+            person.display_name_for_stream(ev.stream_id)
+            if person is not None and person.person_id
+            else ""
+        )
         if (
             person is not None
-            and person.display_name
-            and not person.display_name.isdigit()
-            and not person.display_name.startswith("用户_")
+            and stream_name
+            and not stream_name.isdigit()
+            and not stream_name.startswith("用户_")
             and (not cur_name or cur_name.isdigit() or cur_name == ev.sender_uid or cur_name.startswith(("用户_", "QQ")))
         ):
-            ev.sender_name = person.display_name
+            ev.sender_name = stream_name
 
         # If this is a recall notice, annotate the original message in raw_messages as [已撤回]
         # and enrich the recall notice with the original snippet if not already included.
@@ -359,7 +369,9 @@ class TurnIngressMixin:
             {
                 "stream_id": ev.stream_id,
                 "person_id": person.person_id if person is not None else ev.person_id,
-                "sender_name": person.display_name if person is not None else ev.sender_name,
+                "sender_name": (
+                    person.display_name_for_stream(ev.stream_id) if person is not None and person.person_id else ev.sender_name
+                ),
                 "content_text": ev.content_text,
                 "is_self": ev.is_self,
                 "created_at": ev.created_at,
@@ -372,6 +384,7 @@ class TurnIngressMixin:
             if (
                 ev.chat_type == "group"
                 and str((ev.raw_meta or {}).get("notice_type") or "") == "group_decrease"
+                and person is not None
                 and person.person_id
                 and person.person_id != "SELF"
             ):

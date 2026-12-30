@@ -19,8 +19,8 @@ DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soul
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
 DEFAULT_ANCHOR_SRC = REPO_ROOT / "anchor"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_VERSION = "1.2.24"
-DEFAULT_CHANGELOG = "v1.2.23：修复后台记忆整编拆簇丢追问、僵尸 open 水位线、引用计数停摆 9 天、last_recalled_at 误初始化、person_facts 脏/反装槽位与 7 处 ruff 高危隐患（含 delivery.py F821、app.memory→app.brain 循环导入）；新增只读 memory_health_report.py、历史存量清理脚本 cleanup_memory_hygiene.py、ruff 门禁与 build_beta 基础包缓存加速（全量+轻量 270s→11s）。"
+DEFAULT_VERSION = "1.2.25"
+DEFAULT_CHANGELOG = "v1.2.25：Memory V3（可选本地 23MB INT8 fastembed / OpenAI Embedding API 双轨向量 + FTS5 标准 RRF 融合 + 单脑统一记忆池 + M0..M4 写入仲裁与历史去重清理）、QQ 多群名片隔离与展示、Napuketto 启动与 [图片不可用] 修复，以及跨模块与自我进化接口全量对齐。"
 
 EXCLUDE_CODE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".git", "node_modules"}
 EXCLUDE_CODE_SUFFIXES = {".pyc", ".pyo", ".tmp", ".log"}
@@ -130,6 +130,9 @@ def _ignore_runtime_factory(*, lite: bool = False):
 
 
 def _copy_runtime(src_runtime: Path, dst_runtime: Path, *, lite: bool = False) -> None:
+    # V3 optional embeddings: fastembed/onnxruntime must be installed in the portable
+    # runtime by the release environment. Model weights are downloaded on demand to
+    # user_data/models/fastembed and must never be bundled into the code slot/zip.
     src_py = src_runtime / "python"
     if not (src_py / "python.exe").is_file():
         raise FileNotFoundError(f"runtime python not found: {src_py / 'python.exe'}")

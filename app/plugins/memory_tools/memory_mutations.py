@@ -72,7 +72,12 @@ def build_memory_mutations_handlers(env):
             unit = await indexer.get_memory(mem_id)
             if not unit:
                 return {"ok": False, "error": f"未找到记忆事件 {mem_id}"}
-            if not _memory_visible_here(unit, ctx, strict_group=bool(config.app.memory.strict_group_privacy)):
+            if not _memory_visible_here(
+                unit,
+                ctx,
+                strict_group=bool(config.app.memory.strict_group_privacy),
+                unified=bool(getattr(config.app.memory, "unified_memory_pool", True)),
+            ):
                 return {"ok": False, "error": "隐私保护：该记忆事件不在当前窗口的可见范围内，无法清理。"}
             ok = await indexer.update_memory_status(mem_id, "archived")
             if ok:
@@ -193,6 +198,7 @@ def build_memory_mutations_handlers(env):
                     peer_pid=str(ctx.person_id or ""),
                     is_owner=bool(ctx.is_owner),
                     strict_group=bool(config.app.memory.strict_group_privacy),
+                    unified=bool(getattr(config.app.memory, "unified_memory_pool", True)),
                     limit=3,
                 )
                 if hits:
@@ -202,7 +208,12 @@ def build_memory_mutations_handlers(env):
             unit = await indexer.get_memory(mid)
             if unit is None:
                 return {"ok": False, "error": f"记忆事件不存在: {mid}"}
-            if not _memory_visible_here(unit, ctx, strict_group=bool(config.app.memory.strict_group_privacy)):
+            if not _memory_visible_here(
+                unit,
+                ctx,
+                strict_group=bool(config.app.memory.strict_group_privacy),
+                unified=bool(getattr(config.app.memory, "unified_memory_pool", True)),
+            ):
                 return {"ok": False, "error": "隐私保护：该记忆事件不在当前窗口的可见范围内，无法改写。"}
             if action == "delete":
                 ok = await indexer.update_memory_status(mid, "archived")

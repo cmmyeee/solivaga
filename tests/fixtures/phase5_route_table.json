@@ -410,6 +410,17 @@
   },
   {
     "kind": "http",
+    "path": "/api/memory/vector_status",
+    "methods": [
+      "GET"
+    ],
+    "name": "memory_vector_status",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "memory_vector_status"
+  },
+  {
+    "kind": "http",
     "path": "/api/memory/units/{memory_id}",
     "methods": [
       "PATCH"

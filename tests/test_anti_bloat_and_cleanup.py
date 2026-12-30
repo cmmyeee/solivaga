@@ -200,12 +200,13 @@ async def test_indexer_knowledge_dedup_and_zombie_penalty(tmp_path: Path):
             event_ts=now,
             now_ms=now,
         )
-        await db.execute("UPDATE memories SET recall_count = 30, cited_count = 0 WHERE memory_id = ?", (mz,))
-        # 关掉相关性权重（两条内容完全同，RRF 名次 tie-break 会带来无关差异），只看其他信号
         hits = await idx.search_memories("量子计算 芯片", chat_type="group", limit=2, now_ms=now, w_relevance=0.0)
         assert len(hits) == 2
-        by_id = {h.memory_id: h.score for h in hits}
-        assert abs(by_id[mf] - by_id[mz]) < 1e-6, "recall_count 不再产生未引用惩罚"
+        before = {h.memory_id: h.score for h in hits}
+        await db.execute("UPDATE memories SET recall_count = 30, cited_count = 0 WHERE memory_id = ?", (mz,))
+        again = await idx.search_memories("量子计算 芯片", chat_type="group", limit=2, now_ms=now, w_relevance=0.0)
+        after = {h.memory_id: h.score for h in again}
+        assert before == after, "recall_count 高绝不能给旧水话减分或加成"
     finally:
         await db.close()
 

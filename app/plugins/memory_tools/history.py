@@ -10,7 +10,7 @@ from typing import Any
 from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
-from app.memory.scopes import scope_is_web
+from app.memory.scopes import scope_is_public_thread, scope_is_web
 from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault, VaultSecurityError
 from app.schemas import VisibilityScope
@@ -77,10 +77,20 @@ def build_history_handlers(env):
         )
 
         is_priv = bool(ctx.platform == "web" or ctx.is_owner)
+        is_pub_caller = ctx.chat_type == "public_thread" or scope_is_public_thread(ctx.stream_id)
+        _mem_cfg = getattr(getattr(config, "app", None), "memory", None)
+        unified_open = bool(
+            not is_pub_caller
+            and getattr(_mem_cfg, "unified_memory_pool", True)
+            and not getattr(_mem_cfg, "strict_group_privacy", False)
+        )
 
         def _options(pool: list[dict[str, Any]]) -> str:
-            # G1: 非特权上下文绝不枚举主人私聊好友或其他群号，只回显当前窗口
-            visible = pool if is_priv else [r for r in pool if str(r["stream_id"]) == ctx.stream_id]
+            # 统一单脑池（且非公开广场）或特权上下文可列非公开广场窗口；严格隔离下仅回显当前窗口
+            if is_priv or unified_open:
+                visible = [r for r in pool if str(r.get("chat_type") or "") != "public_thread"]
+            else:
+                visible = [r for r in pool if str(r["stream_id"]) == ctx.stream_id]
             return "、".join(f"{r['stream_id']}({r.get('chat_name') or '未命名'})" for r in visible[:8]) or "（仅当前窗口可用）"
 
         if explicit:
@@ -120,21 +130,37 @@ def build_history_handlers(env):
             return {"ok": False, "error": resolve_err or "窗口解析失败"}
         target_stream = str(target_row["stream_id"])
         target_name = str(target_row.get("chat_name") or "") or target_stream
-        # 单一大脑：同一个人在私聊/群里/网页端的对话本就是我自己的记忆。
-        # - 主人（私聊主人 / 网页端 / 群里主人开口）可以翻任意窗口；
-        # - 群里其他人只有在 strict_group_privacy 关闭时才能翻「公开窗口」（别的群/网页），私聊窗口对他们始终关闭。
+        # 单一大脑：
+        # - 公开广场评论区（public_thread）始终硬隔离，只能读当前帖子上下文；
+        # - 统一单脑记忆池（默认 unified_memory_pool=True 且 strict_group_privacy=False）下，
+        #   QQ 群 / 私聊 / 网页控制台全局互通，均可通过 chat_history_read 核对跨窗逐字原话；
+        # - 显式开启 strict_group_privacy 或关闭 unified_memory_pool 时，退回旧版按窗口与私域隔离规则。
+        is_pub_caller = ctx.chat_type == "public_thread" or scope_is_public_thread(ctx.stream_id)
+        _mem_cfg = getattr(getattr(config, "app", None), "memory", None)
+        strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", False))
+        unified_open = bool(
+            not is_pub_caller
+            and getattr(_mem_cfg, "unified_memory_pool", True)
+            and not strict_priv
+        )
         is_privileged = bool(ctx.platform == "web" or ctx.is_owner)
-        cross_ok = bool(is_privileged or (ctx.chat_type == "group" and not config.app.memory.strict_group_privacy))
         if target_stream != ctx.stream_id:
-            if not cross_ok:
+            if is_pub_caller:
                 return {
                     "ok": False,
-                    "error": f"隐私隔离：「{target_name}」不是当前窗口，严格群隐私模式下只能翻本窗口自己的记录。",
+                    "error": "隐私隔离：公开评论区只能翻当前帖子上下文，不能跨窗口读取聊天记录。",
                 }
-            if not is_privileged and (
-                str(target_row.get("chat_type") or "") == "private" or scope_is_web(target_stream)
-            ):
-                return {"ok": False, "error": "隐私隔离：私聊或网页私域窗口只对主人开放。"}
+            if not unified_open:
+                cross_ok = bool(is_privileged or (ctx.chat_type == "group" and not strict_priv))
+                if not cross_ok:
+                    return {
+                        "ok": False,
+                        "error": f"隐私隔离：「{target_name}」不是当前窗口，严格群隐私模式下只能翻本窗口自己的记录。",
+                    }
+                if not is_privileged and (
+                    str(target_row.get("chat_type") or "") == "private" or scope_is_web(target_stream)
+                ):
+                    return {"ok": False, "error": "隐私隔离：私聊或网页私域窗口只对主人开放。"}
 
         def _tag(res: dict[str, Any]) -> dict[str, Any]:
             if target_stream != ctx.stream_id and res.get("ok"):

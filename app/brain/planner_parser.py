@@ -304,6 +304,14 @@ def parse_plain_chat_output(raw_text: str, env: ParseEnvironment) -> ParseResult
     plain_used_mems = [
         m for m in (_map_mem_ref(x, env) for x in mem_refs_raw) if m and m in env.injected_memory_ids
     ][:12]
+    plain_used_notes: list[str] = []
+    for _raw_ref in mem_refs_raw:
+        _s = str(_raw_ref or "").strip().strip("[]【】() ")
+        if not _s.lower().startswith("self:"):
+            continue
+        _nid = _s.split(":", 1)[1].strip()
+        if _nid and _nid in env.injected_self_note_ids and _nid not in plain_used_notes:
+            plain_used_notes.append(_nid)
 
     if _PLAIN_SILENT_RE.match(cleaned_txt):
         trace_payload: dict[str, Any] = {"silent": True}
@@ -314,7 +322,7 @@ def parse_plain_chat_output(raw_text: str, env: ParseEnvironment) -> ParseResult
         return ParseResult(
             PlannerDecision(
                 action="silent", thought=thought_txt, reason="planner_SILENT",
-                used_memory_ids=plain_used_mems, mood_delta=plain_md,
+                used_memory_ids=plain_used_mems, used_self_note_ids=plain_used_notes, mood_delta=plain_md,
             ),
             _dumps_capped_trace(trace_payload, max_chars=900),
         )
@@ -434,7 +442,7 @@ def parse_plain_chat_output(raw_text: str, env: ParseEnvironment) -> ParseResult
         return ParseResult(
             PlannerDecision(
                 action="silent", thought=thought_txt, reason="planner_plain_empty_after_filter",
-                used_memory_ids=plain_used_mems, mood_delta=plain_md,
+                used_memory_ids=plain_used_mems, used_self_note_ids=plain_used_notes, mood_delta=plain_md,
             ),
             txt[:300],
         )
@@ -472,6 +480,7 @@ def parse_plain_chat_output(raw_text: str, env: ParseEnvironment) -> ParseResult
             thought=thought_txt,
             reason=thought_txt[:80] or "direct_plain_text",
             used_memory_ids=plain_used_mems,
+            used_self_note_ids=plain_used_notes,
             mood_delta=plain_md,
             speech_plan=built_plain[0],
             extra_plans=built_plain[1:],

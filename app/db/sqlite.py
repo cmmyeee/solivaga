@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import logging
 import re
 import time
 from contextlib import asynccontextmanager
@@ -8,6 +10,8 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 import aiosqlite
+
+logger = logging.getLogger(__name__)
 
 
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
@@ -103,6 +107,17 @@ class Database:
         self._tx_owner: asyncio.Task[Any] | None = None
         self._tx_depth = 0
         self._tx_failed = False
+        # Async callbacks registered inside a write transaction (e.g. best-effort
+        # vector index sync). They run only after COMMIT and after the write lock
+        # is released; rollback discards them.
+        self._after_commit: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = []
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._tx_owner is not None
+
+    def queue_after_commit(self, callback: Any, *args: Any, **kwargs: Any) -> None:
+        self._after_commit.append((callback, args, kwargs))
 
     async def connect(self) -> None:
         if self._conn is not None:
@@ -332,6 +347,8 @@ class Database:
             await conn.execute("ALTER TABLE persons ADD COLUMN canonical_name TEXT NOT NULL DEFAULT ''")
         if "legacy" not in person_cols:
             await conn.execute("ALTER TABLE persons ADD COLUMN legacy INTEGER NOT NULL DEFAULT 0")
+        if "group_cards_json" not in person_cols:
+            await conn.execute("ALTER TABLE persons ADD COLUMN group_cards_json TEXT NOT NULL DEFAULT '{}'")
         await conn.execute(
             "UPDATE persons SET canonical_name = display_name WHERE canonical_name = ''"
         )
@@ -486,6 +503,7 @@ class Database:
             except BaseException:
                 self._tx_owner = None
                 self._tx_depth = 0
+                self._after_commit.clear()
                 try:
                     await self.conn.rollback()
                 except Exception:
@@ -497,12 +515,22 @@ class Database:
                 if self._tx_failed:
                     # 内层事务失败了但异常被外层吞了：绝不能把半截写入提交上去
                     self._tx_failed = False
+                    self._after_commit.clear()
                     try:
                         await self.conn.rollback()
                     except Exception:
                         pass
                     raise RuntimeError("事务内有嵌套事务失败且异常被吞掉，已整体回滚")
                 await self.conn.commit()
+                callbacks = self._after_commit
+                self._after_commit = []
+        for callback, args, kwargs in callbacks:
+            try:
+                result = callback(*args, **kwargs)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:
+                logger.debug("after-commit callback failed", exc_info=True)
 
     async def execute(self, sql: str, params: tuple[Any, ...] = ()) -> aiosqlite.Cursor:
         if self._owns_transaction():

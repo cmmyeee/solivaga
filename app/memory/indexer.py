@@ -16,13 +16,10 @@ from app.db.sqlite import (
     to_search_tokens,
 )
 from app.schemas import HotEpisode, MemoryPointer, MemoryUnit, VisibilityScope
-from .associative import (
-    MIN_CORE_CHARS as _ASSOC_MIN_CORE_CHARS,
-    compute_associative_score,
-    core_chars as _assoc_core_chars,
-    expand_associative_terms,
-)
+from .embeddings import MemoryVectorIndex, build_embedding_doc_text
 from .scopes import normalize_visibility, visibility_clause
+
+logger = logging.getLogger(__name__)
 
 # A 方案合并：自我叙事只留在 L4 self_notes，事件池不再有 self_reflection（该枚举从未有写入者）。
 _MEMORY_CATEGORIES = ("episode", "stream_lore", "knowledge")
@@ -67,42 +64,6 @@ _TRIVIAL_QUERY_RE = re.compile(
     re.IGNORECASE,
 )
 
-# ---------------------------------------------------------------------------
-# P2B 第 4 路：概念/情绪联想（associative hybrid RRF）
-# 权重分层是硬约束：AND 2.0 > trigram 1.2 > OR 1.0 > assoc <= 0.45。
-# 纯联想命中（assoc_only）天然只有 0.45/20 = 0.0225 的 RRF，会被默认门槛 0.05 整段截断，
-# 所以只在「字面命中凑不满 limit + 确实共享核心簇 + 非跨流陌生群」时放宽到 0.015，
-# 并在排序里把 rel_n 封顶 0.45：**任何真实字面命中都必须稳稳排在纯联想前面**。
-# ---------------------------------------------------------------------------
-_ASSOC_BASE_BOOST = 0.45
-_ASSOC_MAX_TERMS = 12
-_ASSOC_CANDIDATES = 8
-_ASSOC_MIN_OVERLAP = 0.30
-_ASSOC_RELAXED_FLOOR = 0.015
-_ASSOC_REL_CAP = 0.45
-
-
-def _build_assoc_fts_query(terms: list[str], *, max_tokens: int = 24) -> str:
-    """把联想词编译成安全的 FTS5 OR 查询（复用 to_search_tokens + escape_fts_token）。
-
-    多字词优先占用预算：单字词命中的是同列 unigram，召回面广但噪声大，只在还有余量时补进来。
-    """
-    if not terms:
-        return ""
-    multi: list[str] = []
-    single: list[str] = []
-    for term in terms:
-        for tok in to_search_tokens(str(term or "")).split():
-            if not tok:
-                continue
-            bucket = multi if len(tok) >= 2 else single
-            if tok not in bucket:
-                bucket.append(tok)
-    ordered = [*multi, *single][: max(1, int(max_tokens))]
-    escaped = [escape_fts_token(tok) for tok in ordered]
-    return " OR ".join(tok for tok in escaped if tok)
-
-
 def strip_chat_noise_tags(text: str) -> str:
     """Strip QQ media/mention/quote brackets so sticker turns never match '动画/表情' in FTS5."""
     cleaned = _NOISE_TAG_RE.sub(" ", str(text or ""))
@@ -110,10 +71,43 @@ def strip_chat_noise_tags(text: str) -> str:
 
 
 class MemoryIndexer:
-    """Manages <=24h hot episodes, >24h fuzzy tag pointers + FTS5 + 1-hop associative edges."""
+    """V2 event pool + optional V3 vector/FTS5 hybrid retrieval."""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, vector_index: MemoryVectorIndex | None = None) -> None:
         self.db = db
+        self.vector_index = vector_index
+
+    async def _sync_vector_upsert(
+        self, memory_id: str, summary: str, entities: list[str] | None, keywords_aliases: str,
+    ) -> None:
+        """Best-effort vector sync after SQLite commit; failure must never roll back the memory."""
+        if self.vector_index is None:
+            return
+        if self.db.in_transaction:
+            # Never await a model/API call while holding a SQLite write transaction.
+            # The callback is discarded on rollback and executed after COMMIT.
+            self.db.queue_after_commit(
+                self._sync_vector_upsert, memory_id, summary, entities, keywords_aliases
+            )
+            return
+        try:
+            doc = build_embedding_doc_text(summary, entities, keywords_aliases)
+            if doc:
+                await self.vector_index.upsert(memory_id, doc)
+        except Exception:
+            logger.debug("memory vector upsert failed for %s", memory_id, exc_info=True)
+
+    async def _sync_vector_remove(self, *memory_ids: str) -> None:
+        if self.vector_index is None:
+            return
+        if self.db.in_transaction:
+            self.db.queue_after_commit(self._sync_vector_remove, *memory_ids)
+            return
+        for mid in memory_ids:
+            try:
+                await self.vector_index.remove(mid)
+            except Exception:
+                logger.debug("memory vector remove failed for %s", mid, exc_info=True)
 
     async def add_hot_episode(
         self,
@@ -760,6 +754,7 @@ class MemoryIndexer:
         importance: float = 0.5,
         parent_memory_id: str | None = None,
         supersedes: list[str] | None = None,
+        allow_cross_stream_supersede: bool = False,
         event_ts: int | None = None,
         now_ms: int | None = None,
     ) -> str:
@@ -838,6 +833,7 @@ class MemoryIndexer:
                 except Exception:
                     pass
 
+        superseded_ids: list[str] = []
         async with self.db.transaction():
             await self.db.execute(
                 """
@@ -872,10 +868,11 @@ class MemoryIndexer:
                 )
                 if not target or str(target.get("status") or "") != "active":
                     continue
-                # 只允许软失效同流事件或公开可见事件：模型幻觉出来的跨流 id
-                # 绝不能把别人私聊里的事件悄悄作废。
+                # 默认仅允许软失效同流事件或公开事件；若调用方已完成仲裁授权（如统一单脑池跨流 UPDATE），
+                # 通过 allow_cross_stream_supersede=True 显式放行，避免新旧两条并存制造重复。
                 if (
-                    str(target.get("stream_id") or "") != str(stream_id or "")
+                    not allow_cross_stream_supersede
+                    and str(target.get("stream_id") or "") != str(stream_id or "")
                     and str(target.get("visibility") or "") != "global"
                 ):
                     continue
@@ -886,6 +883,9 @@ class MemoryIndexer:
                 )
                 if int(cur.rowcount or 0) > 0:
                     await self._purge_fts(self.db.conn, oid)
+                    superseded_ids.append(oid)
+        await self._sync_vector_upsert(mid, clean_sum, clean_ents, kw_alias)
+        await self._sync_vector_remove(*superseded_ids)
         return mid
 
     async def merge_autonomy_memory(
@@ -951,6 +951,7 @@ class MemoryIndexer:
         now = int(time.time() * 1000)
         new_sum = clip_memory_summary(summary, MAX_MEMORY_SUMMARY_CHARS) if summary else str(row.get("summary") or "")
         new_raw_ref = str(raw_ref).strip()[:260] if raw_ref is not None else str(row.get("raw_ref") or "")
+        entities = self._row_to_memory(row).entities
         async with self.db.transaction():
             if st == "active":
                 # 复活一条事件时必须同时清掉失效链，否则会留下"active 但 superseded_by 指向别人"的矛盾行
@@ -971,9 +972,13 @@ class MemoryIndexer:
                     self.db.conn,
                     mid,
                     new_sum,
-                    self._row_to_memory(row).entities,
+                    entities,
                     str(row.get("keywords_aliases") or ""),
                 )
+        if st == "active":
+            await self._sync_vector_upsert(mid, new_sum, entities, str(row.get("keywords_aliases") or ""))
+        else:
+            await self._sync_vector_remove(mid)
         return True
 
     async def get_memory(self, memory_id: str) -> MemoryUnit | None:
@@ -1008,6 +1013,7 @@ class MemoryIndexer:
         peer_pid: str = "",
         is_owner: bool = False,
         strict_group: bool = False,
+        unified: bool = True,
         limit: int = 2,
         max_age_hours: float | None = 6.0,
         now_ms: int | None = None,
@@ -1018,7 +1024,7 @@ class MemoryIndexer:
             return []
         vis_sql, vis_params = visibility_clause(
             chat_type=chat_type, stream_id=sid, peer_pid=peer_pid,
-            is_owner=is_owner, strict_group=strict_group,
+            is_owner=is_owner, strict_group=strict_group, unified=unified,
         )
         age_sql = ""
         age_params: tuple[Any, ...] = ()
@@ -1042,6 +1048,81 @@ class MemoryIndexer:
     def _trigram_terms(query: str) -> list[str]:
         return [run for run in _CJK_RUN_RE.findall(str(query or "")) if len(run) >= 3][:4]
 
+    async def _rows_by_ids(self, memory_ids: list[str], *, vis_sql: str = "1=1", vis_params: tuple[Any, ...] | list[Any] = ()) -> list[dict[str, Any]]:
+        ids = list(dict.fromkeys(str(m) for m in memory_ids if str(m).strip()))
+        if not ids:
+            return []
+        ph = ",".join("?" for _ in ids)
+        rows = await self.db.fetchall(
+            f"SELECT * FROM memories WHERE memory_id IN ({ph}) AND status = 'active' AND legacy = 0 AND {vis_sql}",
+            (*ids, *vis_params),
+        )
+        by_id = {str(r["memory_id"]): r for r in (rows or [])}
+        return [by_id[mid] for mid in ids if mid in by_id]
+
+    async def find_similar_memories(
+        self,
+        doc_text: str,
+        *,
+        top_k: int = 5,
+        min_cos: float = 0.70,
+        exclude_ids: set[str] | None = None,
+    ) -> list[tuple[MemoryUnit, float]]:
+        """Find full-library candidates for write-time arbitration.
+
+        V3 uses document-to-document vectors. Only when vectors are truly unavailable
+        (provider missing, model load failed, or no vectors built yet) falls back to FTS5.
+        A working vector index returning no score above ``min_cos`` must return no
+        candidates rather than letting weak lexical overlap turn into a false duplicate.
+        """
+        text = strip_chat_noise_tags(doc_text)
+        if not text:
+            return []
+        excluded = {str(x) for x in (exclude_ids or set())}
+        k = max(1, int(top_k))
+        if self.vector_index is not None:
+            try:
+                scores, available = await self.vector_index.document_scores(text)
+            except Exception:
+                scores, available = {}, False
+            if available:
+                ranked = [
+                    (mid, float(score)) for mid, score in scores.items()
+                    if mid not in excluded and float(score) >= float(min_cos)
+                ]
+                ranked.sort(key=lambda x: x[1], reverse=True)
+                rows = await self._rows_by_ids([mid for mid, _ in ranked[:k]])
+                by_id = {str(r["memory_id"]): r for r in rows}
+                return [
+                    (self._row_to_memory(by_id[mid]), score)
+                    for mid, score in ranked[:k] if mid in by_id
+                ]
+        # Pure FTS5 degradation: deterministic lexical candidates, no vector claim.
+        _, or_q = build_fts_queries(text[:600])
+        if not or_q:
+            return []
+        try:
+            rows = await self.db.fetchall(
+                """
+                SELECT m.*, (-bm25(memories_fts, 1.0, 1.0, 2.2, 1.8)) AS fts_score
+                FROM memories_fts f JOIN memories m ON m.memory_id = f.memory_id
+                WHERE memories_fts MATCH ? AND m.status = 'active' AND m.legacy = 0
+                ORDER BY fts_score DESC LIMIT ?
+                """,
+                (or_q, k + len(excluded)),
+            )
+        except sqlite3.OperationalError:
+            return []
+        out: list[tuple[MemoryUnit, float]] = []
+        for r in rows or []:
+            mid = str(r.get("memory_id") or "")
+            if not mid or mid in excluded:
+                continue
+            out.append((self._row_to_memory(r), float(r.get("fts_score") or 0.0)))
+            if len(out) >= k:
+                break
+        return out
+
     async def search_memories(
         self,
         query: str = "",
@@ -1051,6 +1132,7 @@ class MemoryIndexer:
         peer_pid: str = "",
         is_owner: bool = False,
         strict_group: bool = False,
+        unified: bool = True,
         focus_pids: list[str] | None = None,
         limit: int = 6,
         min_rrf_score: float = 0.0,
@@ -1062,13 +1144,15 @@ class MemoryIndexer:
         w_strength: float = 0.15,
         w_recency: float = 0.10,
         topic_cap: int = 2,
-        associative: bool = True,
-        allow_cross_group: bool = True,
-        require_and_hit: bool = False,
+        cos_floor: float = 0.54,
+        cross_stream_requires_and: bool = False,
     ) -> list[MemoryUnit]:
-        """三域硬过滤 + BM25(AND/OR 双路) + trigram 兜底 + 概念/情绪联想 + RRF + 归一化加权 + 题材配额。
+        """Visibility-filtered hybrid retrieval = vector + Chinese FTS5, fused with RRF(k=60).
 
-        associative=False 时行为与 P2B 之前完全一致（三路字面检索），供回归/排障与灰度回滚使用。
+        Arm 1 vector contributes 1.3/(60+rank); AND 1.2/(60+rank); gated OR/trigram
+        0.7/(60+rank). When vectors are unavailable the FTS arms remain fully usable.
+        ``w_*`` arguments are retained for old callers but V3 uses the validated RRF
+        signal plus bounded recency/focus/same-stream multipliers instead.
         """
         eff_q = strip_chat_noise_tags(query) if strip_tags else str(query or "").strip()
         if not eff_q:
@@ -1080,218 +1164,144 @@ class MemoryIndexer:
 
         vis_sql, vis_params = visibility_clause(
             chat_type=chat_type, stream_id=stream_id, peer_pid=peer_pid,
-            is_owner=is_owner, strict_group=strict_group,
+            is_owner=is_owner, strict_group=strict_group, unified=unified,
         )
         rrf: dict[str, float] = {}
         rows_by_id: dict[str, dict[str, Any]] = {}
+        and_ids: set[str] = set()
+        vector_ids: set[str] = set()
+        cos_scores: dict[str, float] = {}
+        semantic_available = False
+
+        # Arm 1: semantic vectors. Query embedding is the only network/model call.
+        if self.vector_index is not None:
+            try:
+                cos_scores, semantic_available = await self.vector_index.score_query(eff_q)
+            except Exception:
+                cos_scores, semantic_available = {}, False
+        if semantic_available:
+            eligible = sorted(
+                ((mid, sc) for mid, sc in cos_scores.items() if sc >= float(cos_floor)),
+                key=lambda x: x[1], reverse=True,
+            )
+            try:
+                vrows = await self._rows_by_ids([mid for mid, _ in eligible], vis_sql=vis_sql, vis_params=vis_params)
+            except Exception:
+                vrows = []
+            visible = {str(r["memory_id"]): r for r in vrows}
+            for rank, (mid, _sc) in enumerate([(m, s) for m, s in eligible if m in visible][:20]):
+                if mid not in visible:
+                    continue
+                rows_by_id[mid] = visible[mid]
+                vector_ids.add(mid)
+                rrf[mid] = rrf.get(mid, 0.0) + 1.3 / (60.0 + rank)
+
         and_q, or_q = build_fts_queries(eff_q)
 
-        and_hit = False
-        and_hit_ids: set[str] = set()
-
-        async def _acc_fts(match_sql: str, boost: float, *, precision: bool = False) -> None:
-            nonlocal and_hit
+        async def _fts_rows(match_sql: str, *, limit_rows: int, trigram: bool = False) -> list[dict[str, Any]]:
             if not match_sql:
-                return
+                return []
             try:
-                rows = await self.db.fetchall(
-                    f"""
-                    -- 权重按列顺序给：col0=memory_id(UNINDEXED) col1=search_tokens
-                    -- col2=entity_tokens col3=alias_tokens。少给一个会把权重整体错位一格，
-                    -- 让设计上最该加权的 alias_tokens（秃头/没头发这类口语别名）反而拿最低分。
-                    SELECT m.*, (-bm25(memories_fts, 1.0, 1.0, 2.2, 1.8)) AS bscore
-                    FROM memories_fts f
-                    JOIN memories m ON m.memory_id = f.memory_id
-                    WHERE memories_fts MATCH ? AND m.status = 'active' AND m.legacy = 0 AND {vis_sql}
-                    ORDER BY bscore DESC
-                    LIMIT 16
-                    """,
-                    (match_sql, *vis_params),
-                )
-            except sqlite3.OperationalError:
-                return
-            if rows and precision:
-                and_hit = True
-            for rank, r in enumerate(rows):
-                mid = str(r["memory_id"])
-                rows_by_id[mid] = r
-                rrf[mid] = rrf.get(mid, 0.0) + boost / (20.0 + rank)
-                if precision:
-                    and_hit_ids.add(mid)
-
-        await _acc_fts(and_q, 2.0, precision=True)
-        await _acc_fts(or_q, 1.0)
-
-        tri_terms = self._trigram_terms(eff_q)
-        if tri_terms:
-            tri_match = " OR ".join(escape_fts_token(t) for t in tri_terms if escape_fts_token(t))
-            if tri_match:
-                try:
-                    trows = await self.db.fetchall(
+                if trigram:
+                    return await self.db.fetchall(
                         f"""
                         SELECT m.*, (-bm25(memories_trigram_fts)) AS bscore
                         FROM memories_trigram_fts f
                         JOIN memories m ON m.memory_id = f.memory_id
                         WHERE memories_trigram_fts MATCH ? AND m.status = 'active' AND m.legacy = 0
                           AND {vis_sql}
-                        ORDER BY bscore DESC
-                        LIMIT 12
+                        ORDER BY bscore DESC LIMIT ?
                         """,
-                        (tri_match, *vis_params),
+                        (match_sql, *vis_params, int(limit_rows)),
                     )
-                except sqlite3.OperationalError:
-                    trows = []
-                for rank, r in enumerate(trows):
-                    mid = str(r["memory_id"])
-                    rows_by_id[mid] = r
-                    rrf[mid] = rrf.get(mid, 0.0) + 1.2 / (20.0 + rank)
+                return await self.db.fetchall(
+                    f"""
+                    SELECT m.*, (-bm25(memories_fts, 1.0, 1.0, 2.2, 1.8)) AS bscore
+                    FROM memories_fts f
+                    JOIN memories m ON m.memory_id = f.memory_id
+                    WHERE memories_fts MATCH ? AND m.status = 'active' AND m.legacy = 0 AND {vis_sql}
+                    ORDER BY bscore DESC LIMIT ?
+                    """,
+                    (match_sql, *vis_params, int(limit_rows)),
+                )
+            except sqlite3.OperationalError:
+                return []
 
-        # ---- 第 4 路：概念/情绪联想（零字符重叠时唯一的召回通道） ----
-        # 硬约束：联想路必须复用**完全相同**的三域 vis_sql。私聊里听过的事，绝不能因为
-        # 「概念/情绪相近」而被联想进公开群——隐私判定永远只有 SQL 这一处，联想只贡献分数。
-        assoc_only_ids: set[str] = set()
-        assoc_overlap: dict[str, float] = {}
-        literal_ids = set(rrf.keys())
-        assoc_cap = min(2, max(1, int(limit) // 3))
-        if associative and len(_assoc_core_chars(eff_q)) >= _ASSOC_MIN_CORE_CHARS:
-            assoc_terms = expand_associative_terms(eff_q, max_terms=_ASSOC_MAX_TERMS)
-            assoc_q = _build_assoc_fts_query(assoc_terms)
-            if assoc_q:
-                try:
-                    arows = await self.db.fetchall(
-                        f"""
-                        SELECT m.*, (-bm25(memories_fts, 1.0, 1.0, 2.2, 1.8)) AS bscore
-                        FROM memories_fts f
-                        JOIN memories m ON m.memory_id = f.memory_id
-                        WHERE memories_fts MATCH ? AND m.status = 'active' AND m.legacy = 0
-                          AND {vis_sql}
-                        ORDER BY bscore DESC
-                        LIMIT {int(_ASSOC_CANDIDATES)}
-                        """,
-                        (assoc_q, *vis_params),
-                    )
-                except sqlite3.OperationalError:
-                    arows = []
-                for rank, r in enumerate(arows):
-                    mid = str(r["memory_id"])
-                    overlap = compute_associative_score(
-                        eff_q, f"{r.get('summary') or ''} {r.get('keywords_aliases') or ''}"
-                    )
-                    if overlap <= 0.0:
-                        # FTS 只在联想词上擦到了边，但两边不属同一个概念/情绪簇：直接丢弃
-                        continue
-                    if mid not in rows_by_id:
-                        rows_by_id[mid] = r
-                        assoc_only_ids.add(mid)
-                    assoc_overlap[mid] = max(assoc_overlap.get(mid, 0.0), overlap)
-                    assoc_boost = _ASSOC_BASE_BOOST * (0.6 + 0.4 * overlap)
-                    rrf[mid] = rrf.get(mid, 0.0) + assoc_boost / (20.0 + rank)
+        # Arm 2a: FTS precision (all >=2-char terms) — exact names/acronyms.
+        for rank, r in enumerate(await _fts_rows(and_q, limit_rows=20)):
+            mid = str(r["memory_id"])
+            and_ids.add(mid)
+            rows_by_id[mid] = r
+            rrf[mid] = rrf.get(mid, 0.0) + 1.2 / (60.0 + rank)
 
+        def _gated(mid: str) -> bool:
+            if not semantic_available:
+                return True
+            return mid in vector_ids or mid in and_ids or cos_scores.get(mid, -1.0) >= 0.48
+
+        # Arm 2b: FTS recall (OR) — semantic gate stops chatter with one overlap word.
+        for rank, r in enumerate(await _fts_rows(or_q, limit_rows=20)):
+            mid = str(r["memory_id"])
+            if not _gated(mid):
+                continue
+            rows_by_id[mid] = r
+            rrf[mid] = rrf.get(mid, 0.0) + 0.7 / (60.0 + rank)
+
+        # Arm 2c: trigram substring recall, same semantic gate.
+        tri_terms = self._trigram_terms(eff_q)
+        if tri_terms:
+            tri_match = " OR ".join(escape_fts_token(t) for t in tri_terms if escape_fts_token(t))
+            for rank, r in enumerate(await _fts_rows(tri_match, limit_rows=12, trigram=True)):
+                mid = str(r["memory_id"])
+                if not _gated(mid):
+                    continue
+                rows_by_id[mid] = r
+                rrf[mid] = rrf.get(mid, 0.0) + 0.7 / (60.0 + rank)
+
+        candidates = [(float(score), r) for mid, score in rrf.items() if (r := rows_by_id.get(mid)) is not None]
+        if not candidates:
+            return []
         now = int(now_ms or time.time() * 1000)
         focus_set = {str(p) for p in (focus_pids or []) if str(p).strip()}
         cur_stream = str(stream_id or "")
-
-        # 1) 先过门槛（相关性下限 + 跨群借记忆更严），再在**候选集内**归一化。
-        #    老公式把 base∈(0,0.21) 和 importance/strength/新鲜度直接相加，实测相关性只占 9%
-        #    的总分权重、排序几乎由"重要/新鲜"决定（Top6 与纯相关性只有 44% 重合）。
-        #    这里按 Generative Agents 的做法改成归一化后线性加权。
-        # 纯联想命中的放宽门槛只在这些条件下生效：字面命中凑不满 limit、确实共享核心簇、
-        # 且调用方本来就要了门槛（min_rrf_score > 0）。否则一律按原门槛截断。
-        literal_hits = len(literal_ids)
-        assoc_relaxed_floor = min(float(min_rrf_score), _ASSOC_RELAXED_FLOOR)
-        cands: list[tuple[float, dict[str, Any]]] = []
-        for mid, base in rrf.items():
-            b = float(base)
-            is_assoc_only = mid in assoc_only_ids
-            if require_and_hit and mid not in and_hit_ids:
-                continue
-            if min_rrf_score > 0 and b < float(min_rrf_score):
-                if not (
-                    is_assoc_only
-                    and literal_hits < int(limit)
-                    and assoc_overlap.get(mid, 0.0) >= _ASSOC_MIN_OVERLAP
-                ):
-                    continue
-                if b < assoc_relaxed_floor:
-                    continue
-            r = rows_by_id[mid]
-            row_stream = str(r.get("stream_id") or "")
-            if chat_type in ("group", "private") and cur_stream and row_stream and row_stream != cur_stream:
-                if str(r.get("visibility") or "") != "global":
-                    if not allow_cross_group:
-                        continue
-                    if is_assoc_only:
-                        # 跨流陌生群（别的群/别的私聊）的纯联想一律不放宽：
-                        # 宁可少召回一条，也绝不靠"概念相近"跨过社交边界。
-                        continue
-                    if min_rrf_score > 0:
-                        # 被动自动召回（非显式 memory_search）跨群须精确命中且满足更高相关度，
-                        # 防止“什么意思/hyw”之类泛词把别的群陈年斗嘴硬灌进当前群。
-                        if mid not in and_hit_ids:
-                            continue
-                        if b < float(min_rrf_score) * 1.65:
-                            continue
-                        age_d = max(0.0, (now - int(r.get("event_ts") or now)) / 86_400_000.0)
-                        if chat_type == "group" and age_d > 14.0 and float(r.get("importance") or 0.5) < 0.70:
-                            continue
-            cands.append((b, r))
-        if not cands:
-            return []
-        b_max = max(b for b, _r in cands)
-        b_min = min(b for b, _r in cands)
-        span = (b_max - b_min) or 0.0
-
         ranked: list[tuple[float, dict[str, Any]]] = []
-        for base, r in cands:
+        for base, r in candidates:
+            if min_rrf_score > 0 and base < float(min_rrf_score):
+                continue
+            row_stream = str(r.get("stream_id") or "")
+            if (
+                cross_stream_requires_and
+                and not semantic_available
+                and chat_type in ("group", "private", "web")
+                and cur_stream
+                and row_stream
+                and row_stream != cur_stream
+                and str(r.get("memory_id") or "") not in and_ids
+            ):
+                # 离线 FTS 降级时，热聊只接受跨流精确 AND 命中；有向量时由余弦门槛负责。
+                continue
             try:
                 parts = set(json.loads(r.get("participants_json") or "[]"))
             except Exception:
                 parts = set()
-            row_stream = str(r.get("stream_id") or "")
-            same_stream = bool(chat_type in ("group", "private") and cur_stream and row_stream == cur_stream)
+            same_stream = bool(chat_type in ("group", "private", "web") and cur_stream and row_stream == cur_stream)
             focus_hit = bool(focus_set and (focus_set & parts))
-            # 归一化只在相关性真的有区分度时才有意义。
-            # 精度路（AND 全部词项命中）hit 过才说明"这段文字确实对上了"；否则只是 OR 路
-            # 的零星词命中，RRF 分普遍 <0.11，把 0.005 的分差放大成满分差会压过重要性/新鲜度。
-            # 弱命中时把分布向 0.5 收缩，等于"视为打平、交给其它信号"。
-            raw_rel = 1.0 if span <= 0 else (base - b_min) / span
-            rel_conf = 1.0 if and_hit else 0.45
-            rel_n = 0.5 + (raw_rel - 0.5) * rel_conf
-            if str(r.get("memory_id") or "") in assoc_only_ids:
-                # 纯联想的相关性封顶 0.45：哪怕字面命中的那条更旧/更不重要，
-                # 也不能被"概念相近"顶下去（精确字面命中永远优先）。
-                rel_n = min(rel_n, _ASSOC_REL_CAP)
-            imp_n = max(0.0, min(1.0, float(r.get("importance") or 0.5)))
-            str_n = max(0.0, min(1.0, (float(r.get("strength") or 1.0) - 0.05) / 0.95))
             age_days = max(0.0, (now - int(r.get("event_ts") or now)) / 86_400_000.0)
-            rec_n = math.exp(-age_days / 7.0)
-            # 同流/焦点人物改成小幅加成，不再乘在相关性上——乘性加成会把相关性差距放大 25%，
-            # 让"只是同一群里的旧琐事"压过"重要且新的记忆"。
-            final_s = (
-                w_relevance * rel_n
-                + w_importance * imp_n
-                + w_strength * str_n
-                + w_recency * rec_n
-                + (0.04 if same_stream else 0.0)
-                + (0.05 if focus_hit else 0.0)
-            )
-            ranked.append((round(final_s, 5), r))
+            recency = 0.5 ** (age_days / 90.0)
+            final_s = float(base) * (1.0 + 0.2 * (recency - 0.5))
+            if focus_hit:
+                final_s *= 1.06
+            if same_stream:
+                final_s *= 1.04
+            ranked.append((round(final_s, 6), r))
         ranked.sort(key=lambda x: x[0], reverse=True)
 
-        # 作用域配额：自主上网见闻不得把真人互动挤出去
-        # 题材配额：同一组实体（同一件事/同一条新闻）最多占 N 个名额
         out: list[MemoryUnit] = []
         auto_cnt = 0
         auto_cap = max(1, int(limit) // 3)
         topic_cap = max(1, int(topic_cap))
         topic_used: dict[str, int] = {}
-        assoc_taken = 0
         for sc, r in ranked:
-            # 纯联想最多占 min(2, max(1, limit//3)) 个槽位，不能把上下文预算撑爆
-            if str(r.get("memory_id") or "") in assoc_only_ids:
-                if assoc_taken >= assoc_cap:
-                    continue
-                assoc_taken += 1
             if str(r.get("source_scope") or "") == "autonomy":
                 if auto_cnt >= auto_cap:
                     continue
@@ -1440,4 +1450,3 @@ class MemoryIndexer:
             await conn.execute(sql, params)
         else:
             await self.db.execute(sql, params)
-

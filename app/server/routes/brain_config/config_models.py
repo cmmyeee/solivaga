@@ -136,6 +136,10 @@ def register_config_models_routes(ctx: RouterContext) -> None:
                             detail=f"channels.bilibili.{list_key} 存在掩码冲突（{s}），请逐项重新输入完整 UID 后再保存。",
                         )
                 bc_in[list_key] = list(dict.fromkeys(rebuilt_b))
+        if isinstance(payload.get("memory"), dict):
+            mem_in = payload["memory"]
+            if _is_masked(mem_in.get("embedding_api_key", "")):
+                mem_in["embedding_api_key"] = old.memory.embedding_api_key
         next_cfg = AppConfig.model_validate(payload)
         bili_ch_changed = old.channels.bilibili.enabled != next_cfg.channels.bilibili.enabled
         onebot_changed = (
@@ -162,6 +166,7 @@ def register_config_models_routes(ctx: RouterContext) -> None:
             _pairs = [
                 ("memory.private_self_policy", old.memory.private_self_policy, next_cfg.memory.private_self_policy),
                 ("memory.strict_group_privacy", old.memory.strict_group_privacy, next_cfg.memory.strict_group_privacy),
+                ("memory.unified_memory_pool", old.memory.unified_memory_pool, next_cfg.memory.unified_memory_pool),
                 ("onebot.enabled", old.onebot.enabled, next_cfg.onebot.enabled),
                 ("onebot.engine_mode", old.onebot.engine_mode, next_cfg.onebot.engine_mode),
                 ("onebot.connection_mode", old.onebot.connection_mode, next_cfg.onebot.connection_mode),
@@ -266,7 +271,10 @@ def register_config_models_routes(ctx: RouterContext) -> None:
     @app.post("/api/config/models/test")
     async def test_model_role(body: ModelTestBody) -> dict[str, Any]:
         if str(body.role or "").strip().lower() == "embedding":
-            return {"ok": False, "error": "向量嵌入槽位当前未启用，记忆检索默认使用本地 SQLite FTS5 + 关系图谱"}
+            return {
+                "ok": False,
+                "error": "向量检索已迁移至「记忆设置」（支持本地 fastembed / OpenAI 兼容 Embedding API，未就绪时自动降级 FTS5），无需在此配置 embedding 模型角色",
+            }
         try:
             resp = await runtime.router.complete(
                 body.role,  # type: ignore[arg-type]

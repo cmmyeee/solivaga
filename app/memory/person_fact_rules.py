@@ -61,6 +61,7 @@ _LEAD_VERB_RE = re.compile(r"^(?:爱玩|爱喝|爱吃|爱看|喜欢玩|喜欢喝
 _POSITIVE_FAV_PREFIXES = frozenset({"game_fav", "food_fav", "drink_fav", "music_fav", "topic_fav"})
 _NEGATIVE_PREF_RE = re.compile(r"不感兴趣|没兴趣|无兴趣|不喜欢|不爱玩|不爱吃|不爱喝|不吃|不喝|不玩|讨厌|厌恶|反感|无感|劝退|hate|dislike", re.IGNORECASE)
 _VAGUE_INCOMPLETE_FACT_RE = re.compile(r"未说明具体|未说明是哪|具体哪款.{0,4}未|本轮未说明|未知游戏")
+_BANTER_QUESTION_FACT_RE = re.compile(r"(?:自称|开玩笑|玩梗|反串|算不算|是不是很不道德|[？?]$)")
 
 def is_polluted_short_gist(text: str) -> bool:
     """判定一段候选人物总印象（short_gist）是否属于机器人调试/相处摩擦抱怨。"""
@@ -87,6 +88,9 @@ def is_polluted_person_fact(
     if cat == "bot_meta" and addr == "OTHER_BOT":
         return True
     if _DEBUG_COMPLAINT_RE.search(f"{slot} {body}"):
+        return True
+    if cat in ("preference", "identity") and _BANTER_QUESTION_FACT_RE.search(body):
+        # 群聊里的自称、反串、反问/假设句不是稳定事实；宁可漏记也不要写进人物档案。
         return True
     if _VAGUE_INCOMPLETE_FACT_RE.search(body) and (
         cat == "preference" or slot.startswith(("game_fav", "food_fav", "drink_fav", "music_fav", "topic_fav"))

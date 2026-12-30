@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS persons (
     -- V2: 规范显示名（不被单次群名片覆盖污染）与历史数据标记
     canonical_name  TEXT NOT NULL DEFAULT '',
     legacy          INTEGER NOT NULL DEFAULT 0,
+    -- 按群流保存的群名片（JSON object: stream_id -> card），不覆盖规范名/好友备注
+    group_cards_json TEXT NOT NULL DEFAULT '{}',
     UNIQUE(platform, platform_uid)
 );
 CREATE INDEX IF NOT EXISTS idx_persons_last_seen ON persons(last_seen_at DESC);
@@ -307,6 +309,17 @@ CREATE INDEX IF NOT EXISTS idx_memories_thread
     ON memories(stream_id, thread_id, status, event_ts DESC);
 CREATE INDEX IF NOT EXISTS idx_memories_scope_vis
     ON memories(status, legacy, visibility, created_at DESC);
+
+-- V3: 可选向量索引。单文件 SQLite 内保存 float16 归一化向量；模型切换按 model_id 区分。
+-- memory_id 不是强外键：允许软归档先清向量、审计恢复时再重建，同时避免旧库 foreign_keys 设置差异。
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+    memory_id   TEXT PRIMARY KEY,
+    model_id    TEXT NOT NULL,
+    dim         INTEGER NOT NULL,
+    vec         BLOB NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mem_emb_model ON memory_embeddings(model_id);
 
 -- 检索索引 A：预分词 + 三列权重 BM25（长摘要不会把别名截断掉）
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(

@@ -92,10 +92,6 @@ def build_autonomy_messages(
         f"- {s['stream_id']} ({s.get('chat_name') or s['stream_id']} | {s.get('chat_type')} | 上次发言:{s.get('last_spoke_rel') or '无'})"
         for s in candidate_streams
     ]
-    trace_lines = [
-        f"- [{tr.get('decision')}] {tr.get('stream_id')}: {(tr.get('expressor_out') or tr.get('planner_out') or '')[:80]}"
-        for tr in recent_traces[-5:]
-    ]
 
     quiet_rule = (
         "现在是夜间休息时段，可以自己刷B站看新闻，尽量别主动往QQ发消息吵人。"
@@ -140,6 +136,8 @@ def build_autonomy_messages(
         parts.append("【近期群聊余波（可顺手查没听懂的新梗或话题）】\n" + "\n".join(f"- {x}" for x in chat_topics[:6]))
     if intentions_snapshot and intentions_snapshot.strip() != "（暂无未完成念头）":
         parts.append(f"【小念头】\n{intentions_snapshot}")
+    if sn_lines:
+        parts.append("【近期自我心得】\n" + "\n".join(sn_lines[:3]))
     ds_txt = str(day_stream_block or "").strip() or render_day_stream_block(env.day_stream)
     if ds_txt:
         parts.append(ds_txt)

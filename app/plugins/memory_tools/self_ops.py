@@ -157,8 +157,10 @@ def build_self_ops_handlers(env):
         # R5: 先算 V2 可见域，再反推 front-matter scope，保证事件池与档案文件单一事实来源
         from app.memory.scopes import stream_visibility
 
-        if ctx.chat_type == "web":
-            note_vis = "owner_only"
+        if ctx.chat_type == "web" or ctx.platform == "web":
+            _mem_cfg = getattr(getattr(config, "app", None), "memory", None)
+            strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", False)) if _mem_cfg is not None else False
+            note_vis = "owner_only" if strict_priv else stream_visibility(ctx.stream_id or "web:main")
         elif ctx.chat_type == "private":
             note_vis = f"private:{ctx.person_id}" if ctx.person_id else "owner_only"
         else:
@@ -273,6 +275,10 @@ def build_self_ops_handlers(env):
                 summary=f"persona_evolve 兼容同步 ({target_cat})",
                 source="self_model_edit",
                 source_scope=str(ctx.stream_id or ""),
+                private_self_policy=await _private_self_policy(),
+                known_names=await _known_person_names(),
+                self_name=_bot_self_name(),
+                trusted_private=bool(ctx.is_owner),
             )
             return {"ok": bool(res.get("ok", True)), **res}
         if act in ("remove", "retire"):

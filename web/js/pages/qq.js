@@ -163,14 +163,16 @@ export async function renderQQ(root) {
           <div class="row" style="margin-bottom:10px;flex-wrap:wrap;gap:6px">
             <span class="badge ${d.engine_online ? "green" : d.login_phase === "waiting_qr" ? "amber" : ""}">${esc(phaseLabel)}</span>
             <span class="badge ${d.qq_uin_valid ? "green" : "amber"}">${d.qq_uin_valid ? `Bot QQ: ${esc(d.qq_uin_masked)}` : "请先填写下方 Bot QQ 号"}</span>
+            ${npkCfg.auto_start === false ? `<span class="badge amber">未开启随软件自启</span>` : ""}
           </div>
           ${blockingNotice}
           ${statusBannerHtml}
 
           <div class="form-grid" style="margin-bottom:10px">
             <label class="field"><span>Bot QQ 号（填机器人小号，留 *** 不改）</span><input id="npk-qq-uin" placeholder="输入 5~11 位真实 QQ 小号" value="${esc(npkCfg.qq_uin || "")}" /></label>
-            <div class="field" style="justify-content:center">
-              <label class="row" style="font-size:12px;gap:6px;margin-top:16px"><input type="checkbox" id="npk-kill-desktop-qq" /> 启动时顺便关闭桌面 QQ（同号防互踢）</label>
+            <div class="field" style="justify-content:center;gap:4px">
+              <div class="setting-row" style="margin:0;padding:2px 0"><span>随软件启动自动拉起</span>${toggleSwitchHtml("npk-autostart", npkCfg.auto_start !== false)}</div>
+              <label class="row" style="font-size:12px;gap:6px"><input type="checkbox" id="npk-kill-desktop-qq" /> 启动时顺便关闭桌面 QQ（同号防互踢）</label>
             </div>
           </div>
 
@@ -186,9 +188,6 @@ export async function renderQQ(root) {
                 <label class="field"><span>安装目录（留空自动探测）</span><input id="npk-install-dir" placeholder="默认 user_data/napuketto" value="${esc(npkCfg.install_dir || "")}" /></label>
                 <label class="field"><span>Node.js 路径（留空自动探测）</span><input id="npk-node-path" placeholder="需 Node >= 24.11" value="${esc(npkCfg.node_path || "")}" /></label>
                 <label class="field"><span>QQ 路径覆盖（留空自动兼容）</span><input id="npk-qq-path" placeholder="留空自动探测或隔离兼容" value="${esc(npkCfg.qq_path || "")}" /></label>
-                <div class="field" style="justify-content:center">
-                  <div class="setting-row" style="margin:0;padding:4px 0"><span>随软件启动自动拉起</span>${toggleSwitchHtml("npk-autostart", npkCfg.auto_start !== false)}</div>
-                </div>
               </div>
               <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px">
                 <button class="btn small" id="npk-detect-btn">🔍 刷新状态</button>

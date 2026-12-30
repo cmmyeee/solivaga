@@ -113,6 +113,10 @@ def build_env(
                 s = str(al).split(":")[-1].strip()
                 if len(s) >= 2:
                     out.add(s)
+            for card in (getattr(r, "group_cards", None) or {}).values():
+                s = str(card or "").strip()
+                if len(s) >= 2:
+                    out.add(s)
         return out
 
     def _bot_self_name() -> str:
@@ -167,30 +171,65 @@ def build_env(
             return None
         summary = clip_memory_summary(f"{topic}：{fact}", MAX_MEMORY_SUMMARY_CHARS)
         t_bg = _bigrams(topic)
+        _mem_cfg = getattr(getattr(config, "app", None), "memory", None)
+        unified_open = bool(
+            getattr(_mem_cfg, "unified_memory_pool", True)
+            and not getattr(_mem_cfg, "strict_group_privacy", False)
+        ) if _mem_cfg is not None else True
         supersedes: list[str] = []
-        try:
-            rows = await indexer.db.fetchall(
-                "SELECT memory_id, summary, visibility FROM memories WHERE category = 'knowledge' "
-                "AND status = 'active' AND legacy = 0 ORDER BY event_ts DESC LIMIT 200"
-            )
-        except Exception:
-            rows = []
-        # `overwrite` 只允许**放宽同主题判定的阈值**，绝不能变成"无条件作废最近两条"：
-        # 否则一条 `overwrite=true` 的核实会把毫不相干的其它知识、甚至别人的私密知识一起软失效。
-        need = 0.35 if overwrite else 0.45
-        for r in rows:
-            # 只动可见域完全相同的条目（global 知识不能吃掉 owner_only / private:* 的条目）
-            if str(r.get("visibility") or "") != str(visibility or ""):
-                continue
-            s_bg = _bigrams(r.get("summary") or "")
-            sim = len(t_bg & s_bg) / (len(t_bg | s_bg) or 1) if (t_bg or s_bg) else 0.0
-            bv_hit = bool(_extract_bvids(topic + " " + fact) & _extract_bvids(r.get("summary") or ""))
-            same_topic = bv_hit or sim >= need or (bool(t_bg) and t_bg <= s_bg)
-            if not same_topic:
-                continue
-            supersedes.append(str(r["memory_id"]))
-            if len(supersedes) >= 2:
-                break
+        # V3 语义近重优先：直接向向量索引查高相似同类知识条（未就绪时自动回落下方 bigram 检查）
+        vec_idx = getattr(indexer, "vector_index", None)
+        if vec_idx is not None and hasattr(vec_idx, "document_scores"):
+            try:
+                cos_map, vec_available = await vec_idx.document_scores(summary)
+                if vec_available and cos_map:
+                    cos_min = 0.80 if overwrite else 0.85
+                    ranked = sorted(
+                        ((mid_k, float(sc)) for mid_k, sc in cos_map.items() if float(sc) >= cos_min),
+                        key=lambda x: x[1],
+                        reverse=True,
+                    )[:5]
+                    for cid, _sc in ranked:
+                        cand_unit = await indexer.get_memory(cid)
+                        if cand_unit is None or str(getattr(cand_unit, "status", "") or "") != "active":
+                            continue
+                        if str(getattr(cand_unit, "category", "") or "") != "knowledge":
+                            continue
+                        if not unified_open and str(getattr(cand_unit, "visibility", "") or "") != str(visibility or ""):
+                            continue
+                        if cid not in supersedes:
+                            supersedes.append(cid)
+                            if len(supersedes) >= 2:
+                                break
+            except Exception:
+                pass
+        if len(supersedes) < 2:
+            try:
+                rows = await indexer.db.fetchall(
+                    "SELECT memory_id, summary, visibility FROM memories WHERE category = 'knowledge' "
+                    "AND status = 'active' AND legacy = 0 ORDER BY event_ts DESC LIMIT 200"
+                )
+            except Exception:
+                rows = []
+            # `overwrite` 只允许**放宽同主题判定的阈值**，绝不能变成"无条件作废最近两条"：
+            # 否则一条 `overwrite=true` 的核实会把毫不相干的其它知识、甚至别人的私密知识一起软失效。
+            need = 0.35 if overwrite else 0.45
+            for r in rows:
+                mid_cand = str(r.get("memory_id") or "")
+                if not mid_cand or mid_cand in supersedes:
+                    continue
+                # 严格隔离模式下只动可见域完全相同的条目；统一单脑池下允许跨窗覆盖同主题旧知识
+                if not unified_open and str(r.get("visibility") or "") != str(visibility or ""):
+                    continue
+                s_bg = _bigrams(r.get("summary") or "")
+                sim = len(t_bg & s_bg) / (len(t_bg | s_bg) or 1) if (t_bg or s_bg) else 0.0
+                bv_hit = bool(_extract_bvids(topic + " " + fact) & _extract_bvids(r.get("summary") or ""))
+                same_topic = bv_hit or sim >= need or (bool(t_bg) and t_bg <= s_bg)
+                if not same_topic:
+                    continue
+                supersedes.append(mid_cand)
+                if len(supersedes) >= 2:
+                    break
         try:
             return await indexer.write_memory(
                 summary=summary,
@@ -207,16 +246,33 @@ def build_env(
                 raw_ref=raw_ref,
                 importance=importance,
                 supersedes=supersedes,
+                allow_cross_stream_supersede=unified_open,
             )
         except Exception as exc:
             # 不静默：调用方会在返回值里带上 memory_error，至少能在工具回执里看到
             raise RuntimeError(f"V2 事件池写入失败: {type(exc).__name__}: {exc}") from exc
 
-    def _memory_visible_here(unit: Any, ctx: ToolContext, *, strict_group: bool = True) -> bool:
-        """与 pointer/hot_episode 分支同一套闸门：群聊里不能碰私密事件，严格群隐私下也不允许跨群改删。"""
+    def _memory_visible_here(
+        unit: Any,
+        ctx: ToolContext,
+        *,
+        strict_group: bool = False,
+        unified: bool = True,
+    ) -> bool:
+        """与 visibility_clause 口径完全对齐的记忆读写闸门：
+        - 公开评论区（public_thread）只认 global；
+        - 统一单脑池（unified=True 且 strict_group=False）下全通道互通；
+        - 显式严格隔离时退回按窗口与私域校验。
+        """
         if unit is None:
             return False
+        from app.memory.scopes import scope_is_group, scope_is_public_thread, scope_is_web
+
         vis = str(getattr(unit, "visibility", "") or "")
+        if ctx.chat_type == "public_thread" or scope_is_public_thread(ctx.stream_id):
+            return vis == "global"
+        if unified and not strict_group:
+            return True
         if ctx.is_owner or ctx.chat_type == "web":
             return True
         if vis == "owner_only":
@@ -226,8 +282,6 @@ def build_env(
         if vis.startswith("stream:"):
             if vis == f"stream:{ctx.stream_id}":
                 return True
-            from app.memory.scopes import scope_is_group, scope_is_web
-
             return bool(
                 not strict_group
                 and ctx.chat_type == "group"

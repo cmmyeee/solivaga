@@ -99,6 +99,14 @@ class PersonRecord(BaseModel):
     last_seen_at: int
     updated_at: int
     canonical_name: str = ""
+    group_cards: dict[str, str] = Field(default_factory=dict)
+
+    def display_name_for_stream(self, stream_id: str = "") -> str:
+        """当前流优先显示本群名片；绝不把某群名片提升成全局别名。"""
+        sid = str(stream_id or "").strip()
+        if sid and sid in self.group_cards and str(self.group_cards[sid] or "").strip():
+            return str(self.group_cards[sid]).strip()
+        return str(self.display_name or self.canonical_name or self.person_id).strip()
 
 
 class ChatStreamState(BaseModel):

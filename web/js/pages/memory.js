@@ -71,13 +71,25 @@ export async function renderMemory(root, ctx) {
   const cfg = await api("/api/config/app");
   state.appCfg = cfg;
   const memCfg = cfg.memory || {};
+  const vectorStatus = await api("/api/memory/vector_status").catch(() => null);
+  const vecProvider = String(memCfg.embedding_provider || "off");
+  const vecText = !vectorStatus
+    ? "向量索引：状态未知"
+    : vecProvider === "off"
+      ? "向量索引：已关闭（仅 FTS5）"
+      : vectorStatus.loaded
+        ? `向量索引：${vecProvider === "api" ? "API" : "本地"} · ${vectorStatus.cached_vectors ?? 0}/${vectorStatus.total_active ?? 0}`
+        : "向量索引：未就绪（FTS5 降级中）";
+  const vecBadge = vectorStatus?.loaded ? "green" : (vecProvider === "off" ? "" : "amber");
+  const isUnified = memCfg.unified_memory_pool !== false && !memCfg.strict_group_privacy;
 
   root.innerHTML = `
     <details class="panel" style="margin-bottom:12px">
       <summary class="panel-header" style="cursor:pointer">
         <div class="row" style="gap:8px">
           <strong>记忆设置</strong>
-          <span class="badge ${memCfg.strict_group_privacy ? "green" : "amber"}">群隐私保护：${memCfg.strict_group_privacy ? "严格" : "常规"}</span>
+          <span class="badge ${isUnified ? "green" : "amber"}">${isUnified ? "记忆模式：全通道统一（公开评论区除外）" : "记忆模式：按窗口严格隔离"}</span>
+          <span class="badge ${vecBadge}">${esc(vecText)}</span>
           <span class="badge">每轮最多回忆 ${memCfg.max_v2_recall ?? 5} 条</span>
           <small>点击展开调整</small>
         </div>
@@ -88,7 +100,7 @@ export async function renderMemory(root, ctx) {
       </summary>
       <div class="panel-body">
         <div class="row-between" style="flex-wrap:wrap;gap:12px">
-          ${toggleSwitchHtml("mem-strict-privacy", Boolean(memCfg.strict_group_privacy), "严格群聊隐私（在群里不提起私聊内容）")}
+          ${toggleSwitchHtml("mem-unified-pool", isUnified, "全通道统一记忆（QQ群/私聊/网页共享；B站公开评论区仅读公开内容）")}
           <div class="row" style="flex-wrap:wrap;gap:8px">
             <small>对话上下文上限</small><input id="mem-ctx-budget" type="number" style="width:92px" value="${memCfg.context_budget_tokens ?? 120000}" /><small>tok</small>
             <small>满</small><input id="mem-trig-pct" type="number" style="width:56px" value="${memCfg.compression_trigger_percent ?? 80}" /><small>% 触发压缩，压至</small>
@@ -100,6 +112,18 @@ export async function renderMemory(root, ctx) {
         <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:10px">
           <small>自动整理节奏：话题静默 ${memCfg.thread_idle_close_sec ?? 480} 秒或满 ${memCfg.thread_max_pending ?? 16} 条自动归档 · 群聊满 ${memCfg.group_max_verbatim_messages ?? 120} 条压缩至 ${memCfg.group_keep_verbatim_messages ?? 64} 条</small>
         </div>
+        <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center">
+          <strong>向量检索（可选）</strong>
+          <select id="mem-embed-provider" title="Embedding 提供方">
+            <option value="local" ${vecProvider === "local" ? "selected" : ""}>本地 fastembed（推荐）</option>
+            <option value="api" ${vecProvider === "api" ? "selected" : ""}>OpenAI 兼容 Embedding API</option>
+            <option value="off" ${vecProvider === "off" ? "selected" : ""}>关闭，仅 FTS5</option>
+          </select>
+          <input id="mem-embed-base" style="min-width:220px" placeholder="Embedding API Base URL（含 /v1）" value="${esc(memCfg.embedding_api_base_url || "")}" />
+          <input id="mem-embed-model" style="width:170px" placeholder="API 模型名" value="${esc(memCfg.embedding_api_model || "")}" />
+          <input id="mem-embed-key" type="password" style="width:180px" placeholder="API Key（留空保持原值）" autocomplete="off" />
+        </div>
+        <div class="row" style="margin-top:6px"><small>本地模型首次在后台按需下载到 user_data\models\fastembed，不阻塞聊天；未就绪时自动降级 FTS5。启用 Embedding API 会把记忆摘要、实体与关键词发送给所配置的服务商。修改提供方后需重启生效。</small></div>
       </div>
     </details>
 
@@ -119,14 +143,21 @@ export async function renderMemory(root, ctx) {
     };
     $("mem-save-cfg").onclick = async () => {
       const next = structuredClone(state.appCfg);
-      next.memory.strict_group_privacy = $("mem-strict-privacy").checked;
+      const unifiedOn = Boolean($("mem-unified-pool")?.checked);
+      next.memory.unified_memory_pool = unifiedOn;
+      next.memory.strict_group_privacy = !unifiedOn;
+      next.memory.embedding_provider = $("mem-embed-provider")?.value || "off";
+      next.memory.embedding_api_base_url = $("mem-embed-base")?.value.trim() || "";
+      next.memory.embedding_api_model = $("mem-embed-model")?.value.trim() || "";
+      const embedKey = $("mem-embed-key")?.value.trim() || "";
+      if (embedKey) next.memory.embedding_api_key = embedKey;
       next.memory.context_budget_tokens = Math.max(2000, Number($("mem-ctx-budget").value) || 120000);
       next.memory.compression_trigger_percent = Math.max(15, Math.min(95, Number($("mem-trig-pct").value) || 80));
       next.memory.compression_target_percent = Math.max(10, Math.min(next.memory.compression_trigger_percent - 5, Number($("mem-targ-pct").value) || 50));
       next.memory.short_term_min_messages = Math.max(4, Number($("mem-min-msgs").value) || 100);
       const res = await api("/api/config/app", { method: "PUT", body: JSON.stringify(next) });
       if (res?.config) state.appCfg = res.config;
-      toast("记忆设置已保存");
+      toast("记忆设置已保存；向量提供方变更在重启后生效");
     };
     root.querySelectorAll("[data-mtab]").forEach((b) => {
       b.onclick = () => {
@@ -662,7 +693,13 @@ export async function renderMemory(root, ctx) {
         if (subSeq !== state.memSeq) return;
         const allItems = ps.items || [];
         const kw = q.toLowerCase();
-        const items = kw ? allItems.filter((p) => `${p.display_name} ${p.relationship} ${p.short_gist || ""}`.toLowerCase().includes(kw)) : allItems;
+        const items = kw
+          ? allItems.filter((p) => {
+              const cardText = (p.group_card_entries || []).map((c) => `${c.group_name} ${c.card}`).join(" ");
+              const rawCards = Object.values(p.group_cards || {}).join(" ");
+              return `${p.display_name} ${p.relationship} ${p.short_gist || ""} ${cardText} ${rawCards}`.toLowerCase().includes(kw);
+            })
+          : allItems;
         state.personsCache = {};
         allItems.forEach((p) => (state.personsCache[p.person_id] = p));
 
@@ -672,9 +709,15 @@ export async function renderMemory(root, ctx) {
                 const activeFacts = (p.facts_v2 || []).filter((f) => f.status !== "superseded");
                 const pendingFacts = activeFacts.filter((f) => f.status === "tentative").length;
                 const relText = REL_LABELS[p.relationship] || p.relationship || "熟人";
+                const cardEntries = p.group_card_entries || [];
+                const distinctCards = [...new Set(cardEntries.map((c) => c.card).filter((c) => c && c !== p.display_name))];
+                const cardsLine = distinctCards.length
+                  ? `<div style="margin-top:3px"><small>各群名片：${esc(distinctCards.slice(0, 4).join(" / "))}</small></div>`
+                  : "";
                 return `<div class="item-box clickable ${state.currentPersonId === p.person_id ? "selected" : ""}" data-open-ref="${esc(p.profile_ref)}" data-person-id="${esc(p.person_id)}">
                   <div style="flex:1;min-width:0">
                     <div><strong>${esc(p.display_name)}</strong> <span class="badge" style="margin-left:4px">${esc(relText)}</span></div>
+                    ${cardsLine}
                     <div style="margin-top:3px"><small>${esc(p.short_gist || "暂无总体印象")}</small></div>
                     <div class="row" style="gap:5px;margin-top:5px">
                       <small>已记 ${activeFacts.length} 条细节</small>
@@ -721,6 +764,9 @@ export async function renderMemory(root, ctx) {
                 (i) => `<span class="badge accent">${esc(i.platform)}:${esc(i.uid_masked || i.latest_nickname || "?")}${i.latest_nickname ? ` (${esc(i.latest_nickname)})` : ""}</span>`,
               )
               .join(" ");
+            const groupCardsHtml = (p.group_card_entries || [])
+              .map((c) => `<span class="badge">${esc(c.group_name)}：${esc(c.card)}</span>`)
+              .join(" ");
             showModal(`<div class="panel-header"><h2>编辑 · ${esc(p.display_name)}</h2><button class="btn small" id="pe-close">关闭</button></div>
               <div class="panel-body">
                 <div class="form-grid">
@@ -728,6 +774,7 @@ export async function renderMemory(root, ctx) {
                   <label class="field"><span>关系</span><select id="pe-rel">${["owner", "close_friend", "friend", "acquaintance", "stranger", "bot"].map((r) => `<option value="${r}" ${p.relationship === r ? "selected" : ""}>${REL_LABELS[r] || r}</option>`).join("")}</select></label>
                   <label class="field" style="grid-column:1/-1"><span>一句话印象</span><input id="pe-gist" value="${esc(p.short_gist || "")}" /></label>
                 </div>
+                ${groupCardsHtml ? `<div style="margin-top:10px"><small style="display:block;margin-bottom:4px">各群名片（自动按群隔离同步）：</small><div class="row" style="gap:6px;flex-wrap:wrap">${groupCardsHtml}</div></div>` : ""}
                 <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn primary" id="pe-save">保存</button></div>
 
                 <hr style="border:none;border-top:1px solid var(--line);margin:14px 0" />

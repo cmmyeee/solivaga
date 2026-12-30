@@ -219,6 +219,7 @@ async def test_p1_02_public_square_blocks_short_gist_day_stream_and_v1_profile_f
         assert "最怕打雷" not in full_pub_prompt
 
         # 2. strict_group=True 的群聊面对有私域历史的人物，不得回退读取旧 profile.md
+        rt.config.app.memory.strict_group_privacy = True
         bundle_grp = await rt.recall.gather(
             chat_type="group",
             participant_ids=[friend.person_id],

@@ -33,6 +33,10 @@ class TurnCompletionMixin:
         # V2 下若召回记忆全部因「已在近期对话窗口中」被跳过，不再误记成已注入，避免统计虚高。
         if "ids" in planner_mem_out:
             injected_ids = list(dict.fromkeys([str(x) for x in (planner_mem_out.get("ids") or []) if str(x).strip()]))
+        elif use_hot_session and bool((hot_meta_out or {}).get("is_hot_delta")):
+            # 热增量轮没有新注入任何记忆：不能再回退到旧 recall_bundle 的整批 recalled_refs，
+            # 否则同一批老记忆会在每轮 thought_traces 里被重复记账。
+            injected_ids = []
         else:
             injected_ids = list(dict.fromkeys(recall_bundle.recalled_refs))
         used_ids = list(

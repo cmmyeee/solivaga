@@ -60,6 +60,7 @@ def build_search_handlers(env):
         limit = max(1, min(10, int(args.get("limit") or 6)))
         # 严格隐私模式 = 配置开关（不是"且 chat_type==group"）：私聊能否回忆公开群也由它决定
         strict_group = bool(config.app.memory.strict_group_privacy)
+        unified = bool(getattr(config.app.memory, "unified_memory_pool", True))
         # V1 层的隐私闸门含义不同："群里不许露私聊"，私聊自己看自己不受影响
         hide_private_in_group = strict_group and ctx.chat_type == "group"
 
@@ -78,8 +79,11 @@ def build_search_handlers(env):
                     peer_pid=str(ctx.person_id or ""),
                     is_owner=bool(ctx.is_owner),
                     strict_group=strict_group,
+                    unified=unified,
                     focus_pids=focus_pids,
                     limit=limit,
+                    # Explicit tool search may widen recall beyond passive chat.
+                    cos_floor=0.46,
                 )
             except Exception as exc:
                 return {"ok": False, "error": f"记忆检索失败: {type(exc).__name__}: {exc}"}
@@ -124,8 +128,10 @@ def build_search_handlers(env):
         # A 方案：自我层合并后，也要能被检索到——否则"我当时的想法"永远搜不出来。
         # 严格隔离：仅主人私聊/Web 控制台/自主复盘允许检索 self_notes，防止群聊或陌生私聊泄露内部独白。
         self_hits: list[dict[str, Any]] = []
+        is_pub_square = ctx.chat_type == "public_thread"
         allow_self_notes = bool(
-            ctx.platform == "web"
+            (not is_pub_square and unified and not strict_group)
+            or ctx.platform == "web"
             or (ctx.chat_type == "private" and bool(ctx.is_owner))
             or str(ctx.stream_id or "").startswith("autonomy:")
         )

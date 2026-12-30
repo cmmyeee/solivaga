@@ -344,6 +344,18 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                 f"- {escape_xml_delimiters(p.display_name)}(id={p.person_id}, {rel_txt})"
             )
             continue
+        cur_name = (
+            p.display_name_for_stream(stream.stream_id)
+            if hasattr(p, "display_name_for_stream")
+            else str(getattr(p, "display_name", "") or getattr(p, "canonical_name", "") or "")
+        )
+        other_cards: list[str] = []
+        for card_stream, card_name in (getattr(p, "group_cards", None) or {}).items():
+            nm = str(card_name or "").strip()
+            if nm and card_stream != stream.stream_id and nm != cur_name and nm not in other_cards:
+                other_cards.append(nm)
+            if len(other_cards) >= 2:
+                break
         gist_txt = (p.short_gist or "").strip()
         # 临时状态（"下周考科目三"）不是性格，别塞进人物画像抢注意力；
         # [性格] 槽单独提前，人物块才有"这个人是什么样"的一行。
@@ -355,7 +367,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
             p_facts = [*p_personality, *p_facts][:4]
         clean_al = clean_person_aliases(
             p.aliases,
-            display_name=p.display_name,
+            display_name=cur_name,
             platform_uid=p.platform_uid,
             limit=2,
         )
@@ -365,11 +377,13 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
         aliases_txt = escape_xml_delimiters("/".join(clean_al))
         gist = escape_xml_delimiters(gist_txt or "刚混个脸熟")
         meta = f"{rel_txt}" + (f", 别名:{aliases_txt}" if aliases_txt else "")
+        if other_cards:
+            meta += ", 他群名片:" + escape_xml_delimiters("/".join(other_cards))
         safe_facts = [escape_xml_delimiters(f) for f in p_facts]
         fact_suffix = f" | 记住: {'；'.join(safe_facts)}" if safe_facts else ""
         # 不再注入 social_outcome 用 Python 正则算出来的括号态度指令 stance_hint，只给客观关系与事实。
         person_lines.append(
-            f"- {escape_xml_delimiters(p.display_name)}(id={p.person_id}, {meta}): {gist}{fact_suffix}"
+            f"- {escape_xml_delimiters(cur_name)}(id={p.person_id}, {meta}): {gist}{fact_suffix}"
         )
     if person_lines:
         blocks.append("【认得的人】\n" + "\n".join(person_lines))
@@ -377,7 +391,21 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     # V2：`bot_meta` 槽位单独进行为微调区，不混进人物生平（以前它会把称呼和喜好全挤掉）
     bot_rule_lines: list[str] = []
     for pid, rules in (getattr(recall, "person_bot_rules", None) or {}).items():
-        who = escape_xml_delimiters(next((p.display_name for p in recall.persons if p.person_id == pid), ""))
+        who = escape_xml_delimiters(
+            next(
+                (
+                    (
+                        p.display_name_for_stream(stream.stream_id)
+                        if hasattr(p, "display_name_for_stream")
+                        else p.display_name
+                    )
+                    if not is_public_surface
+                    else p.display_name
+                    for p in recall.persons if p.person_id == pid
+                ),
+                "",
+            )
+        )
         for r in list(rules or [])[:2]:
             txt = escape_xml_delimiters(str(r or "").strip())
             if txt:
@@ -702,7 +730,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
         if (
             stream.chat_type == "private"
             and not is_owner_context
-            and bool(getattr(config.app.memory, "strict_group_privacy", True))
+            and bool(getattr(config.app.memory, "strict_group_privacy", False))
         ):
             # 严格群隐私下，A 群产生的 day_stream 余温不能跑到非主人的 B 私聊里；
             # 主人私聊与 Web 保留完整意识流余温，避免同一大脑在群聊与主人私聊之间割裂。

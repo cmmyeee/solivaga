@@ -67,9 +67,11 @@ def register_chat_streams_routes(ctx: RouterContext) -> None:
             },
             "memory": {
                 "engine": str(getattr(mem_cfg, "engine", "v2") or "v2"),
-                "max_v2_recall": int(getattr(mem_cfg, "max_v2_recall", 3)),
+                "max_v2_recall": int(getattr(mem_cfg, "max_v2_recall", 5)),
                 "context_budget_tokens": int(getattr(mem_cfg, "context_budget_tokens", 10000)),
-                "strict_group_privacy": bool(getattr(mem_cfg, "strict_group_privacy", True)),
+                "unified_memory_pool": bool(getattr(mem_cfg, "unified_memory_pool", True)),
+                "strict_group_privacy": bool(getattr(mem_cfg, "strict_group_privacy", False)),
+                "embedding_provider": str(getattr(mem_cfg, "embedding_provider", "local") or "off"),
                 "max_active_self_notes": int(getattr(mem_cfg, "max_active_self_notes", 6)),
             },
             "recent_thoughts": await _recent_thoughts(runtime),

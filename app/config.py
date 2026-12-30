@@ -109,7 +109,18 @@ class MemoryConfig(BaseModel):
     archive_scan_interval_sec: int = 1800
     half_life_hours: float = 168.0
     min_strength_prune: float = 0.12
-    strict_group_privacy: bool = True
+    # 默认关闭严格分窗隐私（开启全通道统一记忆池：QQ群/私聊/网页共享记忆，仅 B 站公开评论区保留 global 隔离）。
+    # 如需按旧版分窗严格隔离，将 unified_memory_pool 设为 false 或开启 strict_group_privacy。
+    strict_group_privacy: bool = False
+    unified_memory_pool: bool = True
+    # 向量检索配置：local=fastembed ONNX INT8；api=OpenAI 兼容 /embeddings；off=纯 FTS5。
+    embedding_provider: str = "local"
+    embedding_model: str = "Xenova/bge-small-zh-v1.5"
+    embedding_api_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_api_model: str = ""
+    embedding_idle_unload_sec: int = 600
+    embedding_threads: int = 2
     max_hot_recall: int = 5
     max_pointer_recall: int = 6
     max_core_highlights: int = 4
@@ -159,6 +170,12 @@ class MemoryConfig(BaseModel):
     def _normalize_engine(cls, v: Any) -> str:
         s = str(v or "v2").strip().lower()
         return "v2"
+
+    @field_validator("embedding_provider", mode="before")
+    @classmethod
+    def _normalize_embedding_provider(cls, v: Any) -> str:
+        s = str(v or "local").strip().lower()
+        return s if s in ("local", "api", "off") else "off"
     # 群聊线程整编状态机：静默关闭 / 防饥饿硬上限（16 条一段，防止 40 条大杂烩压缩失真）
     thread_idle_close_sec: int = 480
     thread_max_pending: int = 16
@@ -945,6 +962,10 @@ class ConfigManager:
         ob["allowed_private_users"] = [mask_account(x) for x in ob.get("allowed_private_users", [])]
         ob["allowed_groups"] = [mask_account(x) for x in ob.get("allowed_groups", [])]
         plg = d.get("plugins", {})
+        mem = d.get("memory", {})
+        if isinstance(mem, dict):
+            mem["has_embedding_api_key"] = bool(mem.get("embedding_api_key"))
+            mem["embedding_api_key"] = mask_secret(mem.get("embedding_api_key", ""))
         if isinstance(plg.get("surf"), dict):
             plg["surf"]["has_brave_api_key"] = bool(plg["surf"].get("brave_api_key"))
             plg["surf"]["brave_api_key"] = mask_secret(plg["surf"].get("brave_api_key", ""))

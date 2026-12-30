@@ -51,13 +51,14 @@ def test_trust_tier_and_sql_visibility_hard_lock() -> None:
     assert sql_pub == "(visibility = 'global')"
     assert params_pub == []
 
-    # 非主人私聊宽松模式使用平台无关的 stream:%:group:% 而不是写死 qq
+    # 非主人私聊在关闭统一池（legacy 隔离模式）时使用平台无关的 stream:%:group:% 而不是写死 qq
     sql_dm, params_dm = visibility_clause(
         chat_type="private",
         stream_id="bilibili:private:3003",
         peer_pid="p_friend",
         is_owner=False,
         strict_group=False,
+        unified=False,
     )
     assert "stream:%:group:%" in sql_dm
     assert "private:p_friend" in params_dm

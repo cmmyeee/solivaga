@@ -563,7 +563,9 @@ class TurnContextMixin:
             try:
                 from app.brain.person_ref import build_person_refs
 
-                ctx.person_refs = build_person_refs(recent, getattr(recall_bundle, "persons", None) or [])
+                ctx.person_refs = build_person_refs(
+                    recent, getattr(recall_bundle, "persons", None) or [], stream_id=stream.stream_id
+                )
             except Exception as exc:
                 self._log("debug", f"_build_msgs 降级：{type(exc).__name__}")
                 ctx.person_refs = {}

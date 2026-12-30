@@ -42,11 +42,34 @@ def register_persons_routes(ctx: RouterContext) -> None:
     @app.get("/api/persons")
     async def list_persons() -> dict[str, Any]:
         items = await runtime.persons.list_all(limit=100)
+        stream_name_map: dict[str, str] = {}
+        try:
+            st_rows = await runtime.db.fetchall("SELECT stream_id, chat_name FROM chat_streams")
+            for sr in st_rows or []:
+                sid_k = str(sr.get("stream_id") or "").strip()
+                cname = str(sr.get("chat_name") or "").strip()
+                if sid_k and cname:
+                    stream_name_map[sid_k] = cname
+        except Exception:
+            pass
         safe_items = []
         for p in items:
             d = p.model_dump()
             uid = str(d.pop("platform_uid", ""))
             d["uid_masked"] = f"{uid[:2]}***{uid[-2:]}" if len(uid) > 4 else "***"
+            raw_cards = dict(d.get("group_cards") or {})
+            masked_cards: dict[str, str] = {}
+            card_entries: list[dict[str, str]] = []
+            for gk, gv in raw_cards.items():
+                card_txt = str(gv or "").strip()
+                if not card_txt:
+                    continue
+                masked_k = _QQ_DIGITS_RE.sub("***", str(gk or ""))
+                masked_cards[masked_k] = card_txt
+                g_label = stream_name_map.get(str(gk or "")) or masked_k
+                card_entries.append({"group_name": _QQ_DIGITS_RE.sub("***", g_label), "card": card_txt})
+            d["group_cards"] = masked_cards
+            d["group_card_entries"] = card_entries
             # V2：多端身份映射 + 细粒度槽位事实（含可见域/置信度/失效态）
             try:
                 idents = await runtime.persons.list_identities(p.person_id)

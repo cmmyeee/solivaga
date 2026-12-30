@@ -56,6 +56,30 @@ class PersonStore(PersonFactsMixin):
         self.db = db
         self.vault = vault
 
+    @staticmethod
+    def _parse_group_cards(raw: Any) -> dict[str, str]:
+        try:
+            data = json.loads(raw or "{}") if isinstance(raw, str) else raw
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            return {}
+        out: dict[str, str] = {}
+        for key, value in data.items():
+            k = str(key or "").strip()
+            v = " ".join(str(value or "").split()).strip()[:48]
+            if k and v:
+                out[k] = v
+        return out
+
+    @staticmethod
+    def _group_stream_key(stream_id: str = "", stream_tag: str = "") -> str:
+        for raw in (stream_id, stream_tag):
+            s = str(raw or "").strip()
+            if s and (s.startswith("group:") or ":group:" in s):
+                return s
+        return ""
+
     def _row_to_record(self, row: dict[str, Any]) -> PersonRecord:
         try:
             aliases = json.loads(row.get("aliases_json") or "[]")
@@ -75,6 +99,7 @@ class PersonStore(PersonFactsMixin):
             last_seen_at=int(row["last_seen_at"]),
             updated_at=int(row["updated_at"]),
             canonical_name=str(row.get("canonical_name") or ""),
+            group_cards=self._parse_group_cards(row.get("group_cards_json")),
         )
 
     _IMPRESSION_LINE_RE = re.compile(r"^- 极简印象:")
@@ -122,12 +147,31 @@ class PersonStore(PersonFactsMixin):
         label: str,
         *,
         stream_tag: str = "",
+        stream_id: str = "",
         is_owner: bool = False,
     ) -> PersonRecord:
         now = int(time.time() * 1000)
+        platform_uid = str(platform_uid or "").strip()
         clean_label = (label or "").strip()[:48] or f"用户_{platform_uid[-4:]}"
         is_placeholder = clean_label.isdigit() or clean_label == platform_uid or clean_label.startswith("用户_")
+        # QQ notices can carry an empty/"0" sender UID. Never create a ghost person or
+        # identity row for them; callers receive an unsaved placeholder record.
+        if str(platform or "").strip().lower() == "qq" and platform_uid in ("", "0"):
+            return PersonRecord(
+                person_id="",
+                platform=platform,
+                platform_uid=platform_uid,
+                display_name=clean_label,
+                relationship="owner" if is_owner else "stranger",
+                short_gist="",
+                profile_ref="",
+                last_seen_at=now,
+                updated_at=now,
+                canonical_name="",
+            )
         alias_entry = "" if is_placeholder else (f"{stream_tag}:{clean_label}" if stream_tag else clean_label)
+        group_key = self._group_stream_key(stream_id, stream_tag)
+        group_cards_init = {group_key: clean_label} if (group_key and not is_placeholder) else {}
 
         row = await self.db.fetchone(
             "SELECT * FROM persons WHERE platform = ? AND platform_uid = ?",
@@ -162,10 +206,14 @@ class PersonStore(PersonFactsMixin):
                 INSERT OR IGNORE INTO persons (
                     person_id, platform, platform_uid, display_name, aliases_json,
                     relationship, short_gist, profile_ref, last_seen_at, updated_at,
-                    canonical_name, legacy
-                ) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, 0)
+                    canonical_name, legacy, group_cards_json
+                ) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, 0, ?)
                 """,
-                (pid, platform, platform_uid, clean_label, json.dumps(aliases, ensure_ascii=False), relationship, profile_ref, now, now, canonical),
+                (
+                    pid, platform, platform_uid, clean_label, json.dumps(aliases, ensure_ascii=False),
+                    relationship, profile_ref, now, now, canonical,
+                    json.dumps(group_cards_init, ensure_ascii=False),
+                ),
             )
             if int(getattr(cur, "rowcount", 1) or 0) > 0:
                 rec = PersonRecord(
@@ -180,6 +228,7 @@ class PersonStore(PersonFactsMixin):
                     last_seen_at=now,
                     updated_at=now,
                     canonical_name=canonical,
+                    group_cards=dict(group_cards_init),
                 )
                 await self._upsert_identity(
                     person_id=pid,
@@ -212,36 +261,53 @@ class PersonStore(PersonFactsMixin):
         canonical = (rec.canonical_name or "").strip()
         if not canonical or canonical.startswith("用户_"):
             canonical = clean_label if not is_placeholder else canonical or f"用户_{platform_uid[-4:]}"
-        profile_changed = (
+        profile_changed = bool(
             display_name != prev_display
             or aliases != rec.aliases
             or relationship != rec.relationship
             or canonical != (rec.canonical_name or "").strip()
         )
-        new_updated_at = now if profile_changed else rec.updated_at
-        await self.db.execute(
-            """
-            UPDATE persons
-            SET display_name = ?, aliases_json = ?, relationship = ?, last_seen_at = ?,
-                updated_at = ?, canonical_name = ?
-            WHERE person_id = ?
-            """,
-            (display_name, json.dumps(aliases, ensure_ascii=False), relationship, now, new_updated_at, canonical, rec.person_id),
-        )
+        async with self.db.transaction():
+            # Re-read cards under the write transaction. A stale read followed by a full
+            # JSON overwrite would silently erase another group's concurrent card update.
+            fresh = await self.db.fetchone(
+                "SELECT group_cards_json FROM persons WHERE person_id = ?", (rec.person_id,)
+            )
+            group_cards = self._parse_group_cards((fresh or {}).get("group_cards_json"))
+            card_changed = bool(
+                group_key and not is_placeholder and group_cards.get(group_key) != clean_label
+            )
+            if card_changed:
+                group_cards[group_key] = clean_label
+            profile_changed = bool(profile_changed or card_changed)
+            new_updated_at = now if profile_changed else rec.updated_at
+            await self.db.execute(
+                """
+                UPDATE persons
+                SET display_name = ?, aliases_json = ?, relationship = ?, last_seen_at = ?,
+                    updated_at = ?, canonical_name = ?, group_cards_json = ?
+                WHERE person_id = ?
+                """,
+                (
+                    display_name, json.dumps(aliases, ensure_ascii=False), relationship, now,
+                    new_updated_at, canonical, json.dumps(group_cards, ensure_ascii=False), rec.person_id,
+                ),
+            )
+            await self._upsert_identity(
+                person_id=rec.person_id,
+                platform=platform,
+                platform_uid=platform_uid,
+                nickname=clean_label,
+                is_placeholder=is_placeholder,
+                now=now,
+            )
         rec.display_name = display_name
         rec.aliases = aliases
         rec.relationship = relationship
         rec.canonical_name = canonical
+        rec.group_cards = group_cards
         rec.last_seen_at = now
         rec.updated_at = new_updated_at
-        await self._upsert_identity(
-            person_id=rec.person_id,
-            platform=platform,
-            platform_uid=platform_uid,
-            nickname=clean_label,
-            is_placeholder=is_placeholder,
-            now=now,
-        )
         # 每条消息都重写一次 Markdown 是纯浪费：只有展示名/规范名真的变了才刷新镜像
         if display_name != prev_display or canonical != (row.get("canonical_name") or ""):
             self._sync_person_markdown(rec)
@@ -577,6 +643,9 @@ class PersonStore(PersonFactsMixin):
         )
         merged_aliases = list(dict.fromkeys([*dst.aliases, *src.aliases, src.display_name]))
         merged_aliases = [a for a in merged_aliases if a and a != dst.display_name][:12]
+        # 按流合并群名片：目标档案在同流已有名片时保留目标值，避免合并时丢失另一群名片。
+        merged_group_cards = dict(src.group_cards or {})
+        merged_group_cards.update(dst.group_cards or {})
         now = int(time.time() * 1000)
 
         async with self.db.transaction():
@@ -667,9 +736,12 @@ class PersonStore(PersonFactsMixin):
             await self.db.execute(
                 """UPDATE persons
                    SET relationship = ?, aliases_json = ?, short_gist = ?,
-                       last_seen_at = MAX(last_seen_at, ?), updated_at = ?
+                       last_seen_at = MAX(last_seen_at, ?), updated_at = ?, group_cards_json = ?
                    WHERE person_id = ?""",
-                (merged_rel, json.dumps(merged_aliases, ensure_ascii=False), merged_gist, src.last_seen_at, now, dst_id),
+                (
+                    merged_rel, json.dumps(merged_aliases, ensure_ascii=False), merged_gist,
+                    src.last_seen_at, now, json.dumps(merged_group_cards, ensure_ascii=False), dst_id,
+                ),
             )
             await self.db.execute("DELETE FROM persons WHERE person_id = ?", (src_id,))
 

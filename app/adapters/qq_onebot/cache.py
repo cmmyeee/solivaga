@@ -20,6 +20,10 @@ class OneBotLazyCache:
         self.group_next_attempt: dict[str, float] = {}
         self.members: dict[str, str] = {}
         self.member_next_attempt: dict[str, float] = {}
+        # Group cards are scoped by (group_id, uid). Never fall back from one group to
+        # the legacy global members map when a group_id was supplied.
+        self.group_members: dict[tuple[str, str], str] = {}
+        self.group_member_next_attempt: dict[tuple[str, str], float] = {}
         self._load_disk()
 
     def _load_disk(self) -> None:
@@ -79,12 +83,23 @@ class OneBotLazyCache:
     def friend_name(self, user_id: str) -> str:
         return self.friends.get(str(user_id).strip(), "")
 
-    def member_name(self, user_id: str) -> str:
-        return self.members.get(str(user_id).strip(), "")
+    def member_name(self, user_id: str, group_id: str = "") -> str:
+        uid = str(user_id).strip()
+        gid = str(group_id or "").strip()
+        if gid:
+            return self.group_members.get((gid, uid), "")
+        return self.members.get(uid, "")
 
-    def set_member_name(self, user_id: str, name: str) -> None:
+    def set_member_name(self, user_id: str, name: str, group_id: str = "") -> None:
         uid, label = str(user_id).strip(), " ".join(str(name or "").split())
+        gid = str(group_id or "").strip()
         if not uid or not label:
+            return
+        if gid:
+            key = (gid, uid)
+            if len(self.group_members) >= 2048 and key not in self.group_members:
+                self.group_members.pop(next(iter(self.group_members)))
+            self.group_members[key] = label[:48]
             return
         if len(self.members) >= 512 and uid not in self.members:
             self.members.pop(next(iter(self.members)))
@@ -93,12 +108,21 @@ class OneBotLazyCache:
     def group_name(self, group_id: str) -> str:
         return self.groups.get(str(group_id).strip(), "")
 
-    def can_lookup_member(self, user_id: str) -> bool:
+    def can_lookup_member(self, user_id: str, group_id: str = "") -> bool:
         uid = str(user_id).strip()
+        gid = str(group_id or "").strip()
+        if gid:
+            key = (gid, uid)
+            return key not in self.group_members and time.time() >= self.group_member_next_attempt.get(key, 0.0)
         return uid not in self.members and time.time() >= self.member_next_attempt.get(uid, 0.0)
 
-    def mark_member_attempt(self, user_id: str) -> None:
-        self.member_next_attempt[str(user_id).strip()] = time.time() + self.ttl_sec
+    def mark_member_attempt(self, user_id: str, group_id: str = "") -> None:
+        uid = str(user_id).strip()
+        gid = str(group_id or "").strip()
+        if gid:
+            self.group_member_next_attempt[(gid, uid)] = time.time() + self.ttl_sec
+            return
+        self.member_next_attempt[uid] = time.time() + self.ttl_sec
 
     def set_group_name(self, group_id: str, name: str) -> None:
         if name.strip():

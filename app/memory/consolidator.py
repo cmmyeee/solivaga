@@ -81,6 +81,15 @@ _SKIP_RULE = (
 )
 
 
+def _normalize_mem_action(parsed: dict[str, Any]) -> str:
+    """Normalize the V3 action; missing mem_action keeps legacy skip/ADD semantics."""
+    raw = parsed.get("mem_action") if isinstance(parsed, dict) else None
+    if raw is None or not str(raw).strip():
+        return "NONE" if isinstance(parsed, dict) and parsed.get("skip") is True else "ADD"
+    action = str(raw).strip().upper()
+    return action if action in {"ADD", "UPDATE", "DELETE", "NONE"} else "INVALID"
+
+
 # 承诺、禁忌、核心偏好：这些是"以后还会用到"的记忆，importance 必须被抬起来。
 _IMPORTANT_MEMORY_RE = re.compile(
     r"答应|承诺|说好|约定|以后(?:都|别|要)|别再|不许|禁止|不能|禁忌|底线|过敏|讨厌|最(?:喜欢|爱)|"
@@ -363,6 +372,228 @@ class MemoryConsolidator(ThreadClusterMixin):
             return "owner_only"
         return stream_visibility(sid)
 
+    @staticmethod
+    def _render_similar_candidates(candidates: list[dict[str, Any]] | None) -> str:
+        """Render only short aliases, never raw memory_id or arbitrary candidate fields."""
+        out: list[str] = []
+        for idx, cand in enumerate((candidates or [])[:5]):
+            if not isinstance(cand, dict):
+                continue
+            alias = str(cand.get("alias") or f"M{idx}").strip().upper()
+            if not re.fullmatch(r"M[0-4]", alias):
+                alias = f"M{idx}"
+            summary = re.sub(r"\s+", " ", str(cand.get("summary") or "")).strip()[:180]
+            if not summary:
+                continue
+            ts = int(cand.get("event_ts") or cand.get("created_at") or 0)
+            stamp = datetime.fromtimestamp(ts / 1000).strftime("%m-%d %H:%M") if ts > 0 else "--:--"
+            out.append(f"- {alias} ({stamp}): {summary}")
+        body = "\n".join(out) if out else "（无候选旧记忆；只能 ADD 或 NONE）"
+        return (
+            "【库里已有相似旧记忆（判断重复/更新/纠错用；只允许填 M0..M4，严禁自造编号）】\n"
+            + body
+        )
+
+    def _owner_context(self, stream_id: str, chat_type: str) -> bool:
+        ctype = str(chat_type or "").strip().lower()
+        sid = str(stream_id or "").strip()
+        if ctype == "web" or sid.startswith("web:"):
+            return True
+        if ctype != "private":
+            return False
+        try:
+            owner_ids = {
+                str(x).strip() for x in (getattr(self.config.app.onebot, "owner_ids", []) or []) if str(x).strip()
+            }
+        except Exception:
+            owner_ids = set()
+        return bool(sid.rsplit(":", 1)[-1] in owner_ids)
+
+    def _candidate_allowed(self, unit: Any, *, stream_id: str, chat_type: str) -> bool:
+        """Visibility/authorization gate for both prompt candidates and destructive actions."""
+        ctype = str(chat_type or "").strip().lower()
+        sid = str(stream_id or "").strip()
+        if ctype == "public_thread" or scope_is_public_thread(sid):
+            return False
+        if str(getattr(unit, "status", "") or "") != "active":
+            return False
+        if int(getattr(unit, "legacy", 0) or 0) != 0:
+            return False
+        mem_cfg = getattr(getattr(self.config, "app", None), "memory", None)
+        unified_open = bool(getattr(mem_cfg, "unified_memory_pool", True)) and not bool(
+            getattr(mem_cfg, "strict_group_privacy", False)
+        )
+        if unified_open or self._owner_context(sid, ctype):
+            return True
+        vis = str(getattr(unit, "visibility", "") or "")
+        src_scope = str(getattr(unit, "source_scope", "") or "")
+        row_stream = str(getattr(unit, "stream_id", "") or "")
+        if vis == "owner_only":
+            return False
+        if ctype == "group" and (vis == "owner_only" or vis.startswith("private:")):
+            return False
+        if row_stream and row_stream == sid:
+            return True
+        return vis == "global" and src_scope != "autonomy"
+
+    async def _authorized_target(self, memory_id: str, *, stream_id: str, chat_type: str) -> Any | None:
+        mid = str(memory_id or "").strip()
+        if not mid:
+            return None
+        try:
+            target = await self.indexer.get_memory(mid)
+        except Exception:
+            return None
+        if target is None or not self._candidate_allowed(target, stream_id=stream_id, chat_type=chat_type):
+            return None
+        return target
+
+    async def _collect_similar_candidates(
+        self,
+        msgs: list[dict[str, Any]],
+        recent_active: list[dict[str, Any]],
+        *,
+        stream_id: str,
+        chat_type: str,
+    ) -> list[dict[str, Any]]:
+        """Full-library vector candidates (or recent fallback), capped at 5 and visibility filtered."""
+        probe_parts: list[str] = []
+        for msg in list(msgs)[-24:]:
+            try:
+                body = _split_quote_prefix(str(msg.get("content_text") or ""))[2]
+            except Exception:
+                body = str(msg.get("content_text") or "")
+            if body.strip():
+                probe_parts.append(body.strip())
+        probe = re.sub(r"\s+", " ", " ".join(probe_parts)).strip()[-1200:]
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        def _add(unit: Any, score: float = 0.0) -> None:
+            if len(out) >= 5:
+                return
+            mid = str(getattr(unit, "memory_id", "") or "")
+            if not mid or mid in seen:
+                return
+            if not self._candidate_allowed(unit, stream_id=stream_id, chat_type=chat_type):
+                return
+            seen.add(mid)
+            out.append(
+                {
+                    "alias": f"M{len(out)}",
+                    "memory_id": mid,
+                    "summary": str(getattr(unit, "summary", "") or ""),
+                    "event_ts": int(getattr(unit, "event_ts", 0) or 0),
+                    "score": round(float(score), 4),
+                }
+            )
+
+        if probe:
+            try:
+                similar = await self.indexer.find_similar_memories(probe, top_k=5, min_cos=0.70)
+            except Exception:
+                similar = []
+            for unit, score in similar or []:
+                _add(unit, score)
+        for row in recent_active or []:
+            if len(out) >= 5:
+                break
+            mid = str((row or {}).get("memory_id") or "").strip() if isinstance(row, dict) else ""
+            if not mid or mid in seen:
+                continue
+            try:
+                unit = await self.indexer.get_memory(mid)
+            except Exception:
+                unit = None
+            if unit is not None:
+                _add(unit, 0.0)
+        return out
+
+    async def _plan_memory_arbitration(
+        self,
+        parsed: dict[str, Any],
+        *,
+        candidates: list[dict[str, Any]],
+        stream_id: str,
+        chat_type: str,
+    ) -> tuple[str, Any | None, list[str], str]:
+        """Resolve V3 action/target with alias-only target mapping and authorization checks.
+
+        `target_alias` accepts exactly the M0..M4 aliases injected this round. Legacy
+        `supersedes` entries may still be aliases, or a real id only when that exact id
+        was injected as a candidate this round (old protocol compatibility); arbitrary
+        model-invented ids are never actionable.
+        """
+        action = _normalize_mem_action(parsed)
+        if action == "NONE":
+            return "NONE", None, [], "none"
+        if action == "INVALID":
+            return "INVALID", None, [], "invalid_action"
+
+        alias_map: dict[str, dict[str, Any]] = {}
+        for idx, cand in enumerate((candidates or [])[:5]):
+            if not isinstance(cand, dict):
+                continue
+            alias = str(cand.get("alias") or f"M{idx}").strip().upper()
+            if re.fullmatch(r"M[0-4]", alias) and str(cand.get("memory_id") or "").strip():
+                alias_map[alias] = cand
+        candidate_ids = {str(c.get("memory_id") or "") for c in alias_map.values()}
+
+        target: Any | None = None
+        reason = ""
+        if action in ("UPDATE", "DELETE"):
+            raw_alias = str(parsed.get("target_alias") or "").strip().upper()
+            if raw_alias in alias_map:
+                target = await self._authorized_target(
+                    str(alias_map[raw_alias].get("memory_id") or ""),
+                    stream_id=stream_id,
+                    chat_type=chat_type,
+                )
+                if target is None:
+                    reason = "target_unavailable_or_unauthorized"
+            else:
+                reason = "invalid_target_alias"
+            if action == "DELETE" and target is None:
+                return "NOOP", None, [], reason or "invalid_target_alias"
+            if action == "UPDATE" and target is None:
+                # 新增一条是安全的；绝不把无效/越权 alias 当成覆盖旧条。
+                action = "ADD"
+
+        supersede_ids: list[str] = []
+        if action in ("ADD", "UPDATE"):
+            raw_refs = parsed.get("supersedes")
+            if isinstance(raw_refs, list):
+                for raw_ref in raw_refs[:5]:
+                    s = str(raw_ref or "").strip()
+                    if not s:
+                        continue
+                    rid = ""
+                    m_alias = re.match(r"(?i)^(M[0-4])\b", s)
+                    if m_alias:
+                        alias_cand = alias_map.get(m_alias.group(1).upper())
+                        if alias_cand:
+                            rid = str(alias_cand.get("memory_id") or "")
+                    else:
+                        m_id = re.search(r"mem_[0-9a-zA-Z]{6,}", s)
+                        if m_id:
+                            candidate_rid = m_id.group(0)
+                            # Legacy protocol accepts a raw id only when it was one of
+                            # this round's injected candidates; never an arbitrary id.
+                            if candidate_rid in candidate_ids:
+                                rid = candidate_rid
+                    if not rid or rid in supersede_ids:
+                        continue
+                    if target is not None and rid == str(getattr(target, "memory_id", "") or ""):
+                        continue
+                    checked = await self._authorized_target(rid, stream_id=stream_id, chat_type=chat_type)
+                    if checked is not None:
+                        supersede_ids.append(rid)
+            if action == "UPDATE" and target is not None:
+                tid = str(getattr(target, "memory_id", "") or "")
+                if tid and tid not in supersede_ids:
+                    supersede_ids.append(tid)
+        return action, target, supersede_ids, reason
+
     def build_cluster_prompt(
         self,
         *,
@@ -374,6 +605,7 @@ class MemoryConsolidator(ThreadClusterMixin):
         canon_names: dict[str, str],
         quote_map: dict[str, dict[str, Any]],
         recent_active: list[dict[str, Any]],
+        similar_candidates: list[dict[str, Any]] | None = None,
         existing_facts: list[dict[str, Any]],
         self_name: str,
         parent_summary: str = "",
@@ -424,9 +656,14 @@ class MemoryConsolidator(ThreadClusterMixin):
             "2. entities：字符串数组，仅含关键人名/物品/食物/地点/专有名词（禁含“已核实/meme/日常”等废标签）。\n"
             "3. keywords_aliases：字符串，补充 4~8 个口语近义/同义搜索词（空格分隔，例如“理了光头”补“秃头 没头发 剃光”）。\n"
             "4. category：'episode' | 'stream_lore' | 'knowledge'。\n"
-            "5. supersedes：数组，仅当本事件**明确推翻/反转/更正**【近2小时同流活跃事件】中的某条旧结论时，"
-            "填入被推翻的 old memory_id；不相关事件绝不能填进 supersedes。\n"
-            "6. facts：数组，仅提取跨天有用事实，每项 {person_id, category('identity'|'preference'|'taboo'|'temporary_state'|'bot_meta'), "
+            "5. mem_action：'ADD' | 'UPDATE' | 'DELETE' | 'NONE' 四选一。"
+            "NONE=本段核心信息已有 M* 完整涵盖，或纯水聊拌嘴/斗图/发呆，跳过；"
+            "UPDATE=对某条 M* 有新进展/补充/更正，填 target_alias 并给出合并后的完整 summary；"
+            "DELETE=有人明确否认/指出某条 M* 记错了，填 target_alias（不新写垃圾条）；"
+            "ADD=确属库里没有的新事件/新知识。"
+            "target_alias 只允许填本轮【库里已有相似旧记忆】列出的 M0..M4；严禁填真实 memory_id 或自造编号。\n"
+            "6. supersedes：兼容旧协议的数组，只允许填本轮列出的 M0..M4；绝不能填真实 memory_id。\n"
+            "7. facts：数组，仅提取跨天有用事实，每项 {person_id, category('identity'|'preference'|'taboo'|'temporary_state'|'bot_meta'), "
             "slot_key, content, addressee_target('SELF'|'OTHER_BOT'|'PEER'), is_banter(bool), confidence(0~1), ttl_days(int|null)}。\n"
             "   - 单值槽不加后缀（如 nickname_for_bot）；多值偏好/禁忌槽**必须带子实体后缀**（如 diet_dislike:香菜, game_fav:以撒, drink_fav:美式咖啡）；\n"
             "   - 若【已有槽位】中已有同语义事实，**必须沿用其完全相同的 slot_key**；\n"
@@ -449,7 +686,8 @@ class MemoryConsolidator(ThreadClusterMixin):
                 if hasattr(self.config, "get_prompt")
                 else _default_side_product_rules()
             )
-            + "严格输出单个 JSON：{\"skip\":false,\"summary\":\"...\",\"entities\":[],\"keywords_aliases\":\"...\","
+            + "严格输出单个 JSON：{\"skip\":false,\"mem_action\":\"ADD|UPDATE|DELETE|NONE\",\"target_alias\":\"M0\","
+            "\"summary\":\"...\",\"entities\":[],\"keywords_aliases\":\"...\","
             "\"category\":\"episode\",\"supersedes\":[],\"facts\":[],"
             "\"emotion\":\"neutral|happy|funny|tired|annoyed\",\"importance\":0.5,"
             "\"personality\":null,\"memory_corrections\":[],"
@@ -476,8 +714,7 @@ class MemoryConsolidator(ThreadClusterMixin):
             + "\n".join(lines)
             + "\n\n【已有槽位（防键名漂移，同义请复用）】\n"
             + json.dumps(existing_facts, ensure_ascii=False)
-            + "\n\n【近2小时同流活跃事件（仅明显推翻/反转时填 supersedes）】\n"
-            + json.dumps(recent_active, ensure_ascii=False)
+            + "\n\n" + self._render_similar_candidates(similar_candidates if similar_candidates is not None else recent_active)
         )
         return sys_prompt, user_prompt
 
@@ -492,6 +729,7 @@ class MemoryConsolidator(ThreadClusterMixin):
         canon_names: dict[str, str],
         quote_map: dict[str, dict[str, Any]],
         recent_active: list[dict[str, Any]],
+        similar_candidates: list[dict[str, Any]] | None = None,
         existing_facts: list[dict[str, Any]],
         self_name: str,
         parent_summary: str = "",
@@ -563,6 +801,11 @@ class MemoryConsolidator(ThreadClusterMixin):
         except Exception:
             pass
 
+        if similar_candidates is None:
+            similar_candidates = await self._collect_similar_candidates(
+                msgs, recent_active, stream_id=stream_id, chat_type=chat_type
+            )
+
         sys_prompt, user_prompt = self.build_cluster_prompt(
             cluster=cluster,
             msgs=msgs,
@@ -572,6 +815,7 @@ class MemoryConsolidator(ThreadClusterMixin):
             canon_names=canon_names,
             quote_map=quote_map,
             recent_active=recent_active,
+            similar_candidates=similar_candidates,
             existing_facts=existing_facts,
             self_name=self_name,
             parent_summary=parent_summary,
@@ -602,6 +846,11 @@ class MemoryConsolidator(ThreadClusterMixin):
                 last_err = "整理模型返回无法解析的 JSON"
                 continue
             if cand.get("skip") is True:
+                parsed = cand
+                break
+            _action_hint = _normalize_mem_action(cand)
+            if _action_hint in ("NONE", "DELETE", "INVALID"):
+                # DELETE/NONE 不需要 summary；未知 action 也不能因为“没有摘要”被误重试。
                 parsed = cand
                 break
             cand_sum = _PID_LEAK_RE.sub("", re.sub(r"\s+", " ", str(cand.get("summary") or ""))).strip()
@@ -651,6 +900,7 @@ class MemoryConsolidator(ThreadClusterMixin):
         if mode != "group" and _FABRICATED_AUDIENCE_RE.search(summary):
             return None
         parsed["summary"] = summary
+        parsed["_memory_candidates"] = list(similar_candidates or [])
         parsed["_part_pids"] = part_pids
         parsed["_addressees"] = detected_addressees
         return parsed
@@ -783,19 +1033,14 @@ class MemoryConsolidator(ThreadClusterMixin):
             if c_id.startswith("mem_") and c_type != "memory":
                 c_type = "memory"
             if c_type == "memory":
-                target = await self.indexer.get_memory(c_id)
-                if target is not None and target.status == "active":
-                    # 防止群聊/其他流越权改删私域或他流记忆（对齐 indexer.write_memory 的 supersedes 守卫）
-                    allowed_target = target.stream_id == sid or target.visibility == "global"
-                    if chat_type == "group" and target.visibility != "global" and target.stream_id != sid:
-                        allowed_target = False
-                    if allowed_target:
-                        # 只纠正还活着的事件：本轮 supersedes 已经把它软失效的话，
-                        # 再把状态翻回 active 会制造"active 但 superseded_by 指向新事件"的矛盾行。
-                        if c_act == "delete":
-                            await self.indexer.update_memory_status(c_id, "archived")
-                        elif c_act == "replace" and c_txt:
-                            await self.indexer.update_memory_status(c_id, "active", summary=clip_memory_summary(c_txt, MAX_MEMORY_SUMMARY_CHARS))
+                target = await self._authorized_target(c_id, stream_id=sid, chat_type=chat_type)
+                if target is not None:
+                    # 只纠正还活着的事件：本轮 supersedes 已经把它软失效的话，
+                    # 再把状态翻回 active 会制造"active 但 superseded_by 指向新事件"的矛盾行。
+                    if c_act == "delete":
+                        await self.indexer.update_memory_status(c_id, "archived")
+                    elif c_act == "replace" and c_txt:
+                        await self.indexer.update_memory_status(c_id, "active", summary=clip_memory_summary(c_txt, MAX_MEMORY_SUMMARY_CHARS))
         summary_txt = str(parsed.get("summary") or "").strip()
         if summary_txt:
             # 同步刷新滚动 L1 vibe_summary，保证【刚聊到哪】不陈旧
@@ -853,7 +1098,7 @@ class MemoryConsolidator(ThreadClusterMixin):
             cand_gist = str(upd.get("short_gist") or "").strip()
             cand_upd = str(upd.get("short_gist_update") or "").strip()
             _mem_cfg = getattr(getattr(getattr(self, "config", None), "app", None), "memory", None)
-            strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", True)) if _mem_cfg is not None else True
+            strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", False)) if _mem_cfg is not None else False
             if strict_priv and chat_type in ("private", "web"):
                 # 严格群隐私模式下，short_gist 作为跨窗口共享的轨 A 关系底色，不接收私聊/Web 私域细节；
                 # 关闭严格群隐私时放行更新，避免长期只用私聊或网页端时人物印象永久空白不同步。
@@ -1016,6 +1261,27 @@ class MemoryConsolidator(ThreadClusterMixin):
                                     current_self_md=self.self_model.render_markdown(),
                                 )
                         else:
+                            known_names: set[str] = set()
+                            try:
+                                for pr in (await self.persons.list_all(limit=150)) or []:
+                                    for nm in (
+                                        getattr(pr, "display_name", "") or "",
+                                        getattr(pr, "canonical_name", "") or "",
+                                    ):
+                                        s_nm = str(nm).strip()
+                                        if len(s_nm) >= 2:
+                                            known_names.add(s_nm)
+                                    for al in (getattr(pr, "aliases", None) or []):
+                                        s_al = str(al).split(":")[-1].strip()
+                                        if len(s_al) >= 2:
+                                            known_names.add(s_al)
+                                    for card in (getattr(pr, "group_cards", None) or {}).values():
+                                        s_cd = str(card or "").strip()
+                                        if len(s_cd) >= 2:
+                                            known_names.add(s_cd)
+                            except Exception:
+                                pass
+                            self_name = str(getattr(getattr(self.config.app, "persona", None), "name", "") or "")
                             self.self_model.apply_deltas(
                                 [delta_fb],
                                 summary=f"整编反馈同步 ({fl_cat})",
@@ -1024,6 +1290,8 @@ class MemoryConsolidator(ThreadClusterMixin):
                                 private_self_policy=str(
                                     getattr(self.config.app.memory, "private_self_policy", "abstracted") or "abstracted"
                                 ),
+                                known_names=known_names,
+                                self_name=self_name,
                                 trusted_private=bool(owner_in_batch),
                             )
                 except Exception:
@@ -1169,6 +1437,10 @@ class MemoryConsolidator(ThreadClusterMixin):
             "threads_open": 0,
             "skipped": 0,
             "failed": 0,
+            "mem_updates": 0,
+            "mem_deletes": 0,
+            "mem_none": 0,
+            "arbitration_rejected": 0,
         }
 
         for st in streams:
@@ -1304,7 +1576,8 @@ class MemoryConsolidator(ThreadClusterMixin):
                             stream_id=sid,
                             peer_pid=peer_pid_vis,
                             is_owner=(chat_type == "web"),
-                            strict_group=bool(getattr(self.config.app.memory, "strict_group_privacy", True)),
+                            strict_group=bool(getattr(self.config.app.memory, "strict_group_privacy", False)),
+                            unified=bool(getattr(self.config.app.memory, "unified_memory_pool", True)),
                             now_ms=now,
                         )
                         recent_active = [
@@ -1316,6 +1589,9 @@ class MemoryConsolidator(ThreadClusterMixin):
                                 (sid, now - settle_ms),
                             )
                         ]
+                        memory_candidates = await self._collect_similar_candidates(
+                            seg, recent_active, stream_id=sid, chat_type=chat_type
+                        )
 
                         # 第 2 段起没有 ancestors（前情已在前一段落盘），把上一段摘要当上下文补回来，
                         # 否则"关键假设在第 1~40 条、反转发生在第 45 条"这种长线程会被模型判错。
@@ -1339,6 +1615,7 @@ class MemoryConsolidator(ThreadClusterMixin):
                                 canon_names=ctx["canon_names"],
                                 quote_map=quote_map,
                                 recent_active=recent_active,
+                                similar_candidates=memory_candidates,
                                 existing_facts=existing_facts,
                                 self_name=self_name,
                             )
@@ -1383,9 +1660,24 @@ class MemoryConsolidator(ThreadClusterMixin):
                         self._summarize_failures.pop(f"{sid}::{thread_id}", None)
                         self._stream_backoff_until.pop(sid, None)
                         batch_progressed = True
-                        if parsed is None:
-                            # 模型判定"这段没信息量"：消息照常标掉，但水位线必须跟着走，
-                            # 否则那条 open 行会成为僵尸，永远占着 pending、也再没人来关它。
+                        action = "ADD"
+                        target = None
+                        supersede_ids: list[str] = []
+                        arb_reason = ""
+                        if parsed is not None:
+                            action, target, supersede_ids, arb_reason = await self._plan_memory_arbitration(
+                                parsed,
+                                candidates=memory_candidates,
+                                stream_id=sid,
+                                chat_type=chat_type,
+                            )
+                        if parsed is None or action in ("NONE", "INVALID", "NOOP"):
+                            # 无信息量、整编判 NONE、未知动作或越权 DELETE：消息都必须消费并推进水位线，
+                            # 否则同一批会永远占着 pending、反复烧模型。
+                            if action == "NONE":
+                                stats["mem_none"] += 1
+                            elif action in ("INVALID", "NOOP"):
+                                stats["arbitration_rejected"] += 1
                             stats["skipped"] += 1
                             async with self.db.transaction():
                                 await self.db.executemany(
@@ -1406,83 +1698,111 @@ class MemoryConsolidator(ThreadClusterMixin):
                                     now_ms=now,
                                     conn=self.db.conn,
                                 )
+                                await self.indexer.upsert_consolidation_checkpoint(
+                                    sid, last_ts=seg_last, last_id=pending_ids[-1], conn=self.db.conn
+                                )
                             wm_first = 0 if hard_cap_reset else first_ts
                             continue
+                        if action == "ADD" and arb_reason:
+                            # UPDATE 因别名无效/越权而降级为 ADD：安全新增，但记一次拒绝统计。
+                            stats["arbitration_rejected"] += 1
 
-                        # 一次事务内：事件 + 槽位事实 + V1 侧产 + 水位线 + 已整编标记
+                        # 一次事务内：事件/归档 + 槽位事实 + 水位线 + 已整编标记 + checkpoint
                         async with self.db.transaction():
                             ent_list = [str(e) for e in (parsed.get("entities") or []) if str(e).strip()]
                             imp_value = _boost_importance(
                                 _safe_float(parsed.get("importance"), 0.6),
                                 " ".join([str(parsed.get("summary") or ""), str(parsed.get("keywords_aliases") or "")]),
                             )
-                            # 知识池（自主上网见闻）同题材去重：命中近 24h 共享实体的条目就原地合并，
-                            # 不再新写一条平行知识（否则同一新闻反复入库，占满注入预算）。
-                            merge_id = ""
-                            if scope == "autonomy" and ent_list:
-                                merge_id = await self._find_autonomy_topic_match(ent_list, now=now)
-                            if merge_id:
-                                await self.indexer.merge_autonomy_memory(
-                                    memory_id=merge_id,
-                                    importance=imp_value,
-                                    event_ts=seg_last,
-                                    source_msg_ids=pending_ids,
-                                )
-                                mem_id = merge_id
-                                stats["merged_into_existing"] += 1
-                                await self._log_route(
-                                    pool="knowledge",
-                                    reason="autonomy_topic_merge",
-                                    content=clip_memory_summary(parsed.get("summary") or "", 400),
-                                    source_stream=sid,
-                                    target_ref=mem_id,
-                                    evidence_ids=pending_ids,
-                                    now=now,
-                                )
+                            fact_ids: list[str] = []
+                            if action == "DELETE":
+                                target_id = str(getattr(target, "memory_id", "") or "")
+                                # 从 prompt 到落库之间可能被人工修改/归档：事务内再校验一次。
+                                checked = await self._authorized_target(target_id, stream_id=sid, chat_type=chat_type)
+                                if checked is None:
+                                    stats["arbitration_rejected"] += 1
+                                    action = "NOOP"
+                                    mem_id = str(last_mem_id or target_id or "")
+                                else:
+                                    await self.indexer.update_memory_status(target_id, "archived")
+                                    mem_id = target_id
+                                    await self._log_route(
+                                        pool="episode",
+                                        reason="DELETE",
+                                        content=clip_memory_summary(getattr(checked, "summary", ""), 400),
+                                        source_stream=sid,
+                                        target_ref=target_id,
+                                        evidence_ids=pending_ids,
+                                        now=now,
+                                    )
                             else:
-                                mem_id = await self.indexer.write_memory(
-                                    summary=str(parsed["summary"]),
-                                    entities=ent_list,
-                                    keywords_aliases=str(parsed.get("keywords_aliases") or ""),
-                                    category=str(parsed.get("category") or "episode"),
-                                    source_scope=scope,
-                                    visibility=visibility,
+                                # 知识池（自主上网见闻）同题材去重：只对 ADD 做原地合并；
+                                # UPDATE 必须走 write_memory 的 supersedes 状态机，否则旧条不会被软失效。
+                                merge_id = ""
+                                if action == "ADD" and scope == "autonomy" and ent_list:
+                                    merge_id = await self._find_autonomy_topic_match(ent_list, now=now)
+                                if merge_id:
+                                    await self.indexer.merge_autonomy_memory(
+                                        memory_id=merge_id,
+                                        importance=imp_value,
+                                        event_ts=seg_last,
+                                        source_msg_ids=pending_ids,
+                                    )
+                                    mem_id = merge_id
+                                    stats["merged_into_existing"] += 1
+                                    await self._log_route(
+                                        pool="knowledge",
+                                        reason="autonomy_topic_merge",
+                                        content=clip_memory_summary(parsed.get("summary") or "", 400),
+                                        source_stream=sid,
+                                        target_ref=mem_id,
+                                        evidence_ids=pending_ids,
+                                        now=now,
+                                    )
+                                else:
+                                    mem_id = await self.indexer.write_memory(
+                                        summary=str(parsed["summary"]),
+                                        entities=ent_list,
+                                        keywords_aliases=str(parsed.get("keywords_aliases") or ""),
+                                        category=str(parsed.get("category") or "episode"),
+                                        source_scope=scope,
+                                        visibility=visibility,
+                                        stream_id=sid,
+                                        thread_id=thread_id,
+                                        participants=[str(p) for p in (parsed.get("_part_pids") or [])],
+                                        addressee_ids=[str(a) for a in (parsed.get("_addressees") or [])],
+                                        source_msg_ids=pending_ids,
+                                        importance=imp_value,
+                                        parent_memory_id=last_mem_id,
+                                        # 只传本轮解析/授权过的真实 ID；模型原始字符串绝不直接落库。
+                                        supersedes=supersede_ids,
+                                        allow_cross_stream_supersede=True,
+                                        event_ts=seg_last,
+                                        now_ms=now,
+                                    )
+                                    await self._log_route(
+                                        pool="knowledge" if str(parsed.get("category") or "") == "knowledge" else "episode",
+                                        reason="UPDATE" if action == "UPDATE" else str(parsed.get("category") or "episode"),
+                                        content=clip_memory_summary(parsed.get("summary") or "", 400),
+                                        source_stream=sid,
+                                        target_ref=mem_id,
+                                        evidence_ids=pending_ids,
+                                        now=now,
+                                    )
+                                fact_ids = await self._write_cluster_facts(
+                                    parsed,
                                     stream_id=sid,
-                                    thread_id=thread_id,
-                                    participants=[str(p) for p in (parsed.get("_part_pids") or [])],
-                                    addressee_ids=[str(a) for a in (parsed.get("_addressees") or [])],
-                                    source_msg_ids=pending_ids,
-                                    importance=imp_value,
-                                    parent_memory_id=last_mem_id,
-                                    # 自指由 write_memory 内部过滤（这里读 mem_id 会撞上"先求值后赋值"）
-                                    supersedes=[str(s) for s in (parsed.get("supersedes") or []) if str(s).strip()],
-                                    event_ts=seg_last,
-                                    now_ms=now,
-                                )
-                                # 分池审计：整编写入也进 memory_routes，否则审计表只反映 remember 那 3 次调用
-                                await self._log_route(
-                                    pool="knowledge" if str(parsed.get("category") or "") == "knowledge" else "episode",
-                                    reason=str(parsed.get("category") or "episode"),
-                                    content=clip_memory_summary(parsed.get("summary") or "", 400),
-                                    source_stream=sid,
-                                    target_ref=mem_id,
-                                    evidence_ids=pending_ids,
+                                    visibility=visibility,
+                                    msg_ids=pending_ids,
+                                    name_to_pid=ctx["name_to_pid"],
                                     now=now,
+                                    authors={
+                                        str(m.get("person_id") or "")
+                                        for m in seg
+                                        if not m.get("is_self")
+                                        and str(m.get("person_id") or "") not in ("", "SELF", "UNKNOWN")
+                                    },
                                 )
-                            fact_ids = await self._write_cluster_facts(
-                                parsed,
-                                stream_id=sid,
-                                visibility=visibility,
-                                msg_ids=pending_ids,
-                                name_to_pid=ctx["name_to_pid"],
-                                now=now,
-                                authors={
-                                    str(m.get("person_id") or "")
-                                    for m in seg
-                                    if not m.get("is_self")
-                                    and str(m.get("person_id") or "") not in ("", "SELF", "UNKNOWN")
-                                },
-                            )
                             await self.db.executemany(
                                 "UPDATE raw_messages SET consolidated = 1 WHERE msg_id = ?",
                                 [(mid,) for mid in pending_ids],
@@ -1504,24 +1824,31 @@ class MemoryConsolidator(ThreadClusterMixin):
                             await self.indexer.upsert_consolidation_checkpoint(
                                 sid, last_ts=seg_last, last_id=pending_ids[-1], conn=self.db.conn
                             )
-                        # Side effects invoke nested transactions (revise_v2_fact / personality upsert_fact)
-                        # and intentionally swallow soft errors; run AFTER outer commit so a soft failure
-                        # cannot poison `_tx_failed` and roll back the entire cluster + consolidation cycle.
-                        try:
-                            await self._apply_side_effects(
-                                parsed,
-                                sid=sid,
-                                chat_type=chat_type,
-                                msgs=seg,
-                                bot_pids=bot_pids,
-                                bot_names=bot_names,
-                                name_to_pid=ctx["name_to_pid"],
-                                recent_eps=ctx["recent_eps"],
-                                write_hot_episode=True,
-                            )
-                        except Exception as se_exc:
-                            self._log("warn", f"整编副作用应用失败（主记忆已落盘）：{type(se_exc).__name__}: {se_exc}")
-                        stats["memories"] += 1
+                        if action in ("ADD", "UPDATE"):
+                            # Side effects invoke nested transactions (revise_v2_fact / personality upsert_fact)
+                            # and intentionally swallow soft errors; run AFTER outer commit so a soft failure
+                            # cannot poison `_tx_failed` and roll back the entire cluster + consolidation cycle.
+                            try:
+                                await self._apply_side_effects(
+                                    parsed,
+                                    sid=sid,
+                                    chat_type=chat_type,
+                                    msgs=seg,
+                                    bot_pids=bot_pids,
+                                    bot_names=bot_names,
+                                    name_to_pid=ctx["name_to_pid"],
+                                    recent_eps=ctx["recent_eps"],
+                                    write_hot_episode=True,
+                                )
+                            except Exception as se_exc:
+                                self._log("warn", f"整编副作用应用失败（主记忆已落盘）：{type(se_exc).__name__}: {se_exc}")
+                            stats["memories"] += 1
+                            if action == "UPDATE":
+                                stats["mem_updates"] += 1
+                        elif action == "DELETE":
+                            stats["mem_deletes"] += 1
+                        elif action == "NOOP":
+                            stats["skipped"] += 1
                         stats["facts"] += len(fact_ids)
                         stats["threads_flushed"] += 1
                         last_mem_id = mem_id

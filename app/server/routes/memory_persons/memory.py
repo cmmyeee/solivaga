@@ -309,6 +309,25 @@ def register_memory_routes(ctx: RouterContext) -> None:
             stats["error"] = f"{type(exc).__name__}: {exc}"[:120]
         return stats
 
+    @app.get("/api/memory/vector_status")
+    async def memory_vector_status() -> dict[str, Any]:
+        """Read-only vector index status for the console; never starts a model download."""
+        mem_cfg = runtime.config.app.memory
+        vi = getattr(runtime, "vector_index", None)
+        try:
+            if vi is not None and getattr(vi, "provider", None) is not None:
+                await vi.refresh()
+            snap = vi.status_snapshot() if vi is not None else {}
+        except Exception as exc:
+            snap = {"error": f"{type(exc).__name__}: {exc}"[:160]}
+        return {
+            "ok": True,
+            **snap,
+            "configured_provider": str(getattr(mem_cfg, "embedding_provider", "off") or "off"),
+            "unified_memory_pool": bool(getattr(mem_cfg, "unified_memory_pool", True)),
+            "strict_group_privacy": bool(getattr(mem_cfg, "strict_group_privacy", False)),
+        }
+
     @app.patch("/api/memory/units/{memory_id}")
     async def patch_memory_unit(memory_id: str, body: MemoryUnitPatchBody) -> dict[str, Any]:
         unit = await runtime.indexer.get_memory(memory_id)

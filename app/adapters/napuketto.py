@@ -46,24 +46,43 @@ _PLACEHOLDER_UINS = frozenset({
     "100000000", "1000000000", "100010001",
 })
 
-# @napuketto/kernel `loginQuickFirst()` only auto-falls back to QR on `LOGIN_NO_HISTORY`,
-# and crashes with rc=1 on `LOGIN_VERIFICATION_REQUIRED` / `NOT_FOUND` / `LOGIN_TIMEOUT`.
-# When any of these phrases appear during a quick-login attempt, retry once with NAPUKETTO_QR_ONLY=1.
+# @napuketto/kernel `loginQuickFirst()` fails on transient boot network issues (e.g. 1006511 / timeout)
+# vs. real quick-login rejections (e.g. `快速登录未获确认` / account missing from Windows QQ history).
+# Transient network failures MUST retry quick-login (never force QR scan), while non-network rejections
+# fall back cleanly to QR login (`NAPUKETTO_QR_ONLY=1`).
+_QUICK_LOGIN_TRANSIENT_HINTS = (
+    "1006511",
+    "LOGIN_NETWORK",
+    "LOGIN_TIMEOUT",
+    "快速登录超时",
+    "登录系统连接异常",
+    "网络未就绪",
+    "网络异常",
+    "ECONNRESET",
+    "ETIMEDOUT",
+    "ENOTFOUND",
+)
+
 _QUICK_LOGIN_FALLBACK_HINTS = (
     "快速登录未获确认",
-    "快速登录失败",
-    "快速登录超时",
     "不在登录列表",
     "无历史登录账号",
     "无可用登录账号",
     "LOGIN_VERIFICATION_REQUIRED",
     "LOGIN_NO_HISTORY",
-    "LOGIN_TIMEOUT",
+    "LOGIN_REJECTED",
 )
+
+
+def _is_quick_login_transient_text(text: str) -> bool:
+    s = str(text or "")
+    return any(tok in s for tok in _QUICK_LOGIN_TRANSIENT_HINTS)
 
 
 def _is_quick_login_failure_text(text: str) -> bool:
     s = str(text or "")
+    if _is_quick_login_transient_text(s):
+        return False
     return any(tok in s for tok in _QUICK_LOGIN_FALLBACK_HINTS)
 
 
@@ -479,6 +498,117 @@ class NapukettoService:
             return True
         except Exception:
             return False
+
+    @staticmethod
+    def ensure_kernel_pic_grace_patch(root: Path | None) -> bool:
+        """Idempotently fix @napuketto/kernel v1.0.1 `pic-path-grace` batch & timeout bugs.
+
+        Kernel v1.0.1 had three inbound-image bugs causing probabilistic `[图片不可用]`:
+        1. `hasPendingPicPaths` checked `!candidates.some(existsSync)` across ALL messages in a batch:
+           whenever 1 cached/fast image existed, images #2..N got 0ms wait and turned into `[图片不可用]`.
+        2. `existsSync` passed on 0-byte files still being written by QQNT's worker.
+        3. `DEFAULT_TIMEOUT_MS = 2000` was too short for large GIFs / wake-from-sleep bursts.
+        """
+        if root is None:
+            return False
+        kernel_js = root / "node_modules" / "@napuketto" / "kernel" / "dist" / "index.mjs"
+        if not kernel_js.is_file():
+            return False
+        try:
+            text = kernel_js.read_text(encoding="utf-8")
+        except Exception:
+            return False
+        if "solivaga-pic-grace-fix" in text:
+            return False
+        old_timeout = (
+            "const DEFAULT_TIMEOUT_MS = 2e3;\n"
+            "/** 轮询间隔（毫秒）。 */\n"
+            "const DEFAULT_INTERVAL_MS = 250;"
+        )
+        new_timeout = (
+            "/* solivaga-pic-grace-fix: wait per-picElement for non-empty downloaded files (6s max) */\n"
+            "const DEFAULT_TIMEOUT_MS = 6e3;\n"
+            "/** 轮询间隔（毫秒）。 */\n"
+            "const DEFAULT_INTERVAL_MS = 200;"
+        )
+        old_pending = (
+            "function hasPendingPicPaths(msgs) {\n"
+            "\tconst candidates = collectCandidates(msgs);\n"
+            "\treturn candidates.length > 0 && !candidates.some((path) => existsSync(path));\n"
+            "}"
+        )
+        new_pending = (
+            "function _solivagaPicReady(path) {\n"
+            "\ttry {\n"
+            "\t\tconst st = statSync(path, { throwIfNoEntry: false });\n"
+            "\t\treturn st?.isFile() === true && st.size > 0;\n"
+            "\t} catch {\n"
+            "\t\treturn false;\n"
+            "\t}\n"
+            "}\n"
+            "function hasPendingPicPaths(msgs) {\n"
+            "\tfor (const msg of msgs) for (const element of msg.elements ?? []) {\n"
+            "\t\tif (element.elementType !== ElementType.PIC || element.picElement == null) continue;\n"
+            "\t\tconst cands = picLocalCandidates(element.picElement);\n"
+            "\t\tif (cands.length > 0 && !cands.some(_solivagaPicReady)) return true;\n"
+            "\t}\n"
+            "\treturn false;\n"
+            "}"
+        )
+        if old_timeout not in text or old_pending not in text:
+            return False
+        patched = text.replace(old_timeout, new_timeout, 1).replace(old_pending, new_pending, 1)
+        try:
+            atomic_write_text(kernel_js, patched)
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def ensure_kernel_qr_fallback_patch(root: Path | None) -> bool:
+        """Idempotently fix @napuketto/kernel v1.0.1 `loginQuickFirst` so non-network rejections fall back to QR.
+
+        Preserves throwing on transient `LOGIN_NETWORK` / `LOGIN_TIMEOUT` so boot-time network retries keep
+        using quick-login, while `LOGIN_VERIFICATION_REQUIRED` (`快速登录未获确认`), `LOGIN_REJECTED`, and
+        `NOT_FOUND`/`NOT_LOGIN` fall back cleanly to `loginByQr` in-process instead of crashing with rc=1.
+        """
+        if root is None:
+            return False
+        kernel_js = root / "node_modules" / "@napuketto" / "kernel" / "dist" / "index.mjs"
+        if not kernel_js.is_file():
+            return False
+        try:
+            text = kernel_js.read_text(encoding="utf-8")
+        except Exception:
+            return False
+        if "solivaga-qr-fallback-fix" in text:
+            return False
+        old_line = '\t\t\tif (opts.qrFallback !== true || !(err instanceof LoginFailure) || err.reason !== "LOGIN_NO_HISTORY") throw err;'
+        new_line = (
+            '\t\t\t/* solivaga-qr-fallback-fix: fall back to QR on non-network quick-login rejection/missing-history */\n'
+            '\t\t\tconst _canQr = (err instanceof LoginFailure && (err.reason === "LOGIN_NO_HISTORY" || err.reason === "LOGIN_VERIFICATION_REQUIRED" || err.reason === "LOGIN_REJECTED")) || (err?.code === "NOT_FOUND" || err?.code === "NOT_LOGIN");\n'
+            '\t\t\tif (opts.qrFallback !== true || !_canQr) throw err;'
+        )
+        if old_line not in text:
+            return False
+        patched = text.replace(old_line, new_line, 1)
+        try:
+            atomic_write_text(kernel_js, patched)
+            return True
+        except Exception:
+            return False
+
+    @classmethod
+    def ensure_kernel_patches(cls, root: Path | None) -> tuple[bool, list[str]]:
+        """Apply all idempotent Solivaga compatibility patches to `@napuketto/kernel`."""
+        reasons: list[str] = []
+        if cls.ensure_kernel_reply_patch(root):
+            reasons.append("引用消息解析")
+        if cls.ensure_kernel_pic_grace_patch(root):
+            reasons.append("入站图片落盘等待")
+        if cls.ensure_kernel_qr_fallback_patch(root):
+            reasons.append("登录自动回退扫码")
+        return bool(reasons), reasons
 
     def ensure_config(self, root: Path | None = None, *, validate: bool = False) -> Path:
         if root is None:
@@ -1430,8 +1560,9 @@ class NapukettoService:
         _, _, node_ok = self.resolve_node(root)
         if not node_ok or not is_valid_qq_uin(self.effective_qq_uin()):
             return False, ""
-        if self.ensure_kernel_reply_patch(root):
-            return True, "内置 QQ 引擎引用补丁已更新"
+        patched, reasons = self.ensure_kernel_patches(root)
+        if patched:
+            return True, f"内置 QQ 引擎补丁已更新（{'、'.join(reasons)}）"
         toml_p = self.config_path(root)
         try:
             desired = self.render_toml(root).replace("\r\n", "\n").strip()
@@ -1633,12 +1764,16 @@ class NapukettoService:
             res["error"] = err or "Napuketto 进程仍在运行"
         return res
 
+    _QUICK_RETRY_DELAY_SEC: float = 3.0
+
     def launch(self, *, stop_desktop_qq: bool = False, qr_only: bool = False) -> dict[str, Any]:
         """Configure and launch Napuketto in background, waiting for online or fresh QR.
 
-        If normal quick-login fails (e.g. `快速登录未获确认` or account not in Windows QQ
-        history), automatically retries once with `NAPUKETTO_QR_ONLY=1` so the user gets
-        a scannable QR code instead of an early rc=1 crash.
+        - Transient boot/network errors (e.g. `1006511` / `LOGIN_TIMEOUT`) retry quick-login once
+          without throwing away quick-login history.
+        - Non-network quick-login rejections (e.g. `快速登录未获确认` or account missing from
+          Windows QQ history) automatically retry once with `NAPUKETTO_QR_ONLY=1` so the user
+          gets a scannable QR code instead of an early rc=1 crash.
         """
         if not bool(getattr(self.cfg, "manage_lifecycle", True)):
             raise RuntimeError("配置里关闭了 plugins.napuketto.manage_lifecycle，SoulFlow 不会自动拉起 Napuketto")
@@ -1652,7 +1787,7 @@ class NapukettoService:
             )
 
         toml_path = self.ensure_config(root, validate=True)
-        self.ensure_kernel_reply_patch(root)
+        self.ensure_kernel_patches(root)
         droot = self.data_root(root)
         uin = self.effective_qq_uin()
         http_port, ws_port = self.ports()
@@ -1668,26 +1803,55 @@ class NapukettoService:
                 if qq_art["status"] == "managed_missing":
                     raise RuntimeError(f"自动准备兼容 QQ 组件失败：{upd_exc}") from upd_exc
 
-        def _read_launch_tail(launch_log: Path) -> str:
+        boot_log_path = droot / uin / "napuketto-boot.log"
+
+        def _read_launch_tail(launch_log: Path, boot_offset: int) -> str:
             parts: list[str] = []
-            for lp in (launch_log, droot / uin / "napuketto-boot.log"):
-                if lp.is_file():
-                    try:
-                        chunk = lp.read_text(encoding="utf-8", errors="ignore")[-1600:].strip()
+            if launch_log.is_file():
+                try:
+                    chunk = launch_log.read_text(encoding="utf-8", errors="ignore")[-1600:].strip()
+                    if chunk:
+                        parts.append(chunk)
+                except Exception:
+                    pass
+            if boot_log_path.is_file():
+                try:
+                    with boot_log_path.open("rb") as fh:
+                        fh.seek(0, os.SEEK_END)
+                        sz = fh.tell()
+                        start = boot_offset if 0 <= boot_offset <= sz else max(0, sz - 1600)
+                        fh.seek(max(start, sz - 1600))
+                        chunk = fh.read().decode("utf-8", errors="ignore").strip()
                         if chunk:
                             parts.append(chunk)
-                    except Exception:
-                        pass
+                except Exception:
+                    pass
             return "\n".join(parts)
 
-        def _launch_attempt(*, use_qr_only: bool, do_kill_qq: bool) -> dict[str, Any] | None:
+        def _clear_stale_stop_sentinels() -> None:
+            for sname in ("napuketto.stop", f"napuketto.stop.{uin}" if uin else ""):
+                if not sname:
+                    continue
+                sp = droot / sname
+                try:
+                    if sp.is_file():
+                        sp.unlink()
+                except Exception:
+                    pass
+
+        def _launch_attempt(*, use_qr_only: bool, do_kill_qq: bool) -> tuple[str, Any]:
             self.stop()
             if do_kill_qq:
                 self._kill_qq()
+            _clear_stale_stop_sentinels()
             time.sleep(0.5)
 
             prev_qr = self.qr_info()
             prev_qr_mtime = float(prev_qr.get("qr_mtime") or 0.0)
+            try:
+                boot_offset = boot_log_path.stat().st_size if boot_log_path.is_file() else 0
+            except Exception:
+                boot_offset = 0
 
             cmd = [node_exe, str(entry), "--no-interactive", "--data-dir", str(droot)]
             qq_path = str(getattr(self.cfg, "qq_path", "") or "").strip()
@@ -1733,7 +1897,7 @@ class NapukettoService:
                 h = self._onebot_http_health(http_port, ws_port, token)
                 if h and h.get("ok"):
                     procs = self._read_runtime_processes(droot, uin)
-                    return {
+                    return ("ok", {
                         "ok": True,
                         "backend": "napuketto",
                         "pid": procs["serve_pid"] or proc.pid,
@@ -1741,10 +1905,10 @@ class NapukettoService:
                         "http_port": http_port,
                         "qr_needed": False,
                         "health": h,
-                    }
+                    })
                 qr = self.qr_info()
                 if qr["qr_available"] and float(qr.get("qr_mtime") or 0.0) > prev_qr_mtime:
-                    return {
+                    return ("ok", {
                         "ok": True,
                         "backend": "napuketto",
                         "pid": qr.get("serve_pid") or proc.pid,
@@ -1753,14 +1917,16 @@ class NapukettoService:
                         "qr_needed": True,
                         "qr_url": qr.get("qr_url") or "",
                         "health": {"ok": False, "self": {}},
-                    }
+                    })
                 rc = proc.poll()
                 if rc is not None:
                     procs = self._read_runtime_processes(droot, uin)
                     if not procs["serve_alive"]:
-                        raw_tail = _read_launch_tail(launch_log)
+                        raw_tail = _read_launch_tail(launch_log, boot_offset)
+                        if not use_qr_only and _is_quick_login_transient_text(raw_tail):
+                            return ("transient_retry", self._mask_uins_in_text(raw_tail[-300:].strip(), uin))
                         if not use_qr_only and _is_quick_login_failure_text(raw_tail):
-                            return None  # signal caller to retry once with NAPUKETTO_QR_ONLY=1
+                            return ("qr_fallback", "")
                         short_tail = self._mask_uins_in_text(raw_tail[-400:].strip(), uin)
                         if "登录账号与指定账号不一致" in raw_tail:
                             short_tail += "（提示：手机扫码的 QQ 号须与上方填写的 Bot QQ 号一致）"
@@ -1772,17 +1938,17 @@ class NapukettoService:
                         raise RuntimeError(f"Napuketto 进程提前退出 (rc={rc}): {short_tail or '请查看日志'}")
                 elif not use_qr_only:
                     # Even if supervisor autoRestart keeps proc alive after quick-login rejection,
-                    # detect the failure in fresh launch_log and immediately switch to QR-only mode.
+                    # detect non-network rejection in fresh launch_log and immediately switch to QR-only mode.
                     try:
                         live_log = launch_log.read_text(encoding="utf-8", errors="ignore")
                     except Exception:
                         live_log = ""
                     if _is_quick_login_failure_text(live_log):
-                        return None
+                        return ("qr_fallback", "")
 
             qr_final = self.qr_info()
             if qr_final["serve_alive"] and qr_final["qr_available"]:
-                return {
+                return ("ok", {
                     "ok": True,
                     "backend": "napuketto",
                     "pid": qr_final.get("serve_pid") or proc.pid,
@@ -1791,17 +1957,26 @@ class NapukettoService:
                     "qr_needed": True,
                     "qr_url": qr_final.get("qr_url") or "",
                     "health": {"ok": False, "self": {}},
-                }
+                })
             raise RuntimeError(
                 f"Napuketto 在限时内未就绪（HTTP :{http_port} 无响应且未生成扫码图）；请查看 {launch_log}"
             )
 
-        res = _launch_attempt(use_qr_only=bool(qr_only), do_kill_qq=bool(stop_desktop_qq))
-        if res is None:
-            res = _launch_attempt(use_qr_only=True, do_kill_qq=False)
-            assert res is not None
-            res["qr_fallback_used"] = True
-        return res
+        status, payload = _launch_attempt(use_qr_only=bool(qr_only), do_kill_qq=bool(stop_desktop_qq))
+        if status == "transient_retry":
+            time.sleep(max(0.0, float(self._QUICK_RETRY_DELAY_SEC)))
+            status, payload = _launch_attempt(use_qr_only=False, do_kill_qq=False)
+            if status == "transient_retry":
+                raise RuntimeError(
+                    f"Napuketto 快速登录网络未就绪（已重试）：{payload or '请检查网络连接后重试'}"
+                )
+        if status == "qr_fallback":
+            status, payload = _launch_attempt(use_qr_only=True, do_kill_qq=False)
+            assert status == "ok" and isinstance(payload, dict)
+            payload["qr_fallback_used"] = True
+            return payload
+        assert status == "ok" and isinstance(payload, dict)
+        return payload
 
     async def launch_async(self, *, stop_desktop_qq: bool = False, qr_only: bool = False) -> dict[str, Any]:
         return await asyncio.to_thread(self.launch, stop_desktop_qq=stop_desktop_qq, qr_only=qr_only)

@@ -428,9 +428,10 @@ async def test_non_owner_dm_without_known_peer_sees_no_private_facts(tmp_path):
             visibility=f"private:{owner.person_id}",
             confidence=0.95,
         )
-        # peer_pid 为空 → 只能拿到 global/本流内容，private:* 一律不可见
+        # 严格/非统一模式下 peer_pid 为空 → 只能拿到 global/本流内容，private:* 一律不可见
         facts = await persons.recall_facts_for_context(
-            owner.person_id, chat_type="private", stream_id="qq:private:1002", peer_pid="", is_owner=False
+            owner.person_id, chat_type="private", stream_id="qq:private:1002",
+            peer_pid="", is_owner=False, strict_group=True, unified=False,
         )
         assert facts == []
         # 指定了对方就是本人时才放行
@@ -572,19 +573,21 @@ async def test_three_domain_visibility_isolation(tmp_path):
             visibility="stream:qq:group:1",
             stream_id="qq:group:1", participants=[third.person_id],
         )
-        grp = await indexer.search_memories("杭州 脂肪肝", chat_type="group", stream_id="qq:group:1", limit=8)
+        grp = await indexer.search_memories(
+            "杭州 脂肪肝", chat_type="group", stream_id="qq:group:1", unified=False, limit=8
+        )
         assert all(not m.visibility.startswith("private:") for m in grp)
-        # 宽松模式（默认）：非主人私聊可以回忆"公开群里发生过的事"，但碰不到任何 private:*
+        # 宽松非统一模式：非主人私聊可以回忆"公开群里发生过的事"，但碰不到任何 private:*
         lax = await indexer.search_memories(
             "杭州 脂肪肝", chat_type="private", stream_id="qq:private:1002",
-            peer_pid=third.person_id, is_owner=False, strict_group=False, limit=8,
+            peer_pid=third.person_id, is_owner=False, strict_group=False, unified=False, limit=8,
         )
         assert any("杭州房价" in m.summary for m in lax)
         assert all(not m.visibility.startswith("private:") for m in lax)
         # 严格模式：私聊里就别跨窗口了
         strict = await indexer.search_memories(
             "杭州 脂肪肝", chat_type="private", stream_id="qq:private:1002",
-            peer_pid=third.person_id, is_owner=False, strict_group=True, limit=8,
+            peer_pid=third.person_id, is_owner=False, strict_group=True, unified=False, limit=8,
         )
         assert not any("杭州房价" in m.summary for m in strict)
         assert all(not m.visibility.startswith("private:") for m in strict)

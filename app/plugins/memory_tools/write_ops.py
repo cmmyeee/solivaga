@@ -135,7 +135,7 @@ def build_write_ops_handlers(env):
                 # 严格群隐私模式下把 Web 主窗口记为 owner_only（绝不外溢到群聊）；
                 # 关闭严格群隐私时写 stream:web:*：群聊与主人私聊可互通记忆，B站公开评论区(public_square)仍物理隔离。
                 _mem_cfg = getattr(getattr(config, "app", None), "memory", None)
-                strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", True)) if _mem_cfg is not None else True
+                strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", False)) if _mem_cfg is not None else False
                 vis = "owner_only" if strict_priv else stream_visibility(ctx.stream_id or "web:main")
                 scope_name = "chat"
             elif ctx.chat_type == "private":

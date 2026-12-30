@@ -75,7 +75,8 @@ async def test_web_remember_episode_stays_owner_only_and_is_not_group_recallable
             stream_id="bilibili:comment:1:999:11", peer_pid="", is_owner_context=True,
         )
         assert all(m.memory_id != res_lax["memory_id"] for m in pub_lax.memories)
-        # Non-owner private DM (even in lax mode) must not recall owner web console episodes.
+        # Legacy non-unified lax mode keeps non-owner private DM isolated from owner web console episodes.
+        rt.config.app.memory.unified_memory_pool = False
         dm_lax = await rt.recall.gather(
             chat_type="private", participant_ids=[], query_text="最近新出的显卡评测",
             stream_id="qq:private:22222", peer_pid="p_guest", is_owner_context=False,
@@ -112,6 +113,7 @@ async def _seed_review_trace(rt: SoulFlowRuntime, *, stream_id: str, platform: s
 
 async def test_sleep_review_public_scope_excludes_web_private_turn(tmp_path: Path):
     rt = SoulFlowRuntime(tmp_path)
+    rt.config.app.memory.strict_group_privacy = True
     await rt.start()
     try:
         now = int(time.time() * 1000)
@@ -157,19 +159,51 @@ def test_strict_group_privacy_hides_group_day_stream_in_other_private_window(tmp
     assert marker in str(lax[-1]["content"])
 
 
-async def test_non_owner_cannot_chat_history_read_web_private_even_when_group_strict_off(tmp_path: Path):
+async def test_chat_history_read_unified_global_vs_strict_and_public_thread(tmp_path: Path):
     rt = SoulFlowRuntime(tmp_path)
     await rt.start()
     try:
-        rt.config.app.memory.strict_group_privacy = False
+        now = int(time.time() * 1000)
         await rt.streams.ensure_stream("web:main", platform="web", chat_type="web", chat_name="网页主窗口")
+        await rt.streams.ensure_stream("qq:private:20002", platform="qq", chat_type="private", chat_name="熟人私聊")
         await rt.streams.ingest_message(UnifiedMessageEvent(
             msg_id="web_secret_history", stream_id="web:main", platform="web", chat_type="web", chat_name="网页主窗口",
-            sender_uid="owner", sender_name="主人", person_id="p_owner", is_self=False, content_text="这段是主人网页私域的绝密原话", created_at=int(time.time()*1000),
+            sender_uid="owner", sender_name="主人", person_id="p_owner", is_self=False, content_text="这段是主人网页端说过的话", created_at=now,
         ))
-        ctx = ToolContext(stream_id="qq:group:1", platform="qq", chat_type="group", sender_uid="20001", person_id="p_guest", is_owner=False, trust_tier="group_social")
-        res = await rt.tools.execute("chat_history_read", {"stream_id": "web:main"}, ctx)
-        assert res["ok"] is False and "隐私隔离" in res["error"]
+        await rt.streams.ingest_message(UnifiedMessageEvent(
+            msg_id="dm_secret_history", stream_id="qq:private:20002", platform="qq", chat_type="private", chat_name="熟人私聊",
+            sender_uid="20002", sender_name="熟人甲", person_id="p_friend", is_self=False, content_text="私聊约定周五晚上开黑", created_at=now + 1,
+        ))
+        group_ctx = ToolContext(stream_id="qq:group:1", platform="qq", chat_type="group", sender_uid="20001", person_id="p_guest", is_owner=False, trust_tier="group_social")
+
+        # 1) 默认统一单脑池（unified_memory_pool=True, strict_group_privacy=False）：群聊可跨窗核对 web / 私聊原话
+        rt.config.app.memory.unified_memory_pool = True
+        rt.config.app.memory.strict_group_privacy = False
+        res_web = await rt.tools.execute("chat_history_read", {"stream_id": "web:main"}, group_ctx)
+        assert res_web["ok"] is True
+        assert any("主人网页端说过的话" in str(m.get("text") or m.get("content") or "") for m in (res_web.get("messages") or []))
+        res_dm = await rt.tools.execute("chat_history_read", {"stream_id": "qq:private:20002"}, group_ctx)
+        assert res_dm["ok"] is True
+        assert any("周五晚上开黑" in str(m.get("text") or m.get("content") or "") for m in (res_dm.get("messages") or []))
+
+        # 2) 公开评论区（public_thread）即使在统一池下也必须硬隔离（工具注册层 + handler 内层双闸）
+        pub_ctx = ToolContext(stream_id="bilibili:comment:bv1", platform="bilibili", chat_type="public_thread", sender_uid="30001", person_id="p_pub", is_owner=False, trust_tier="public_square")
+        res_pub = await rt.tools.execute("chat_history_read", {"stream_id": "web:main"}, pub_ctx)
+        assert res_pub["ok"] is False
+        hist_spec = next(s for s in rt.tools.list_specs() if s.name == "chat_history_read")
+        res_pub_direct = await hist_spec.handler({"stream_id": "web:main"}, pub_ctx)
+        assert res_pub_direct["ok"] is False and "隐私隔离" in res_pub_direct["error"]
+
+        # 3) 显式关闭 unified_memory_pool 时，非主人群聊仍不可读 web/private 窗口
+        rt.config.app.memory.unified_memory_pool = False
+        res_closed = await rt.tools.execute("chat_history_read", {"stream_id": "web:main"}, group_ctx)
+        assert res_closed["ok"] is False and "隐私隔离" in res_closed["error"]
+
+        # 4) 显式开启 strict_group_privacy 时，跨窗全面拦截
+        rt.config.app.memory.unified_memory_pool = True
+        rt.config.app.memory.strict_group_privacy = True
+        res_strict = await rt.tools.execute("chat_history_read", {"stream_id": "qq:private:20002"}, group_ctx)
+        assert res_strict["ok"] is False and "隐私隔离" in res_strict["error"]
     finally:
         await rt.stop()
 
@@ -220,6 +254,7 @@ async def test_person_note_update_invalidates_stale_hot_window(tmp_path: Path):
 
 async def test_private_consolidation_cannot_write_cross_context_short_gist(tmp_path: Path):
     rt = SoulFlowRuntime(tmp_path)
+    rt.config.app.memory.strict_group_privacy = True
     await rt.start()
     try:
         person = await rt.persons.upsert_seen("qq", "20001", "阿明")

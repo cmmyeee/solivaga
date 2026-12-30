@@ -35,6 +35,7 @@ from app.llm.router import BrainModelRouter
 from app.llm.usage import UsageTracker
 from app.memory.compaction import ContextCompactionEngine
 from app.memory.consolidator import MemoryConsolidator
+from app.memory.embeddings import MemoryVectorIndex, build_embedding_provider
 from app.memory.indexer import MemoryIndexer
 from app.memory.person_store import PersonStore
 from app.memory.recall import MemoryRecall
@@ -70,6 +71,7 @@ class SoulFlowRuntime:
         self._anchor_launched_by_us: bool = False
         self._qq_engine_launched_by_us: str = ""
         self._anchor_autostart_task: asyncio.Task[None] | None = None
+        self._embedding_task: asyncio.Task[None] | None = None
 
         self.db = Database(data_dir / "brain.sqlite")
         self.ws_hub = WSHub()
@@ -93,7 +95,12 @@ class SoulFlowRuntime:
         self.config.persona_extension_fn = self.persona_store.render_prompt_block
         self.config.voice_style_extension_fn = self.persona_store.render_voice_style_block
         self.persons = PersonStore(self.db, self.vault)
-        self.indexer = MemoryIndexer(self.db)
+        # V3: single physical event/person pool + optional local/API vectors.
+        # Construction is offline: fastembed is imported and weights downloaded only by the
+        # background warmup loop, so a cold model never blocks the first chat turn.
+        self.embedding_provider = build_embedding_provider(self.config.app.memory, data_dir)
+        self.vector_index = MemoryVectorIndex(self.db, self.embedding_provider)
+        self.indexer = MemoryIndexer(self.db, vector_index=self.vector_index)
         self.self_notes = SelfNoteStore(self.db, self.vault, max_active=self.config.app.memory.max_active_self_notes)
         self.compaction = ContextCompactionEngine(self.config, self.db, self.vault, self.router, persons=self.persons)
         self.recall = MemoryRecall(self.config, self.persons, self.indexer, self_notes=self.self_notes)
@@ -602,6 +609,12 @@ class SoulFlowRuntime:
 
     async def start(self) -> None:
         await self.db.connect()
+        if (
+            self.embedding_provider is not None
+            and self._embedding_task is None
+            and os.environ.get("SOULFLOW_DISABLE_EMBEDDING_WARMUP", "") != "1"
+        ):
+            self._embedding_task = asyncio.create_task(self._embedding_maintenance_loop())
         await self.self_core.load()
         try:
             self.self_timeline.ensure_born_milestone()
@@ -654,6 +667,42 @@ class SoulFlowRuntime:
             await self.mcp_manager.start_all()
         await self.external_plugins.scan_and_load_all()
 
+    async def _embedding_maintenance_loop(self) -> None:
+        """Low-priority warmup + full incremental backfill; any failure degrades to FTS5."""
+        # Brief initial delay so startup/chat and short-lived test runtimes are untouched.
+        await asyncio.sleep(5)
+        while True:
+            provider = self.embedding_provider
+            vi = self.vector_index
+            try:
+                if provider is not None and vi is not None:
+                    if getattr(provider, "is_ready", True) is False:
+                        warmup = getattr(provider, "warmup", None)
+                        if warmup is not None:
+                            ok = await asyncio.wait_for(warmup(), timeout=180.0)
+                            if not ok:
+                                self.add_log("info", "memory", "本地向量模型未就绪，继续使用 FTS5 检索")
+                                await asyncio.sleep(300)
+                                continue
+                    total_added = 0
+                    for _ in range(25):
+                        added = await vi.backfill_missing(batch_size=32, max_items=200)
+                        total_added += added
+                        if added < 200:
+                            break
+                        await asyncio.sleep(1.0)
+                    if total_added:
+                        await vi.refresh()
+                        self.add_log("info", "memory", f"向量索引已补算 {total_added} 条")
+                    unload = getattr(provider, "maybe_unload_idle", None)
+                    if callable(unload) and unload():
+                        self.add_log("info", "memory", "本地向量模型闲置，已释放内存")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.add_log("debug", "memory", f"向量维护跳过：{type(exc).__name__}")
+            await asyncio.sleep(900)
+
     def active_qq_engine_mode(self) -> str:
         mode = str(getattr(self.config.app.onebot, "engine_mode", "anchor") or "anchor").strip().lower()
         return mode if mode in ("napuketto", "external", "anchor") else "anchor"
@@ -666,8 +715,23 @@ class SoulFlowRuntime:
             return self.anchor
         return None
 
+    _AUTOSTART_RETRY_DELAYS: tuple[float, ...] = (5.0, 12.0)
+    _BOOT_SETTLE_POLLS: tuple[int, float] = (5, 2.0)
+
+    async def _nudge_qq_adapter_after_engine_ready(self) -> None:
+        """Immediately reconnect OneBot WS once the local QQ engine comes online (skip exponential backoff)."""
+        if not self.config.app.onebot.enabled:
+            return
+        if getattr(self.qq_adapter, "online", False):
+            return
+        try:
+            await self.qq_adapter.stop()
+            await self.qq_adapter.start()
+        except Exception:
+            pass
+
     async def _autostart_qq_engine_if_needed(self, mode: str) -> None:
-        """Desktop-mode unified manager: launch or hot-reconcile the built-in QQ engine inside Solivaga."""
+        """Desktop-mode unified manager: launch, recover, or hot-reconcile the built-in QQ engine inside Solivaga."""
         label = "内置 QQ 引擎 (Napuketto)" if mode == "napuketto" else "锚 Anchor"
         engine = self.napuketto if mode == "napuketto" else self.anchor
         try:
@@ -678,6 +742,8 @@ class SoulFlowRuntime:
             if mode == "napuketto" and (not info.get("node_ok") or not info.get("qq_uin_valid")):
                 self.add_log("info", mode, "桌面自动启动跳过：请先填好 Bot QQ 号")
                 return
+
+            force_recover_zombie = False
             if info.get("engine_online") or info.get("serve_alive"):
                 # Adopt lifecycle ownership so quitting Solivaga cleanly stops the engine too.
                 self._qq_engine_launched_by_us = mode
@@ -689,25 +755,63 @@ class SoulFlowRuntime:
                         if res.get("ok"):
                             phase = "等待扫码" if res.get("qr_needed") else "已在线"
                             self.add_log("info", mode, f"{label}已自动重载（{phase}）")
-                            if not res.get("qr_needed") and self.config.app.onebot.enabled:
-                                try:
-                                    await self.qq_adapter.stop()
-                                    await self.qq_adapter.start()
-                                except Exception:
-                                    pass
+                            if not res.get("qr_needed"):
+                                await self._nudge_qq_adapter_after_engine_ready()
                         return
-                self.add_log("info", mode, f"检测到{label}已在运行，已自动接管连接")
+                # If serve_alive is True but OneBot isn't online and no QR is available, wait briefly
+                # for initialization to settle; if still stuck/zombie, fall through to clean relaunch.
+                if not info.get("engine_online") and not info.get("qr_available"):
+                    polls, interval = self._BOOT_SETTLE_POLLS
+                    settled = False
+                    for _ in range(max(1, int(polls))):
+                        await asyncio.sleep(max(0.0, float(interval)))
+                        info = await engine.detect_async()
+                        if info.get("engine_online") or info.get("qr_available") or not info.get("serve_alive"):
+                            settled = True
+                            break
+                    if not settled and info.get("serve_alive") and not info.get("engine_online") and not info.get("qr_available"):
+                        force_recover_zombie = True
+                        self.add_log("warn", mode, f"检测到{label}进程启动卡住，正在自动重启恢复...")
+                if not force_recover_zombie and (info.get("engine_online") or info.get("qr_available")):
+                    self.add_log("info", mode, f"检测到{label}已在运行，已自动接管连接")
+                    if info.get("engine_online"):
+                        await self._nudge_qq_adapter_after_engine_ready()
+                    return
+
+            if not force_recover_zombie and mode == "napuketto" and not bool(getattr(self.config.app.plugins.napuketto, "auto_start", True)):
+                self.add_log("info", mode, f"桌面自动启动跳过：已关闭「随软件启动自动拉起」（可在 QQ 设置中开启）")
                 return
-            if mode == "napuketto" and not bool(getattr(self.config.app.plugins.napuketto, "auto_start", True)):
-                return
-            self.add_log("info", mode, f"正在后台启动{label}...")
-            res = await engine.launch_async(stop_desktop_qq=False)
-            if res.get("ok"):
-                self._qq_engine_launched_by_us = mode
-                if mode == "anchor":
-                    self._anchor_launched_by_us = True
-                phase = "等待扫码" if res.get("qr_needed") else "已在线"
-                self.add_log("info", mode, f"{label}已启动（{phase}）")
+
+            retry_delays = tuple(self._AUTOSTART_RETRY_DELAYS)
+            total_attempts = 1 + len(retry_delays)
+            for attempt in range(total_attempts):
+                if attempt == 0:
+                    self.add_log("info", mode, f"正在后台启动{label}...")
+                try:
+                    res = await engine.launch_async(stop_desktop_qq=False)
+                    if res.get("ok"):
+                        self._qq_engine_launched_by_us = mode
+                        if mode == "anchor":
+                            self._anchor_launched_by_us = True
+                        phase = "等待扫码" if res.get("qr_needed") else "已在线"
+                        self.add_log("info", mode, f"{label}已启动（{phase}）")
+                        if not res.get("qr_needed"):
+                            await self._nudge_qq_adapter_after_engine_ready()
+                        return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    if attempt < len(retry_delays):
+                        delay = retry_delays[attempt]
+                        self.add_log(
+                            "warn",
+                            mode,
+                            f"自动拉起{label}第 {attempt + 1} 次未就绪（{int(delay)}s 后重试）: {exc}",
+                        )
+                        await asyncio.sleep(max(0.0, float(delay)))
+                        continue
+                    self.add_log("warn", mode, f"自动拉起{label}失败（可在通道页点击启动）: {exc}")
+                    return
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -718,6 +822,15 @@ class SoulFlowRuntime:
         await self._autostart_qq_engine_if_needed("anchor")
 
     async def stop(self, *, stop_anchor: bool | None = None) -> None:
+        if self._embedding_task is not None and not self._embedding_task.done():
+            self._embedding_task.cancel()
+            try:
+                await self._embedding_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+        self._embedding_task = None
         if self._anchor_autostart_task is not None and not self._anchor_autostart_task.done():
             self._anchor_autostart_task.cancel()
             try:

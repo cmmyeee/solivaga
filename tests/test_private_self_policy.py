@@ -153,7 +153,7 @@ async def test_personality_facts_respect_visibility_domain(tmp_path):
             confidence=0.9,
         )
         in_group = await rt.persons.read_personality_facts(
-            pid, limit=2, chat_type="group", stream_id="qq:group:10001", strict_group=False
+            pid, limit=2, chat_type="group", stream_id="qq:group:10001", strict_group=True, unified=False
         )
         assert not any("自嘲" in x for x in in_group)
         in_private = await rt.persons.read_personality_facts(

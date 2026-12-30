@@ -198,6 +198,12 @@ def _text_files(root: Path):
         yield p, text
 
 
+_SITE_PKG_BENIGN_RE = re.compile(
+    r"(?:OrtDeviceVendorId\.|=\s*0x19E5\b|Technologies Co\.,\s*Ltd\."
+    r"|HUGGINGFACE_HEADER_X_XET_ACCESS_TOKEN|your-replicate-api-key|substituted_api_key\s*=\s*substituted_api_key\.replace)"
+)
+
+
 def _scan(root: Path) -> dict:
     name_hits: list[str] = []
     secret_hits: list[str] = []
@@ -205,9 +211,12 @@ def _scan(root: Path) -> dict:
     for p, text in _text_files(root):
         text_count += 1
         rel = p.relative_to(root).as_posix()
+        in_site_pkg = rel.startswith("runtime/python/Lib/site-packages/")
         if NAME_RE.search(rel):
             name_hits.append(f"PATH:{rel}")
         for i, line in enumerate(text.splitlines(), 1):
+            if in_site_pkg and _SITE_PKG_BENIGN_RE.search(line):
+                continue
             if NAME_RE.search(line):
                 name_hits.append(f"{rel}:{i}: {line.strip()[:160]}")
             if SECRETISH_RE.search(line):

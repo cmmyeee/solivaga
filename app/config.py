@@ -9,6 +9,7 @@ from typing import Any
 import yaml
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from app.utils.fs import atomic_write_text
+from app.plugins.url_safety import is_valid_favorite_site
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -201,6 +202,10 @@ class HeartFlowConfig(BaseModel):
     max_planner_tool_steps: int = 4
     bot_pingpong_max_rounds: int = 3
     pingpong_cooldown_sec: int = 600
+    # 0-Token 复读机：这些字段由 WebUI 读取/保存，运行时按同名字段使用。
+    repeater_enabled: bool = True
+    repeater_probability: float = 0.30
+    repeater_cooldown_sec: int = 120
     # 单脑直出：Planner 负责理解、决策和最终表达，不再存在 Talker 运行时旋钮。
     planner_temperature: float = 1.0
     # DeepSeek V4.1-Flash-1214 思考模式下 temperature 不生效，仅 top_p ∈ [0.95, 1.0] 影响采样；None 表示跟随模型默认。
@@ -214,6 +219,15 @@ class HeartFlowConfig(BaseModel):
     def _norm_planner_effort(cls, v: Any) -> str:
         s = str(v or "").strip().lower()
         return s if s in ("", "none", "low", "high", "max") else ""
+
+    @field_validator("repeater_probability", mode="before")
+    @classmethod
+    def _clamp_repeater_probability(cls, v: Any) -> float:
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            return 0.30
+        return max(0.0, min(1.0, n))
     # 默认关闭静态 dialogue_demos 注入，改用节奏色板 + 动态 <turn> 防回声自检，避免模型克隆固定两段式句型
     dialogue_demos_enabled: bool = False
     # 群聊被动接话（非 @我）最小间隔秒数，防连续抢答；冷却窗口内到达的接话会顺延到结束后处理，不丢消息
@@ -281,6 +295,10 @@ class OneBotConfig(BaseModel):
     request_timeout_sec: float = 15.0
     reconnect_max_sec: float = 60.0
     profile_lookup_mode: str = "confirm"  # confirm | whitelist | any
+    # Layer 0 perception / channel automation (0 tool schemas, 0 prompt cost)
+    voice_ptt_enabled: bool = True
+    private_input_status: bool = True
+    sync_online_status: bool = True
     media_hosts: list[str] = Field(default_factory=lambda: ["qpic.cn", "qq.com", "gtimg.cn", "nt.qq.com.cn"])
     max_media_bytes: int = 10 * 1024 * 1024
 
@@ -331,12 +349,20 @@ class VisionPluginConfig(BaseModel):
     tall_edge_px: int = 2560            # 长截图首轮送图的最长边：1536 会把正文压到十几像素高，读不出来
     high_edge_px: int = 1920            # vision_read(detail=high)
     max_edge_px: int = 3000             # vision_read(detail=max)
-    detail_max_tokens: int = 4096
-    first_pass_max_tokens: int = 2800   # 首轮读图预算：high 思考会先吃掉这部分，低于 2800 容易正文为空
+    detail_max_tokens: int = 2048     # vision_read 实际夹取 1200~2048（重试 800），与运行时一致
     detail_max_chars: int = 1200        # 再读结果允许的字数（远超首轮 140 字）
     windows_ocr_fallback: bool = True   # 纯文字诉求优先用本机 Windows OCR（零 token、逐字准）
     screenshot_ocr: bool = True         # 整屏长截图先走本机 OCR 再让模型整理（比直接读图准且便宜）
     cache_max_files: int = 200          # 入站图片缓存条数
+
+    @field_validator("detail_max_tokens", mode="before")
+    @classmethod
+    def _clamp_detail_max_tokens(cls, v: Any) -> int:
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            return 2048
+        return max(1200, min(2048, n))
     cache_max_mb: int = 300
     # DeepSeek V4.1-Flash-1214 支持在 tool 返回值里直接附带图片 part，减少看图二次转述失真
     multimodal_tool_output: bool = True
@@ -352,6 +378,35 @@ class SurfPluginConfig(BaseModel):
     request_timeout_sec: float = 12.0
     # 可选启用 DeepSeek 原生服务端联网工具（deepseek_web_search / deepseek_read_url，开启后在 DeepSeek 主脑自动替代本地 web_search/web_read）
     use_deepseek_native_search: bool = False
+    favorite_sites: list[str] = Field(default_factory=list)
+
+    @field_validator("favorite_sites", mode="before")
+    @classmethod
+    def _validate_favorite_sites(cls, v: Any) -> list[str]:
+        """D12: accept list or newline string, trim, filter unsafe URLs, no DNS."""
+        if v is None:
+            return []
+        if isinstance(v, str):
+            raw_items = v.splitlines()
+        elif isinstance(v, (list, tuple)):
+            raw_items = list(v)
+        else:
+            return []
+        out: list[str] = []
+        seen: set[str] = set()
+        for item in raw_items:
+            if not isinstance(item, str):
+                continue
+            site = item.strip()
+            if not site or len(site) > 200 or site in seen:
+                continue
+            if not is_valid_favorite_site(site):
+                continue
+            seen.add(site)
+            out.append(site)
+            if len(out) >= 20:
+                break
+        return out
 
 
 class BilibiliPluginConfig(BaseModel):
@@ -388,7 +443,6 @@ class AutonomyConfig(BaseModel):
     allow_qq_proactive: bool = False
     proactive_chat_prob: float = 0.45
     explore_prob: float = 0.50
-    self_evolution_prob: float = 0.35
     max_unreplied_proactive: int = 2
     # 自主探索 / 离线反刍 / 主动冒泡思考强度：留空 = 跟随主脑模型配置默认，或显式 none / low / high / max
     explore_reasoning_effort: str = ""

@@ -34,6 +34,9 @@ class ChannelCapabilities:
     supports_image_in: bool = False
     supports_image_out: bool = False
     supports_voice_in: bool = False
+    supports_voice_out: bool = False
+    supports_video_out: bool = False
+    supports_file_out: bool = False
     supports_meme: bool = False
     supports_typing: bool = False           # 是否支持“对方正在输入…”态
     supports_qr_login: bool = False         # WebUI 是否提供扫码登录面板
@@ -150,6 +153,27 @@ class ChannelAdapter(abc.ABC):
     ) -> DeliveryReceipt:
         """发送图片/表情包（不支持的通道默认返回清晰错误，不抛异常）。"""
         return DeliveryReceipt(ok=False, error=f"channel {self.platform_id} does not support meme/image outbound")
+
+    async def send_media(
+        self,
+        stream_id: str,
+        media_bytes: bytes,
+        *,
+        kind: str = "image",
+        filename: str = "",
+        mime: str = "",
+        reply_to_msg_id: str = "",
+        summary: str = "",
+    ) -> DeliveryReceipt:
+        """Send non-meme rich media (image/voice/video/file).
+
+        Channels that have not implemented this capability fail explicitly instead of
+        dropping media or substituting a text placeholder.
+        """
+        return DeliveryReceipt(
+            ok=False,
+            error=f"channel {self.platform_id} does not support media outbound",
+        )
 
     async def send_typing(self, stream_id: str, *, active: bool = True) -> None:
         """可选：发送“对方正在输入”状态。"""

@@ -14,7 +14,7 @@ from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault, VaultSecurityError
 from app.schemas import VisibilityScope
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
-from .common import _RAW_TRACE_CUE_RE, build_env
+from .common import build_env
 
 def build_search_handlers(env):
     config = env.config
@@ -46,7 +46,7 @@ def build_search_handlers(env):
 
     async def handle_memory_search(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         query = str(args.get("query") or "").strip()
-        person_id = str(args.get("person_id") or "").strip()
+        person_id = str(args.get("person") or args.get("person_id") or "").strip()
         if person_id:
             # 统一人物解析：person_id / 当前窗口昵称 / 昵称#a1 / 历史别名
             try:
@@ -57,25 +57,30 @@ def build_search_handlers(env):
                     person_id = _hit
             except Exception:
                 pass
-        limit = max(1, min(10, int(args.get("limit") or 6)))
+        limit = max(1, min(10, int(args.get("limit") or 5)))
+        since_ts: int | None = None
+        try:
+            days_ago = int(args.get("days_ago") or 0)
+        except (TypeError, ValueError):
+            days_ago = 0
+        if days_ago > 0:
+            since_ts = int(time.time() * 1000) - min(days_ago, 365) * 86_400_000
+        include_quotes = bool(args.get("include_quotes", True))
         # 严格隐私模式 = 配置开关（不是"且 chat_type==group"）：私聊能否回忆公开群也由它决定
         strict_group = bool(config.app.memory.strict_group_privacy)
         unified = bool(getattr(config.app.memory, "unified_memory_pool", True))
-        # V1 层的隐私闸门含义不同："群里不许露私聊"，私聊自己看自己不受影响
-        hide_private_in_group = strict_group and ctx.chat_type == "group"
 
         v2_memories: list[dict[str, Any]] = []
-        v2_raw_quotes: list[dict[str, Any]] = []
-        if str(getattr(config.app.memory, "engine", "v2") or "v2").strip().lower() == "v2" and hasattr(indexer, "search_memories"):
-            # V2：主检索走统一事件池，返回可读摘要 + 溯源消息号；下面同时保留旧档案索引供 memory_open 取原文
+        engine_name = str(getattr(config.app.memory, "engine", "v2") or "v2").strip().lower()
+        if engine_name == "v2" and indexer is not None and hasattr(indexer, "search_memories"):
+            # V2：主检索走统一事件池，返回可读摘要 + 可读时间 + Raw-First 原话；
+            # 可见域绑定"我在跟谁说话"，不是"我在搜谁"。
             focus_pids = [person_id] if person_id else None
             try:
                 units = await indexer.search_memories(
                     query,
                     chat_type=ctx.chat_type,
                     stream_id=ctx.stream_id,
-                    # 可见域绑定"我在跟谁说话"，而不是"我在搜谁"：
-                    # 用搜索目标当 peer_pid 会让非主人私聊读到被搜者的 private:* 事实。
                     peer_pid=str(ctx.person_id or ""),
                     is_owner=bool(ctx.is_owner),
                     strict_group=strict_group,
@@ -84,46 +89,120 @@ def build_search_handlers(env):
                     limit=limit,
                     # Explicit tool search may widen recall beyond passive chat.
                     cos_floor=0.46,
+                    since_ts=since_ts,
                 )
             except Exception as exc:
                 return {"ok": False, "error": f"记忆检索失败: {type(exc).__name__}: {exc}"}
-            mem_out = [
-                {
-                    "memory_id": m.memory_id,
-                    "summary": m.summary,
-                    "category": m.category,
-                    "source_scope": m.source_scope,
-                    "visibility": m.visibility,
-                    "stream_id": m.stream_id,
-                    "thread_id": m.thread_id,
-                    "event_ts": m.event_ts,
-                    "source_msg_ids": m.source_msg_ids[:8],
-                    "entities": m.entities[:8],
-                    "score": m.score,
-                }
-                for m in units
-            ]
-            raw_quotes: list[dict[str, Any]] = []
-            if _RAW_TRACE_CUE_RE.search(query) and units:
-                pick = next((m for m in units if m.source_msg_ids), units[0])
-                ids = list(pick.source_msg_ids)[:12]
-                if ids:
-                    ph = ",".join("?" for _ in ids)
-                    raw_quotes = await indexer.db.fetchall(
-                        f"SELECT msg_id, sender_name, content_text, created_at FROM raw_messages "
-                        f"WHERE msg_id IN ({ph}) ORDER BY created_at ASC",
-                        tuple(ids),
+
+            # Raw-First 原话：批量取一次 raw_messages；每条记忆取最贴合 query 的连续 3 句，
+            # 单句 <=100 字，整个结果总原话字符 <=2000。
+            quotes_by_mid: dict[str, list[dict[str, str]]] = {}
+            if include_quotes and units and getattr(indexer, "db", None) is not None:
+                try:
+                    from app.memory.indexer import strip_chat_noise_tags as _strip_noise
+
+                    wanted: list[str] = []
+                    for m in units:
+                        for smid in (m.source_msg_ids or [])[:12]:
+                            s = str(smid or "").strip()
+                            if s and s not in wanted:
+                                wanted.append(s)
+                    raw_by_mid: dict[str, dict[str, Any]] = {}
+                    if wanted:
+                        ph = ",".join("?" for _ in wanted)
+                        raw_rows = await indexer.db.fetchall(
+                            f"SELECT msg_id, sender_name, person_id, is_self, content_text, created_at "
+                            f"FROM raw_messages WHERE msg_id IN ({ph})",
+                            tuple(wanted),
+                        )
+                        raw_by_mid = {str(r["msg_id"]): r for r in (raw_rows or []) if r.get("msg_id")}
+                    q_toks = {t for t in to_search_tokens(query).split() if t}
+                    budget = 2000
+                    for m in units:
+                        if budget <= 0:
+                            break
+                        ordered: list[tuple[int, int, int, int, dict[str, str]]] = []
+                        for smid in (m.source_msg_ids or [])[:12]:
+                            rr = raw_by_mid.get(str(smid or ""))
+                            if not rr:
+                                continue
+                            raw_txt = re.sub(r"\s+", " ", str(rr.get("content_text") or "")).strip()
+                            if not raw_txt or raw_txt.startswith("[已撤回]"):
+                                continue
+                            clean_txt = _strip_noise(raw_txt)
+                            if not clean_txt:
+                                continue
+                            who = "我" if rr.get("is_self") else str(rr.get("sender_name") or rr.get("person_id") or "群友")
+                            overlap = 0
+                            if q_toks:
+                                overlap = len(q_toks & set(to_search_tokens(clean_txt).split()))
+                            ordered.append((
+                                len(ordered),
+                                overlap,
+                                0 if rr.get("is_self") else 1,
+                                min(len(clean_txt), 40),
+                                {"who": who[:20], "text": clean_txt[:100]},
+                            ))
+                        if not ordered:
+                            continue
+                        win = 3
+                        if len(ordered) <= win:
+                            chosen = ordered
+                        elif any(c[1] > 0 for c in ordered):
+                            pivot = max(ordered, key=lambda c: (c[1], c[2], c[3], -c[0]))[0]
+                            start = max(0, pivot - 1)
+                            end = min(len(ordered), start + win)
+                            start = max(0, end - win)
+                            chosen = ordered[start:end]
+                        else:
+                            chosen = ordered[-win:]
+                        qlist: list[dict[str, str]] = []
+                        for c in chosen:
+                            if budget <= 0:
+                                break
+                            item = dict(c[4])
+                            txt = item["text"]
+                            if len(txt) > budget:
+                                txt = txt[:budget]
+                            if not txt:
+                                continue
+                            item["text"] = txt
+                            budget -= len(txt)
+                            qlist.append(item)
+                        if qlist:
+                            quotes_by_mid[str(m.memory_id)] = qlist
+                except Exception:
+                    quotes_by_mid = {}
+
+            mem_out: list[dict[str, Any]] = []
+            for m in units:
+                try:
+                    time_text = (
+                        datetime.fromtimestamp(m.event_ts / 1000).strftime("%Y-%m-%d %H:%M")
+                        if m.event_ts
+                        else ""
                     )
+                except (TypeError, ValueError, OSError, OverflowError):
+                    time_text = ""
+                mem_out.append(
+                    {
+                        "memory_id": m.memory_id,
+                        "time": time_text,
+                        "summary": m.summary,
+                        "category": m.category,
+                        "source_scope": m.source_scope,
+                        "event_ts": m.event_ts,
+                        "entities": m.entities[:6],
+                        "source_msg_ids": m.source_msg_ids[:6],
+                        "quotes": quotes_by_mid.get(str(m.memory_id), []),
+                        "score": m.score,
+                    }
+                )
             v2_memories = mem_out
-            v2_raw_quotes = raw_quotes
             for m in units[:6]:
                 mid = str(getattr(m, "memory_id", "") or "").strip()
                 if mid and mid not in ctx.searched_memory_ids:
                     ctx.searched_memory_ids.append(mid)
-
-        hot_matches: list[dict[str, Any]] = []
-        items: list[dict[str, Any]] = []
-        fell_back_to_person = False
 
         # A 方案：自我层合并后，也要能被检索到——否则"我当时的想法"永远搜不出来。
         # 严格隔离：仅主人私聊/Web 控制台/自主复盘允许检索 self_notes，防止群聊或陌生私聊泄露内部独白。
@@ -163,34 +242,18 @@ def build_search_handlers(env):
                 self_hits = []
 
         hint = (
-            "V1 热记忆/老指针已退场；优先使用 memories 与 chat_history_read。"
-            "发现记错了可调 memory_correct 或 memory_forget 更正/清理。"
+            "以上为长期记忆（quotes 为原始聊天原话）；需翻更完整前后文请用 chat_history_read，"
+            "发现记错可用 memory_correct 修正。"
         )
-        if fell_back_to_person:
-            hint = (
-                "关键词没直接命中该人，以下已按 person_id 顶出此人最近的长期线索，可用 memory_open(ref) 看原文细节；"
-                "换方向可再用更贴近的关键词检索。" + hint
-            )
-
         payload: dict[str, Any] = {
             "ok": True,
-            "count": len(items) + len(hot_matches),
-            "hot_episodes": hot_matches,
-            "pointers": items,
+            "count": len(v2_memories),
+            "memories": v2_memories,
             "self_memories": self_hits,
             "hint": hint,
         }
-        if v2_memories or v2_raw_quotes:
+        if engine_name == "v2":
             payload["engine"] = "v2"
-            payload["memories"] = v2_memories
-            payload["raw_quotes"] = v2_raw_quotes
-            payload["count"] = len(v2_memories) + len(items) + len(hot_matches)
-            payload["hint"] = (
-                "memories 是整理好的完整事件（memory_id=mem_xxx，source_msg_ids 是它的原话消息号），优先按它回答；"
-                "要核对逐字原话用 chat_history_read 查消息号或时间段，别拿摘要当原话；"
-                "旧 V1 指针/热记忆仅作历史归档，不再参与检索。"
-                "发现记错了可调 memory_correct 或 memory_forget 更正/清理（target_type=memory）。"
-            )
         return payload
 
     async def handle_memory_open(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:

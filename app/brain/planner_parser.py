@@ -152,6 +152,10 @@ _BARE_AT_SEP_CHARS = frozenset(" \t,，:：/!?！？。…~～")
 _PLAIN_MEME_RE = re.compile(r"[\[【]meme\s*[:：]\s*([^\]】\n]{1,40})[\]】]", re.IGNORECASE)
 _PLAIN_MOOD_RE = re.compile(r"[\[【]mood\s*[:：]\s*([^\]】\n]{1,20})[\]】]", re.IGNORECASE)
 _PLAIN_MEM_RE = re.compile(r"[\[【]mem\s*[:：]\s*([^\]】\n]{1,60})[\]】]", re.IGNORECASE)
+_PLAIN_REACT_RE = re.compile(
+    r"^[\[【]react\s*[:：]\s*(?:#?(\d{1,20}|ob_[0-9A-Za-z_]+)\s+)?([^\]】\n]{1,16})[\]】]$",
+    re.IGNORECASE,
+)
 _MEME_ID_RE = re.compile(r"^m_[0-9A-Za-z_-]{4,}$")
 _FAKE_TRANSCRIPT_LINE_RE = re.compile(
     r"^(?:\[#\d+\s+\d{2}:\d{2}\]\s*"
@@ -243,6 +247,20 @@ def _match_leading_bare_at(line: str, env: ParseEnvironment) -> tuple[str, str] 
             return pid, tail
     return None
 
+
+def _resolve_react_target(raw_ref: Any, env: ParseEnvironment) -> tuple[bool, str | None]:
+    """Resolve a reaction target. Returns (valid_target, msg_id_or_none)."""
+    ref = str(raw_ref or "").strip().lstrip("#")
+    if not ref:
+        return True, env.auto_fallback_reply_id
+    if ref.startswith("ob_"):
+        return True, ref
+    if ref.isdigit():
+        mapped = env.msg_index_map.get(int(ref))
+        if mapped:
+            return True, str(mapped)
+        return False, None
+    return True, ref
 
 def _normalise_text(raw_text: str, reasoning_content: str) -> tuple[str, str]:
     txt = str(raw_text or "").strip()
@@ -364,6 +382,24 @@ def parse_plain_chat_output(raw_text: str, env: ParseEnvironment) -> ParseResult
 
         line_meme_id: str | None = None
         line_meme_query: str | None = None
+        line_react_emoji: str | None = None
+        line_react_msg_id: str | None = None
+        m_react = _PLAIN_REACT_RE.match(ln)
+        if m_react:
+            _emoji_name = str(m_react.group(2) or "").strip()
+            try:
+                from app.adapters.qq_onebot.qq_faces import resolve_qq_face_id
+
+                _emoji_ok = bool(resolve_qq_face_id(_emoji_name))
+            except Exception:
+                _emoji_ok = False
+            if _emoji_ok:
+                _target_ok, _target_mid = _resolve_react_target(m_react.group(1) or "", env)
+                if _target_ok:
+                    line_react_emoji = _emoji_name[:16]
+                    line_react_msg_id = _target_mid or line_to
+            # Unknown face name or stale #N: drop the protocol line silently (no garbage text).
+            ln = ""
 
         def _eat_meme(m: re.Match[str]) -> str:
             nonlocal line_meme_id, line_meme_query
@@ -376,10 +412,12 @@ def parse_plain_chat_output(raw_text: str, env: ParseEnvironment) -> ParseResult
             return ""
 
         ln = _PLAIN_MEME_RE.sub(_eat_meme, ln).strip()
-        if not ln and not line_meme_id and not line_meme_query:
+        if not ln and not line_meme_id and not line_meme_query and line_react_emoji is None:
             continue
 
-        _cur_has_content = bool(cur_p and (cur_p["bubbles"] or cur_p["meme_id"] or cur_p["meme_query"]))
+        _cur_has_content = bool(
+            cur_p and (cur_p["bubbles"] or cur_p["meme_id"] or cur_p["meme_query"] or cur_p.get("reaction_emoji"))
+        )
         need_new_plan = (
             cur_p is None
             or (_cur_has_content and line_to is not None and cur_p["reply_to_msg_id"] != line_to)
@@ -396,6 +434,8 @@ def parse_plain_chat_output(raw_text: str, env: ParseEnvironment) -> ParseResult
                 "mention_person_id": line_mention_pid,
                 "meme_id": line_meme_id,
                 "meme_query": line_meme_query,
+                "reaction_emoji": line_react_emoji,
+                "reaction_msg_id": line_react_msg_id,
             }
             plain_plans.append(cur_p)
         else:
@@ -407,6 +447,9 @@ def parse_plain_chat_output(raw_text: str, env: ParseEnvironment) -> ParseResult
                 cur_p["meme_id"] = line_meme_id
             if line_meme_query and not cur_p["meme_query"]:
                 cur_p["meme_query"] = line_meme_query
+            if line_react_emoji and not cur_p.get("reaction_emoji"):
+                cur_p["reaction_emoji"] = line_react_emoji
+                cur_p["reaction_msg_id"] = line_react_msg_id
 
         if ln and len(cur_p["bubbles"]) < 4:
             cur_p["bubbles"].append(ln[:320])
@@ -417,16 +460,21 @@ def parse_plain_chat_output(raw_text: str, env: ParseEnvironment) -> ParseResult
         m_id = item["meme_id"]
         m_query = item["meme_query"]
         m_only = bool((m_id or m_query) and not b_list)
-        if not b_list and not m_only:
+        r_emoji = item.get("reaction_emoji")
+        r_mid = item.get("reaction_msg_id")
+        r_only = bool(r_emoji and not b_list and not m_only)
+        if not b_list and not m_only and not r_only:
             continue
         rid = item["reply_to_msg_id"]
         if p_idx == 0 and not rid and env.auto_fallback_reply_id:
             rid = env.auto_fallback_reply_id
         if rid and rid.isdigit() and len(rid) >= 6 and env.platform == "qq":
             rid = f"ob_{rid}"
+        if r_emoji and not r_mid:
+            r_mid = rid or env.auto_fallback_reply_id
         built_plain.append(
             SpeechPlan(
-                intent=(b_list[0] if b_list else (m_query or m_id or ""))[:400],
+                intent=(b_list[0] if b_list else (m_query or m_id or (f"[react:{r_emoji}]" if r_emoji else "")))[:400],
                 bubbles=b_list,
                 reply_to_msg_id=rid,
                 target_person_id=env.fallback_target_pid if len(plain_plans) == 1 else None,
@@ -434,6 +482,8 @@ def parse_plain_chat_output(raw_text: str, env: ParseEnvironment) -> ParseResult
                 meme_query=m_query,
                 meme_id=m_id,
                 meme_only=m_only,
+                reaction_emoji=r_emoji,
+                reaction_msg_id=r_mid,
                 privacy_checked=True,
             )
         )
@@ -460,6 +510,8 @@ def parse_plain_chat_output(raw_text: str, env: ParseEnvironment) -> ParseResult
             trace_obj["reply"] = bp0.bubbles
         if bp0.meme_id or bp0.meme_query:
             trace_obj["meme"] = bp0.meme_id or bp0.meme_query
+        if bp0.reaction_emoji:
+            trace_obj["react"] = bp0.reaction_emoji
     else:
         trace_obj["replies"] = [
             {

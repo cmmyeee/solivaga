@@ -19,6 +19,7 @@ _TOOL_NAME_RE = re.compile(r"<<UNTRUSTED_TOOL_DATA\s+name=([^\s>]+)>>")
 _IMG_ID_RE = re.compile(r"#(img_[0-9a-f]{8,16})")
 _MAX_RETAINED_IMAGE_URL_CHARS = 600_000
 _MAX_RETAINED_MSG_IMAGE_CHARS = 1_600_000
+MAX_HOT_DELTA_PASSIVE_RECALLS = 4
 
 
 def hash_system_prompt(system_content: str) -> str:
@@ -256,6 +257,8 @@ class HotSessionState:
     retained_image_ids: set[str] = field(default_factory=set)
     last_global_notes_sig: str = ""
     last_mood_sig: str = ""
+    hot_delta_recall_count: int = 0
+    seen_memewiki_titles: set[str] = field(default_factory=set)
 
     def approx_tokens(self) -> int:
         return sum(estimate_message_tokens(m) for m in self.messages)
@@ -507,6 +510,8 @@ class HotSessionManager:
         image_summary_lookup: Callable[[str], str] | Mapping[str, str] | None = None,
         attached_image_ids: list[str] | set[str] | None = None,
         retain_images_allowed: bool = True,
+        delta_recalled_count: int = 0,
+        memewiki_title: str = "",
     ) -> bool:
         """Commit a completed turn (`user` + `assistant/tool*` + final `assistant`) into the hot window."""
         if not self.is_enabled():
@@ -603,6 +608,13 @@ class HotSessionManager:
             sess.last_global_notes_sig = str(global_notes_sig)
         if mood_sig:
             sess.last_mood_sig = str(mood_sig)
+        try:
+            sess.hot_delta_recall_count += max(0, int(delta_recalled_count or 0))
+        except (TypeError, ValueError):
+            pass
+        _mt = str(memewiki_title or "").strip()
+        if _mt:
+            sess.seen_memewiki_titles.add(_mt)
         self._stats["commits"] += 1
         return True
 

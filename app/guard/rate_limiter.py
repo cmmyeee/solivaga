@@ -51,6 +51,18 @@ class RateLimiter:
         self.stream_last_sent[stream_id] = now
         self.hourly_window.append(now)
 
+    def record_followup_sent(self, stream_id: str = "") -> None:
+        """Count an in-turn media follow-up in the hourly window without consuming cooldown."""
+        now = time.time()
+        self._prune_hour(now)
+        self.hourly_window.append(now)
+
+    def mark_cooldown(self, stream_id: str) -> None:
+        """Publish cooldown timestamps at the end of a media-bearing turn."""
+        now = time.time()
+        self.last_global_sent = now
+        self.stream_last_sent[stream_id] = now
+
     def count_last_hour(self) -> int:
         self._prune_hour(time.time())
         return len(self.hourly_window)

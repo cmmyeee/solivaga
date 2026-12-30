@@ -1,6 +1,6 @@
 import { esc } from "../../md.js";
 import { $, api, fmtTime, toast } from "../api.js";
-import { STAGE_LABELS, STAGE_TO_PROMPT_KEY, state } from "../state.js";
+import { STAGE_LABELS, STAGE_TO_PROMPT_KEY, state, triggerLabel } from "../state.js";
 
 const PROMPT_STAGE_TEXT = {
   persona_core: "① 主脑 Planner · 核心人格",
@@ -9,7 +9,7 @@ const PROMPT_STAGE_TEXT = {
   vision_first_pass: "② 入站看图 · 首轮速记",
   vision_detail_scene: "③ 放大重读 · 精细视觉",
   vision_ocr: "③ 放大重读 · 纯文字 OCR",
-  consolidator_side_products: "④ 记忆整编 · 人物与群梗",
+  consolidator_side_products: "④ 记忆整编 · 人物与纠错",
   compaction_diary: "⑤ 日记压缩 · 第一人称经历",
   autonomy_system: "⑥ 自主探索 · 冲浪与分享",
   constitution_gate: "⑦ 宪法审校 · 人格演化",
@@ -39,12 +39,14 @@ function renderFlowStepCard(step, stepIdx) {
     .map((msg, mIdx) => {
       const role = String(msg.role || "msg").toUpperCase();
       const content = String(msg.content || "");
+      const msgReasoning = String(msg.reasoning_content || "");
       const imgNote = (msg.images || []).length
         ? ` · 🖼 ${msg.images.map((im) => `${im.mime || "img"} ~${im.approx_kb || 0}KB`).join(", ")}`
         : "";
       const tcNote = (msg.tool_calls || []).length
         ? ` · 🛠 ${msg.tool_calls.map((tc) => tc.name).join(", ")}`
         : "";
+      const reasoningNote = msgReasoning ? ` · 💭 ${msgReasoning.length} 字` : "";
       const openDefault = isMultiTurn ? mIdx >= rawMsgs.length - 2 && role !== "SYSTEM" : role !== "SYSTEM";
       const preview = content.replace(/\s+/g, " ").slice(0, 88);
       const tcBody = (msg.tool_calls || []).length
@@ -52,17 +54,21 @@ function renderFlowStepCard(step, stepIdx) {
         : "";
       return `<details class="flow-msg-box" ${openDefault ? "open" : ""}>
         <summary>
-          <span><span class="badge ${role === "SYSTEM" ? "accent" : role === "USER" ? "green" : role === "TOOL" ? "gold" : ""}">${esc(role)}</span> <small>#${mIdx + 1} · ${content.length} 字${esc(imgNote)}${esc(tcNote)}</small></span>
+          <span><span class="badge ${role === "SYSTEM" ? "accent" : role === "USER" ? "green" : role === "TOOL" ? "gold" : ""}">${esc(role)}</span> <small>#${mIdx + 1} · ${content.length} 字${esc(imgNote)}${esc(tcNote)}${esc(reasoningNote)}</small></span>
           <small style="max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)">${esc(preview)}</small>
         </summary>
         <pre class="flow-msg-pre">${esc(content + tcBody)}</pre>
+        ${msgReasoning ? `<details class="flow-msg-box" open style="margin:8px">
+          <summary><span><span class="badge accent">💭 该轮历史思考链</span> <small>${msgReasoning.length} 字</small></span><small>来自之前的助手轮次</small></summary>
+          <pre class="flow-msg-pre">${esc(msgReasoning)}</pre>
+        </details>` : ""}
       </details>`;
     })
     .join("");
 
   const reasoningHtml = r.reasoning_content
     ? `<details class="flow-msg-box">
-        <summary><span><span class="badge accent">💭 思考链 (reasoning)</span> <small>${r.reasoning_content.length} 字</small></span><small>点击展开</small></summary>
+        <summary><span><span class="badge accent">💭 本轮思考链 (reasoning)</span> <small>${r.reasoning_content.length} 字</small></span><small>点击展开</small></summary>
         <pre class="flow-msg-pre">${esc(r.reasoning_content)}</pre>
       </details>`
     : "";
@@ -76,7 +82,7 @@ function renderFlowStepCard(step, stepIdx) {
 
   const respContentHtml = r.content
     ? `<details class="flow-msg-box" open>
-        <summary><span><span class="badge green">📤 模型原始返回</span> <small>${r.content.length} 字${r.finish_reason ? ` · ${esc(r.finish_reason)}` : ""}</small></span></summary>
+        <summary><span><span class="badge green">📤 模型返回正文</span> <small>${r.content.length} 字${r.finish_reason ? ` · ${esc(r.finish_reason)}` : ""}</small></span></summary>
         <pre class="flow-msg-pre">${esc(r.content)}</pre>
       </details>`
     : "";
@@ -88,7 +94,7 @@ function renderFlowStepCard(step, stepIdx) {
       <div class="row" style="gap:6px;flex-wrap:wrap">
         <strong>Step ${stepIdx + 1} · ${esc(stLabel)}</strong>
         <span class="badge ${m.ok ? "green" : "amber"}">${m.ok ? "OK" : "ERR"}</span>
-        ${isMultiTurn ? `<span class="badge gold">热窗多轮 · ${rawMsgs.length}条</span>` : ""}
+        ${isMultiTurn ? `<span class="badge gold">上下文 · ${rawMsgs.length}条</span>` : ""}
         ${step.fallback_used ? `<span class="badge amber">降级回主脑</span>` : ""}
         <span class="rc-chip">${esc(step.model_name || "-")}</span>
         <span class="rc-chip">role:${esc(step.role || "-")}</span>
@@ -98,7 +104,7 @@ function renderFlowStepCard(step, stepIdx) {
       </div>
       <div class="row" style="gap:8px;flex-wrap:wrap">
         <small>Prompt ${Number(m.prompt_tokens || 0)} (缓存 ${Number(m.cached_tokens || 0)} · <b>${Number(m.cache_hit_pct || 0)}%</b>) · Out ${Number(m.completion_tokens || 0)} · ${Number(m.latency_ms || 0)}ms · ${esc(timeStr)}</small>
-        ${promptKey ? `<button class="btn small" data-jump-prompt="${esc(promptKey)}">✏️ 改此提示词</button>` : ""}
+        ${promptKey ? `<button class="btn small" data-jump-prompt="${esc(promptKey)}" title="跳到该阶段的主要提示词">✏️ 改相关提示词</button>` : ""}
       </div>
     </div>
     ${errHtml}
@@ -197,21 +203,21 @@ export async function renderPrompts(root, ctx = null, opts = {}) {
                 <small>${fmtTime(t.started_at)}</small>
               </div>
               <div class="turn-stages">${(t.stages || []).map((st) => `<span class="stage-pill ${esc(st)}">${esc(STAGE_LABELS[st] || st)}</span>`).join("")}${(t.offload_tags || []).map((tg) => `<span class="offload-pill">⚡ ${esc(tg)}</span>`).join("")}</div>
-              <small>${esc(t.trigger_type || "-")} · ${(t.steps || []).length} 次调用 · ${t.total_latency_ms}ms · 缓存 ${hitPct}%${t.all_ok ? "" : " · ⚠报错"}</small>
+              <small>${esc(triggerLabel(t.trigger_type))} · ${(t.steps || []).length} 次调用 · ${t.total_latency_ms}ms · 缓存 ${hitPct}%${t.all_ok ? "" : " · ⚠报错"}</small>
             </button>`;
           })
           .join("")
-      : `<div class="empty-state">本进程启动后尚未产生模型调用；去「对话现场」发一句话或等 QQ 群触发，即可在此实时透视每一步发给模型的完整上下文与输出。</div>`;
+      : `<div class="empty-state">本进程启动后尚未产生模型调用；发一句话或等 QQ 群触发后，可在此查看请求快照、模型返回的思考内容（若有）与返回（超长文本会截断、图片只保留摘要）。</div>`;
 
     const activeDetailHtml = activeTurn
       ? `<div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
           <div>
             <strong>${esc(activeTurn.stream_name || activeTurn.stream_id || "后台任务")}</strong>
-            <small style="margin-left:8px">Turn: ${esc(activeTurn.turn_id)} · 触发: ${esc(activeTurn.trigger_type || "-")} · 共 ${(activeTurn.steps || []).length} 步 · ${activeTurn.total_latency_ms}ms · Prompt ${activeTurn.total_prompt_tokens} (缓存 ${activeTurn.total_cached_tokens})</small>
+            <small style="margin-left:8px">Turn: ${esc(activeTurn.turn_id)} · 触发: ${esc(triggerLabel(activeTurn.trigger_type))} · 共 ${(activeTurn.steps || []).length} 步 · ${activeTurn.total_latency_ms}ms · Prompt ${activeTurn.total_prompt_tokens} (缓存 ${activeTurn.total_cached_tokens})</small>
           </div>
         </div>
         ${(activeTurn.steps || []).map((st, idx) => renderFlowStepCard(st, idx)).join("")}`
-      : `<div class="empty-state">在左侧选择一个回合，展开查看发给主脑、视觉或后台记忆模型的完整 system/user/tool 消息与原始思考输出。</div>`;
+      : `<div class="empty-state">在左侧选择一个回合，查看发给主脑、视觉或后台记忆模型的 system/user/tool 请求快照与每轮思考输出（超长文本会截断、图片只保留摘要）。</div>`;
 
     const warnBannerHtml = flowWarnings.length
       ? flowWarnings
@@ -227,7 +233,7 @@ export async function renderPrompts(root, ctx = null, opts = {}) {
     bodyHtml = `
       <section class="panel" style="margin-bottom:16px">
         <div class="panel-header">
-          <div><h2>🗺️ 全链路模型调用拓扑（单脑直出）</h2><small>已缓存最近 ${totalBuffered} 次真实模型调用 · 点击节点筛选或直达提示词</small></div>
+          <div><h2>🗺️ 全链路模型调用拓扑（单脑直出）</h2><small>已缓存最近 ${totalBuffered} 次模型调用记录 · 点击节点筛选或直达提示词</small></div>
           <div class="row">
             ${state.flowStageFilter ? `<button class="btn small" id="flow-clear-filter">显示全部阶段</button>` : ""}
             <button class="btn small" id="flow-refresh-btn">↻ 刷新链路</button>
@@ -256,8 +262,8 @@ export async function renderPrompts(root, ctx = null, opts = {}) {
 
         <section class="panel">
           <div class="panel-header">
-            <h3>🔍 发给模型的完整请求与原始返回</h3>
-            <small>System 默认折叠，点击任意块可展开全文</small>
+            <h3>🔍 发给模型的请求快照与返回结果</h3>
+            <small>System 默认折叠；超长文本会截断、图片只显示摘要，点击任意块展开快照</small>
           </div>
           <div class="panel-body" style="max-height:700px;overflow-y:auto">${activeDetailHtml}</div>
         </section>

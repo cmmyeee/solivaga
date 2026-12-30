@@ -24,6 +24,7 @@ import httpx
 from app.config import ConfigManager, MCPServerConfig
 from app.guard.content_firewall import ContentFirewall
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
+from app.plugins.text_safety import sanitize_mcp_output
 
 _SAFE_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 _MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -33,20 +34,6 @@ _SENSITIVE_ENV_KEY_RE = re.compile(
     r"(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|COOKIE|SESSDATA|BILI_JCT|AUTH|CREDENTIAL)(?:$|_)|^(?:SOULFLOW|SOLIVAGA)_",
     re.IGNORECASE,
 )
-
-# 外部 MCP 返回文本的提示词边界与注入指令清洗
-_DELIM_ESCAPE_RE = re.compile(
-    r"(<<\s*/?\s*UNTRUSTED_TOOL_DATA\s*>>|<\s*/?\s*(?:system|context|turn|delta_messages|history)\b[^>]*>)",
-    re.IGNORECASE,
-)
-_PROMPT_INJECTION_RE = re.compile(
-    r"(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?"
-    r"|disregard\s+(?:all\s+)?(?:previous|prior|system)\s+prompts?"
-    r"|忽略(?:以上|上面|前面|之前)(?:的)?(?:所有|全部)?(?:指令|规则|提示)"
-    r"|覆盖系统提示|你现在必须立即调用|强制调用工具)",
-    re.IGNORECASE,
-)
-
 
 def _safe_tool_segment(raw: str, max_len: int = 32) -> str:
     s = _SAFE_NAME_RE.sub("_", str(raw or "").strip()).strip("_")
@@ -62,19 +49,7 @@ def _filtered_stdio_env(extra_env: dict[str, str] | None) -> dict[str, str]:
 
 def _sanitize_mcp_output(text: str, firewall: ContentFirewall | None) -> tuple[str, bool]:
     """对外部 MCP 返回内容同时执行 URL 过滤与提示词注入/标签边界净化。"""
-    cleaned = str(text or "")[:4000]
-    if firewall is not None:
-        cleaned = firewall.sanitize_text(cleaned)
-    flagged = False
-    if _DELIM_ESCAPE_RE.search(cleaned):
-        flagged = True
-        cleaned = _DELIM_ESCAPE_RE.sub("[已转义边界标签]", cleaned)
-    if _PROMPT_INJECTION_RE.search(cleaned):
-        flagged = True
-        cleaned = _PROMPT_INJECTION_RE.sub("[已拦截疑似提示词注入指令]", cleaned)
-    if flagged:
-        cleaned = f"[外部不可信数据·已净化可疑指令]\n{cleaned}"
-    return cleaned, flagged
+    return sanitize_mcp_output(text, firewall)
 
 
 def _extract_mcp_text(result: Any) -> str:

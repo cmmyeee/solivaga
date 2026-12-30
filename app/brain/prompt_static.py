@@ -66,14 +66,6 @@ def render_self_existence_block(config: ConfigManager, self_timeline: Any = None
     return "\n".join(lines)
 
 
-def v1_memory_enabled(config: ConfigManager) -> bool:
-    """engine=v2 时不再渲染 V1 的热记忆/老指针：两套并存只会一起抢注意力。"""
-    try:
-        return str(getattr(config.app.memory, "engine", "v2") or "v2").strip().lower() != "v2"
-    except Exception:
-        return False
-
-
 def day_stream_block(day_stream: Any, *, source_filter: Any = None) -> str:
     """内在意识流块；任何异常都退化成空串，绝不拖累一轮对话。"""
     if day_stream is None:

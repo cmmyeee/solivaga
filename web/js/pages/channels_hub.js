@@ -46,7 +46,7 @@ export async function renderChannelsHub(root, ctx) {
       <div class="panel-header">
         <div>
           <h2>多平台通道总览</h2>
-          <small>统一管理所有聊天平台；私聊隐私与群聊场合自动隔离</small>
+          <small>统一管理所有聊天平台；公开评论区强制隔离私域记忆，其余窗口默认共享统一记忆池（可在「人设与记忆」改为严格隔离）</small>
         </div>
         <button class="btn small" id="ch-hub-refresh">↻ 刷新状态</button>
       </div>

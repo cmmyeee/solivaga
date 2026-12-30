@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -33,6 +34,9 @@ if TYPE_CHECKING:
 
 from app.server.deps import RouterContext, _mask_deep, _safe_json_list, _like_escape, _is_masked
 from app.server.routes.query_helpers import _recent_thoughts, _qq_chat_tool_rate
+
+INSTALL_ZIP_MAX_BODY_BYTES = 14 * 1024 * 1024
+INSTALL_ZIP_MAX_DECODED_BYTES = 10 * 1024 * 1024
 
 def register_plugins_routes(ctx: RouterContext) -> None:
     app = ctx.app
@@ -81,8 +85,8 @@ def register_plugins_routes(ctx: RouterContext) -> None:
                 },
                 {
                     "id": "memory",
-                    "name": "记忆检索与人格槽位 (V2)",
-                    "description": "事件池 V2 检索与追溯、按 ref 读档案和经历日记、翻更早聊天现场；写知识事实与事件、更正或遗忘记忆、更新人物槽位与性格；另含 L3 主人私密产物、L4 自我叙事与上下文压缩。",
+                    "name": "记忆检索与人格槽位",
+                    "description": "统一记忆池检索与追溯、按 ref 读档案和经历日记、翻更早聊天现场；写知识事实与事件、更正或遗忘记忆、更新人物槽位与性格；另含 L3 主人私密产物、L4 自我叙事与上下文压缩。",
                     "enabled": True,
                     "can_toggle": False,
                     "tools": grouped.get("memory", []),
@@ -102,7 +106,7 @@ def register_plugins_routes(ctx: RouterContext) -> None:
                 {
                     "id": "bilibili",
                     "name": "B 站刷视频与账号",
-                    "description": "支持扫码/Cookie 登录 B 站、刷热门与关注动态、搜索视频、读字幕和热评，长视频可丢后台异步看。",
+                    "description": "支持扫码/Cookie 登录 B 站、刷热门与关注动态、搜索视频/UP 主、看 UP 主主页、读字幕和热评，长视频可丢后台异步看。",
                     "enabled": runtime.config.app.plugins.bilibili.enabled,
                     "can_toggle": True,
                     "account": runtime.bili_auth.status_dict(),
@@ -111,7 +115,7 @@ def register_plugins_routes(ctx: RouterContext) -> None:
                 {
                     "id": "qq",
                     "name": "受控 QQ 历史与资料工具",
-                    "description": "按需补拉当前会话更早历史（剥离链接）、展开合并转发记录，或经确认后查某个 QQ 号的公开资料。",
+                    "description": "按需补拉当前会话更早历史（剥离链接）、读当前窗口旧消息、展开合并转发记录，并查看群信息/头像、经确认查 QQ 公开资料或执行受控社交动作（转发/点赞）。",
                     "enabled": runtime.config.app.onebot.enabled,
                     "can_toggle": True,
                     "tools": grouped.get("qq", []),
@@ -151,6 +155,48 @@ def register_plugins_routes(ctx: RouterContext) -> None:
     async def rescan_external_plugins() -> dict[str, Any]:
         items = await runtime.external_plugins.scan_and_load_all()
         return {"ok": True, "plugins_dir": str(runtime.external_plugins.plugins_dir), "external_plugins": items}
+
+    @app.post("/api/plugins/external/install_zip")
+    async def install_external_plugin_zip(request: Request) -> JSONResponse:
+        """Install a base64 ZIP as disabled arbitrary-code plugin without executing it."""
+        def _fail(status_code: int, message: str) -> JSONResponse:
+            return JSONResponse(status_code=status_code, content={"ok": False, "error": message, "detail": message})
+
+        declared_len = str(request.headers.get("content-length") or "").strip()
+        if declared_len.isdigit() and int(declared_len) > INSTALL_ZIP_MAX_BODY_BYTES:
+            return _fail(413, "请求体超过 14 MiB 上限")
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > INSTALL_ZIP_MAX_BODY_BYTES:
+                return _fail(413, "请求体超过 14 MiB 上限")
+            body.extend(chunk)
+        try:
+            payload = json.loads(bytes(body).decode("utf-8"))
+        except Exception:
+            return _fail(400, "请求体必须是合法 JSON")
+        if not isinstance(payload, dict):
+            return _fail(400, "请求体必须是 JSON 对象")
+        filename = payload.get("filename")
+        content_b64 = payload.get("content_base64")
+        overwrite = payload.get("overwrite", False)
+        if not isinstance(filename, str) or not isinstance(content_b64, str) or not isinstance(overwrite, bool):
+            return _fail(400, "filename/content_base64 必须是字符串，overwrite 必须是布尔值")
+        try:
+            raw = base64.b64decode(content_b64, validate=True)
+        except Exception:
+            return _fail(400, "content_base64 不是合法的 base64")
+        if not raw or len(raw) > INSTALL_ZIP_MAX_DECODED_BYTES:
+            status = 413 if len(raw) > INSTALL_ZIP_MAX_DECODED_BYTES else 400
+            return _fail(status, "ZIP 大小无效或超过 10 MiB 上限")
+        res = await runtime.external_plugins.install_zip_bytes(
+            raw,
+            filename=filename,
+            overwrite=overwrite,
+        )
+        if res.get("ok"):
+            return JSONResponse(status_code=200, content=res)
+        status = 409 if res.get("exists") else 400
+        return _fail(status, str(res.get("error") or "安装失败"))
 
     @app.post("/api/plugins/external/{plugin_id}/reload")
     async def reload_external_plugin(plugin_id: str) -> dict[str, Any]:

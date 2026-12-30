@@ -9,9 +9,29 @@ import shutil
 import sys
 import time
 import zipfile
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+try:
+    from scripts.release_metadata import (
+        DEFAULT_VERSION,
+        iter_slot_files as _shared_iter_slot_files,
+        normalize_version,
+        sha256_file as _sha256_file,
+        utc_now_iso,
+        write_version_file,
+    )
+    from scripts import release_metadata as _release_metadata
+except ModuleNotFoundError:  # direct `python scripts/build_beta.py`
+    from release_metadata import (
+        DEFAULT_VERSION,
+        iter_slot_files as _shared_iter_slot_files,
+        normalize_version,
+        sha256_file as _sha256_file,
+        utc_now_iso,
+        write_version_file,
+    )
+    import release_metadata as _release_metadata
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BETA_TEMPLATE = REPO_ROOT / "desktop" / "beta_template"
@@ -19,11 +39,8 @@ DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soul
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
 DEFAULT_ANCHOR_SRC = REPO_ROOT / "anchor"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_VERSION = "1.2.25"
-DEFAULT_CHANGELOG = "v1.2.25：Memory V3（可选本地 23MB INT8 fastembed / OpenAI Embedding API 双轨向量 + FTS5 标准 RRF 融合 + 单脑统一记忆池 + M0..M4 写入仲裁与历史去重清理）、QQ 多群名片隔离与展示、Napuketto 启动与 [图片不可用] 修复，以及跨模块与自我进化接口全量对齐。"
+DEFAULT_CHANGELOG = "v1.2.26：Memory Recall V3.1（热增量纯向量峰值被动召回 + 代词指代改写 + 梗百科防误撞去重 + 增强 memory_search/chat_history_read 与工具重试）、QQ 感知与轻社交（语音转写/输入态/心情在线状态、[react:] 贴表情、4 个延迟资料/头像/群信息/社交工具）、Plugin SDK v2.1（富媒体外发 send_media + 入站链接预热 + 安全 ZIP 导入）、自主逛网链接与 B 站 UP 主页查询，以及随包默认关闭的网易云/多平台链接分享样板插件。"
 
-EXCLUDE_CODE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".git", "node_modules"}
-EXCLUDE_CODE_SUFFIXES = {".pyc", ".pyo", ".tmp", ".log"}
 EXCLUDE_RUNTIME_DIRS = {"__pycache__", ".agents"}
 EXCLUDE_RUNTIME_SUFFIXES = {".pyc", ".pyo", ".pdb"}
 
@@ -46,77 +63,39 @@ ANCHOR_EXCLUDE_DIRS = {"media", "__pycache__"}
 ANCHOR_TEXT_REPLACEMENTS = {
 }
 
-# Personal identifiers / private paths / obvious key shapes. ASCII names use boundaries so
-# base64 hashes inside third-party packages do not generate nonsense matches.
-NAME_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9]{8,})(?![A-Za-z0-9])"
-    + ("|" + os.environ["SOLIVAGA_EXTRA_REDACT_RE"] if os.environ.get("SOLIVAGA_EXTRA_REDACT_RE") else ""),
-    re.IGNORECASE,
-)
-SECRETISH_RE = re.compile(
-    r"(?i)(?:api[_-]?key|access[_-]?token|sessdata|bili_jct|refresh[_-]?token)"
-    r"\s*[:=]\s*[\"']?[A-Za-z0-9_\-]{16,}"
-)
-BINARY_SUFFIXES = {
-    ".exe", ".dll", ".node", ".pyd", ".pyc", ".pyo", ".wasm", ".png", ".jpg", ".jpeg",
-    ".gif", ".ico", ".webp", ".mp3", ".wav", ".ogg", ".mp4", ".zip", ".db", ".sqlite",
-    ".sqlite3", ".woff", ".woff2", ".ttf", ".otf", ".7z", ".gz",
-}
-
-
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
+NAME_RE = _release_metadata.NAME_RE
+SECRETISH_RE = _release_metadata.SECRETISH_RE
+BINARY_SUFFIXES = _release_metadata.BINARY_SUFFIXES
+_SITE_PKG_BENIGN_RE = _release_metadata._SITE_PKG_BENIGN_RE
+_text_files = _release_metadata.iter_text_files
+_scan = _release_metadata.scan_tree
 
 
 def _copy_code_slot(slot_dir: Path, version: str, *, built_at: str, changelog: str = "", lite: bool = False) -> list[str]:
     copied = 0
     skipped: list[str] = []
-    for top in ("app", "web"):
-        src_root = REPO_ROOT / top
-        for dirpath, dirnames, filenames in os.walk(src_root):
-            dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDE_CODE_DIRS)
-            for fn in filenames:
-                src = Path(dirpath) / fn
-                if src.suffix.lower() in EXCLUDE_CODE_SUFFIXES:
-                    continue
-                rel = src.relative_to(REPO_ROOT)
-                # Personal brand images are not referenced by code; never ship them.
-                if rel.parts[:2] == ("web", "assets"):
-                    skipped.append(rel.as_posix())
-                    continue
-                if lite and rel.as_posix() == "app/plugins/memewiki_assets/memes.db":
-                    skipped.append(rel.as_posix())
-                    continue
-                if NAME_RE.search(rel.as_posix()):
-                    skipped.append(rel.as_posix())
-                    continue
-                dst = slot_dir / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-                copied += 1
-    for rel_s in (
-        "plugins/example_hello.py.template",
-        "plugins/README_PLUGINS.md",
+
+    def _skip(_path: Path, rel: Path) -> bool:
+        # Private brand assets/names are not referenced by code; never ship them.
+        if _release_metadata.is_private_slot_path(rel):
+            skipped.append(rel.as_posix())
+            return True
+        if lite and rel.as_posix() == "app/plugins/memewiki_assets/memes.db":
+            skipped.append(rel.as_posix())
+            return True
+        return False
+
+    for src, rel in _shared_iter_slot_files(
+        REPO_ROOT, include_memewiki_db=True, skip=_skip, require_plugin_payload=True,
     ):
-        src = REPO_ROOT / rel_s
-        if not src.is_file():
-            raise FileNotFoundError(src)
-        dst = slot_dir / rel_s
+        dst = slot_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
         copied += 1
-
-    meta = {
-        "version": version,
-        "min_runtime": "1.0.0",
-        "changelog": (changelog or DEFAULT_CHANGELOG).strip(),
-        "built_at": built_at,
-    }
-    (slot_dir / "version.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_version_file(
+        slot_dir, version, min_runtime="1.0.0",
+        changelog=(changelog or DEFAULT_CHANGELOG).strip(), built_at=built_at,
+    )
     return skipped
 
 
@@ -179,57 +158,7 @@ def _copy_anchor(src_anchor: Path, dst_anchor: Path) -> None:
             shutil.copy2(p, dst_anchor / p.name)
 
 
-def _text_files(root: Path):
-    for p in sorted(root.rglob("*")):
-        if not p.is_file():
-            continue
-        if p.suffix.lower() in BINARY_SUFFIXES:
-            continue
-        try:
-            data = p.read_bytes()
-        except OSError:
-            continue
-        if b"\x00" in data[:8192]:
-            continue
-        try:
-            text = data.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
-        yield p, text
 
-
-_SITE_PKG_BENIGN_RE = re.compile(
-    r"(?:OrtDeviceVendorId\.|=\s*0x19E5\b|Technologies Co\.,\s*Ltd\."
-    r"|HUGGINGFACE_HEADER_X_XET_ACCESS_TOKEN|your-replicate-api-key|substituted_api_key\s*=\s*substituted_api_key\.replace)"
-)
-
-
-def _scan(root: Path) -> dict:
-    name_hits: list[str] = []
-    secret_hits: list[str] = []
-    text_count = 0
-    for p, text in _text_files(root):
-        text_count += 1
-        rel = p.relative_to(root).as_posix()
-        in_site_pkg = rel.startswith("runtime/python/Lib/site-packages/")
-        if NAME_RE.search(rel):
-            name_hits.append(f"PATH:{rel}")
-        for i, line in enumerate(text.splitlines(), 1):
-            if in_site_pkg and _SITE_PKG_BENIGN_RE.search(line):
-                continue
-            if NAME_RE.search(line):
-                name_hits.append(f"{rel}:{i}: {line.strip()[:160]}")
-            if SECRETISH_RE.search(line):
-                secret_hits.append(f"{rel}:{i}: {line.strip()[:160]}")
-    path_count = sum(1 for _ in root.rglob("*"))
-    return {
-        "text_files": text_count,
-        "paths": path_count,
-        "name_hits": name_hits[:200],
-        "name_hit_count": len(name_hits),
-        "secret_like_hits": secret_hits[:200],
-        "secret_like_count": len(secret_hits),
-    }
 
 
 NAPUKETTO_EXCLUDE_DIRS = {"data", ".napuketto", "cache", "logs", "test_data", "__pycache__", ".git"}
@@ -269,6 +198,10 @@ def _copy_portable_node(node_exe: Path, dst_node_dir: Path) -> None:
 
 
 def _write_template_config(user_data: Path, *, engine: str = "external") -> str:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from app.plugins.bundled_seed import seed_bundled_plugins
+
     cfg_src = BETA_TEMPLATE / "config"
     if not (cfg_src / "app.yaml").is_file():
         raise FileNotFoundError(cfg_src / "app.yaml")
@@ -288,6 +221,7 @@ def _write_template_config(user_data: Path, *, engine: str = "external") -> str:
         src_p = REPO_ROOT / "plugins" / fname
         if src_p.is_file():
             shutil.copy2(src_p, user_data / "plugins" / fname)
+    seed_bundled_plugins(REPO_ROOT, user_data / "plugins")
     readme = (BETA_TEMPLATE / "README_BETA.txt").read_text(encoding="utf-8")
     return readme
 
@@ -481,7 +415,7 @@ def _ensure_base_cache(
             "bundled_napuketto": bundled_napuketto,
             "bundled_node": bundled_node,
             "scan": base_scan,
-            "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "built_at": utc_now_iso(),
         }
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return base_zip, meta, False
@@ -543,9 +477,7 @@ def build_beta(
     keep_stage: bool = True,
 ) -> dict:
     t0 = time.perf_counter()
-    version = str(version).strip().lstrip("v")
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError("version must be X.Y.Z")
+    version = normalize_version(version, strict_semver=True)
     engine = str(engine or "external").strip().lower()
     if engine not in ("napuketto", "external", "anchor"):
         raise ValueError("engine must be one of: napuketto, external, anchor")
@@ -554,7 +486,7 @@ def build_beta(
 
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    built_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    built_at = utc_now_iso()
     readme_name = "README.txt" if ("public" in prefix.lower() or "lite" in prefix.lower()) else "README_BETA.txt"
     zip_path = out_dir / f"{prefix}-v{version}.zip"
 

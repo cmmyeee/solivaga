@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from app.config import ConfigManager, mask_account
@@ -33,6 +34,13 @@ class QQOneBotChannelAdapter(ChannelAdapter):
     def __init__(self, config: ConfigManager, qq_adapter: Any) -> None:
         self.config = config
         self.qq_adapter = qq_adapter
+        engine = str(getattr(config.app.onebot, "engine_mode", "anchor") or "anchor").lower()
+        self.capabilities = replace(
+            type(self).capabilities,
+            supports_voice_out=engine in ("napuketto", "anchor"),
+            supports_video_out=engine == "napuketto",
+            supports_file_out=engine == "napuketto",
+        )
 
     def mode_profile(self, *, chat_type: str = "", stream_id: str = "") -> ChannelModeProfile:
         tier = "trusted_dm" if (chat_type == "private" or ":private:" in str(stream_id)) else "group_social"
@@ -105,6 +113,27 @@ class QQOneBotChannelAdapter(ChannelAdapter):
         return await self.qq_adapter.send_meme(
             stream_id,
             meme_bytes,
+            mime=mime,
+            reply_to_msg_id=reply_to_msg_id,
+            summary=summary,
+        )
+
+    async def send_media(
+        self,
+        stream_id: str,
+        media_bytes: bytes,
+        *,
+        kind: str = "image",
+        filename: str = "",
+        mime: str = "",
+        reply_to_msg_id: str = "",
+        summary: str = "",
+    ) -> DeliveryReceipt:
+        return await self.qq_adapter.send_media(
+            stream_id,
+            media_bytes,
+            kind=kind,
+            filename=filename,
             mime=mime,
             reply_to_msg_id=reply_to_msg_id,
             summary=summary,

@@ -7,7 +7,7 @@ from pathlib import Path
 from app.adapters.qq_onebot.client import QQOneBotAdapter
 from app.brain.planner import CognitivePlanner
 from app.brain.prompt_builder import _collapse_bot_template_spam
-from app.brain.bubble_text import sanitize_bubbles
+from app.brain.bubble_text import humanize_chat_bubbles, sanitize_bubbles
 from app.config import ConfigManager
 from app.db.sqlite import Database
 from app.guard.content_firewall import ContentFirewall
@@ -52,6 +52,30 @@ async def test_planner_preserves_up_to_4_bubbles_and_web_keeps_all_4(tmp_path: P
     merged_grp = sanitize_bubbles(dec.speech_plan.bubbles, max_bubbles=2)
     assert len(merged_grp) == 2
     assert "第三句核心结论" in merged_grp[1] and "第四句简短感想" in merged_grp[1]
+
+
+def test_url_bubble_merges_use_newline_instead_of_chinese_comma():
+    url = "https://www.bilibili.com/video/BV1w4DXBVEEZ"
+    assert sanitize_bubbles(["找到了", "https://www.bilibili.com/video/BV1w4DXBVEEZ", "王负枪！！！"], max_bubbles=2) == [
+        "找到了",
+        f"{url}\n王负枪！！！",
+    ]
+    assert sanitize_bubbles(["先看这个", "顺便发链接", "https://example.com/a"], max_bubbles=2) == [
+        "先看这个",
+        "顺便发链接\nhttps://example.com/a",
+    ]
+
+
+def test_humanize_chat_bubbles_over_cap_uses_newline_at_url_boundary():
+    url = "https://www.bilibili.com/video/BV1w4DXBVEEZ"
+    assert humanize_chat_bubbles(["找到了", url, "王负枪！！！"], max_bubbles=2) == [
+        "找到了",
+        f"{url}\n王负枪！！！",
+    ]
+    assert humanize_chat_bubbles(["第一句", "第二句", "第三句"], max_bubbles=2) == [
+        "第一句",
+        "第二句，第三句",
+    ]
 
 
 async def test_onebot_recall_marks_passive_notice_and_still_erases_original(tmp_path: Path):

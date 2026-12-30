@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import contextvars
 from dataclasses import dataclass, field
+import re
 from typing import Any, Awaitable, Callable
 
 from app.memory.scopes import is_owner_surface, resolve_trust_tier
@@ -34,6 +37,33 @@ class ToolContext:
     person_refs: dict[str, str] = field(default_factory=dict)
     proactive_dedup_keys: set[str] = field(default_factory=set)
     proactive_dedup_texts: list[str] = field(default_factory=list)
+    # Only HeartFlow chat turns set this. Plugin media (and the end-of-turn cooldown
+    # publication) uses it to distinguish an authorized in-turn follow-up from an
+    # out-of-turn send.
+    in_chat_turn: bool = False
+    media_sent_in_turn: int = 0
+
+
+@dataclass
+class _ToolExecutionScope:
+    ctx: ToolContext
+    active: bool = True
+
+
+_CURRENT_TOOL_SCOPE: contextvars.ContextVar[_ToolExecutionScope | None] = contextvars.ContextVar(
+    "soulflow_current_tool_scope", default=None
+)
+
+
+def get_current_tool_context() -> ToolContext | None:
+    """Return the live handler's ToolContext, or None outside an active tool handler.
+
+    A background task that inherited the context after its handler returned sees the
+    same scope object with ``active=False`` and therefore cannot keep borrow-able
+    in-turn permission.
+    """
+    scope = _CURRENT_TOOL_SCOPE.get()
+    return scope.ctx if scope is not None and scope.active else None
 
 
 ToolHandler = Callable[[dict[str, Any], ToolContext], Awaitable[dict[str, Any]]]
@@ -46,6 +76,7 @@ class ToolSpec:
     parameters: dict[str, Any]
     handler: ToolHandler
     category: str = "core"
+    category_label: str = ""
     owner_private_only: bool = False
     is_enabled: Callable[[], bool] = lambda: True
     context_filter: Callable[[ToolContext], bool] | None = None
@@ -62,6 +93,8 @@ class ToolSpec:
     read_only: bool = False
     public_safe: bool = False
     allowed_tiers: tuple[str, ...] | None = None
+    timeout_sec: float = 25.0
+    short_label: str = ""
 
 
 _CAT_LABELS: dict[str, str] = {
@@ -77,6 +110,31 @@ _CAT_LABELS: dict[str, str] = {
     "skills": "软技能库",
     "core": "其他",
 }
+
+
+def _resolve_category_label(spec: ToolSpec) -> str:
+    return (
+        str(getattr(spec, "category_label", "") or "").strip()[:12]
+        or _CAT_LABELS.get(spec.category, spec.category or "其他")
+    )
+
+
+def _build_invoke_schema() -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": "tool_invoke",
+            "description": "按名称调用低频工具（配合 tool_discover 查看参数后使用，保持对话缓存稳定）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "要调用的目标工具名"},
+                    "arguments": {"type": "object", "description": "传给目标工具的参数对象"},
+                },
+                "required": ["name"],
+            },
+        },
+    }
 
 
 class ToolRegistry:
@@ -158,8 +216,9 @@ class ToolRegistry:
     def _build_discover_schema(self, deferred_specs: list[ToolSpec]) -> dict[str, Any]:
         by_cat: dict[str, list[str]] = {}
         for spec in deferred_specs:
-            cat = _CAT_LABELS.get(spec.category, spec.category or "其他")
-            by_cat.setdefault(cat, []).append(spec.name)
+            cat = _resolve_category_label(spec)
+            label = self._short_label_for(spec)
+            by_cat.setdefault(cat, []).append(f"{spec.name}({label})" if label else spec.name)
         catalog = "；".join(f"{cat}({','.join(names)})" for cat, names in by_cat.items())
         return {
             "type": "function",
@@ -182,6 +241,17 @@ class ToolRegistry:
                 },
             },
         }
+
+    @staticmethod
+    def _short_label_for(spec: ToolSpec) -> str:
+        label = str(getattr(spec, "short_label", "") or "").strip()
+        if label:
+            return label[:12]
+        desc = str(getattr(spec, "description", "") or "").strip()
+        if not desc:
+            return ""
+        head = re.split(r"[，。；;,.!?！？：:（(]", desc, maxsplit=1)[0].strip()
+        return head[:10]
 
     def openai_tools_for(
         self,
@@ -214,6 +284,7 @@ class ToolRegistry:
         # 保证 95%+ 常规回合与 tool_discover 后基础工具前缀 100% 锁死；新解锁低频工具严格追加在末尾。
         out = [self._spec_to_openai(spec) for spec in core_specs]
         out.append(self._build_discover_schema(deferred_specs))
+        out.append(_build_invoke_schema())
         out.extend(fixed_tail)
         for spec in extra_unlocked:
             out.append(self._spec_to_openai(spec))
@@ -225,9 +296,11 @@ class ToolRegistry:
         *,
         names: list[str] | None = None,
         query: str = "",
+        exclude_names: set[str] | None = None,
     ) -> tuple[list[str], dict[str, Any]]:
         """在当前权限边界（available_for）内按名称或关键词展开低频工具。"""
-        avail = self.available_for(ctx)
+        excluded = {str(x).strip() for x in (exclude_names or set()) if str(x).strip()}
+        avail = [spec for spec in self.available_for(ctx) if spec.name not in excluded]
         by_name = {spec.name: spec for spec in avail}
         wanted: list[ToolSpec] = []
         seen: set[str] = set()
@@ -238,11 +311,15 @@ class ToolRegistry:
                 wanted.append(by_name[n])
         q = str(query or "").strip().lower()
         if q and len(wanted) < 4:
-            q_parts = [p for p in q.replace("，", " ").replace(",", " ").split() if p]
+            q_parts = [p for p in re.split(r"[，,、\s]+", q) if p]
             for spec in avail:
                 if spec.name in seen or not self.is_deferred_for(spec, ctx):
                     continue
-                hay = f"{spec.name} {spec.category} {spec.description}".lower()
+                cat_label = _resolve_category_label(spec)
+                hay = (
+                    f"{spec.name} {getattr(spec, 'short_label', '')} {spec.category} "
+                    f"{cat_label} {spec.description}"
+                ).lower()
                 if any(p in hay for p in q_parts):
                     seen.add(spec.name)
                     wanted.append(spec)
@@ -261,6 +338,7 @@ class ToolRegistry:
                 "name": spec.name,
                 "description": spec.description[:140],
                 "required": list((spec.parameters or {}).get("required") or []),
+                "parameters": spec.parameters,
             }
             for spec in wanted
         ]
@@ -268,7 +346,7 @@ class ToolRegistry:
             "ok": True,
             "unlocked": unlocked_names,
             "tools": guides,
-            "hint": "已展开上述工具的完整参数定义，下一步可直接调用。",
+            "hint": "已展开上述工具的完整参数定义，下一步优先使用 tool_invoke(name=\"工具名\", arguments={...}) 调用，以保持上下文缓存稳定。",
         }
 
     async def execute(
@@ -306,12 +384,28 @@ class ToolRegistry:
         if enforce_context_filter and spec.context_filter is not None and not spec.context_filter(ctx):
             return {"ok": False, "error": f"安全限制：工具 {name} 在当前会话上下文中不可用"}
         try:
-            res = await spec.handler(args, ctx)
+            timeout = float(getattr(spec, "timeout_sec", 0) or 0)
+            scope = _ToolExecutionScope(ctx=ctx)
+            token = _CURRENT_TOOL_SCOPE.set(scope)
+            try:
+                if timeout > 0:
+                    res = await asyncio.wait_for(spec.handler(args, ctx), timeout=timeout)
+                else:
+                    res = await spec.handler(args, ctx)
+            finally:
+                scope.active = False
+                _CURRENT_TOOL_SCOPE.reset(token)
             entry: dict[str, Any] = {"tool": name, "args": args, "ok": res.get("ok", True)}
             if not res.get("ok", True) and res.get("error"):
                 entry["error"] = str(res["error"])[:140]
             ctx.trace_calls.append(entry)
             return res
+        except asyncio.TimeoutError:
+            ctx.trace_calls.append({"tool": name, "args": args, "ok": False, "error": "timeout"})
+            return {
+                "ok": False,
+                "error": f"工具 {name} 执行超时（>{float(spec.timeout_sec):.0f}s），请先跳过或换用已有信息回答",
+            }
         except Exception as exc:
             ctx.trace_calls.append({"tool": name, "args": args, "ok": False, "error": str(exc)[:120]})
             return {"ok": False, "error": str(exc)[:200]}

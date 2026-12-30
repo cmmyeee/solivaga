@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from types import SimpleNamespace
 from typing import Any
 
 from app.config import ConfigManager
@@ -70,6 +71,12 @@ _DEEPSEEK_NATIVE_RESERVED_FN_NAMES: frozenset[str] = frozenset(
 )
 
 
+def _deepseek_native_excluded_names(config: ConfigManager, router: BrainModelRouter) -> set[str]:
+    if not _use_deepseek_native_search(config, router):
+        return set()
+    return {"web_search", "web_read"} | set(_DEEPSEEK_NATIVE_RESERVED_FN_NAMES)
+
+
 def resolve_tool_schemas(
     tools: Any,
     ctx: ToolContext,
@@ -79,7 +86,7 @@ def resolve_tool_schemas(
     unlocked_tools: set[str],
 ) -> list[dict[str, Any]]:
     use_native_ds = _use_deepseek_native_search(config, router)
-    exclude = ({"web_search", "web_read"} | set(_DEEPSEEK_NATIVE_RESERVED_FN_NAMES)) if use_native_ds else None
+    exclude = _deepseek_native_excluded_names(config, router) or None
     fixed_native: list[dict[str, Any]] = []
     if use_native_ds:
         fixed_native.append({"type": "deepseek_web_search"})
@@ -233,6 +240,30 @@ async def _execute_tool_safe(tools: Any, tool_call: Any, ctx: ToolContext) -> di
         return {"ok": False, "error": f"工具执行异常: {str(exc)[:180]}"}
 
 
+def _tool_available_for_ctx(
+    tools: Any, ctx: ToolContext, name: str, allowed_tool_names: set[str],
+) -> bool:
+    available = getattr(tools, "available_for", None)
+    if callable(available):
+        try:
+            return any(getattr(spec, "name", "") == name for spec in available(ctx))
+        except Exception:
+            return False
+    discover = getattr(tools, "discover_tools", None)
+    if callable(discover):
+        try:
+            matched, info = discover(ctx, names=[name])
+        except Exception:
+            matched, info = [], {}
+        if (
+            isinstance(matched, (list, tuple, set))
+            and name in matched
+            and (not isinstance(info, dict) or bool(info.get("ok", True)))
+        ):
+            return True
+    return name in allowed_tool_names
+
+
 async def execute_tool_calls(
     tool_calls: list[Any],
     *,
@@ -245,9 +276,12 @@ async def execute_tool_calls(
     unlocked_tools: set[str],
     seen_tool_sigs: set[str],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
-    """Run one assistant tool-call round, preserving discover-first/read-only-parallel order."""
+    """Run one tool-call round without mutating the static tool prefix for discovery/invoke."""
     results_by_idx: dict[int, dict[str, Any]] = {}
+    result_tool_names: dict[int, str] = {}
+    excluded_names = _deepseek_native_excluded_names(config, router)
 
+    # Discovery only expands the in-memory catalog; the next LLM request keeps the exact same tools.
     for idx, tc in enumerate(tool_calls):
         if tc.name == "tool_discover" and "tool_discover" in allowed_tool_names:
             raw_names = tc.arguments.get("names") if isinstance(tc.arguments, dict) else None
@@ -255,17 +289,15 @@ async def execute_tool_calls(
                 raw_names = [x.strip() for x in re.split(r"[,，\s]+", raw_names) if x.strip()]
             raw_q = str((tc.arguments or {}).get("query") or "") if isinstance(tc.arguments, dict) else ""
             if hasattr(tools, "discover_tools"):
-                matched, res_disc = tools.discover_tools(
-                    ctx,
-                    names=raw_names if isinstance(raw_names, list) else None,
-                    query=raw_q,
-                )
+                discover_kwargs: dict[str, Any] = {
+                    "names": raw_names if isinstance(raw_names, list) else None,
+                    "query": raw_q,
+                }
+                if excluded_names:
+                    discover_kwargs["exclude_names"] = excluded_names
+                matched, res_disc = tools.discover_tools(ctx, **discover_kwargs)
                 if matched:
                     unlocked_tools.update(matched)
-                    tool_schemas = resolve_tool_schemas(
-                        tools, ctx, config=config, router=router, unlocked_tools=unlocked_tools
-                    )
-                    allowed_tool_names = extract_fn_names(tool_schemas)
                 ctx.trace_calls.append(
                     {"tool": "tool_discover", "args": tc.arguments or {}, "ok": bool(res_disc.get("ok"))}
                 )
@@ -277,13 +309,167 @@ async def execute_tool_calls(
     for idx, tc in enumerate(tool_calls):
         if idx in results_by_idx:
             continue
-        sig = tool_sig(tc.name, tc.arguments)
-        if tc.name not in allowed_tool_names:
+        parse_err = str(getattr(tc, "args_parse_error", "") or "").strip()
+        if parse_err:
+            # Malformed outer JSON: explicit retry, never auto-unlock or lock this call into seen.
             results_by_idx[idx] = {
                 "ok": False,
-                "error": f"工具 {tc.name} 在本窗口不可用（本轮工具清单里没有它），请直接用已有信息回答，或换用清单内的工具。",
+                "error": f"工具 {tc.name} 的参数不是合法 JSON 对象（{parse_err}），请修正 arguments 格式后重新调用。",
             }
-        elif sig in seen_tool_sigs:
+            ctx.trace_calls.append(
+                {
+                    "tool": tc.name,
+                    "args": {},
+                    "ok": False,
+                    "error": f"args_parse_error: {parse_err}"[:140],
+                }
+            )
+            continue
+
+        if tc.name == "tool_invoke" and "tool_invoke" in allowed_tool_names:
+            outer_args = tc.arguments if isinstance(tc.arguments, dict) else {}
+            target_name = str(outer_args.get("name") or "").strip()
+            raw_inner = outer_args.get("arguments")
+            inner_args: dict[str, Any] = {}
+            inner_error = ""
+            if raw_inner is None:
+                inner_args = {}
+            elif isinstance(raw_inner, str):
+                try:
+                    parsed_inner = json.loads(raw_inner)
+                except Exception as exc:
+                    inner_error = f"JSON 解析失败: {str(exc)[:80]}"
+                else:
+                    if isinstance(parsed_inner, dict):
+                        inner_args = parsed_inner
+                    else:
+                        inner_error = "解析结果不是对象"
+            elif isinstance(raw_inner, dict):
+                inner_args = dict(raw_inner)
+            else:
+                inner_error = "类型必须是对象或对象字符串"
+            result_tool_names[idx] = target_name or "tool_invoke"
+            if inner_error:
+                results_by_idx[idx] = {
+                    "ok": False,
+                    "error": f"tool_invoke 的 arguments 无效（{inner_error}），请修正后重试。",
+                }
+                ctx.trace_calls.append(
+                    {"tool": target_name or "tool_invoke", "args": inner_args, "ok": False, "error": "invalid_arguments"}
+                )
+                continue
+            if not target_name:
+                results_by_idx[idx] = {"ok": False, "error": "tool_invoke 必须提供目标工具名 name，请修正后重试。"}
+                ctx.trace_calls.append(
+                    {"tool": "tool_invoke", "args": inner_args, "ok": False, "error": "not_allowed"}
+                )
+                continue
+            if target_name in ("tool_discover", "tool_invoke"):
+                results_by_idx[idx] = {
+                    "ok": False,
+                    "error": f"不可通过 tool_invoke 递归调用 {target_name}，请直接使用对应工具。",
+                }
+                ctx.trace_calls.append(
+                    {"tool": target_name, "args": inner_args, "ok": False, "error": "not_allowed"}
+                )
+                continue
+            if target_name in excluded_names or not _tool_available_for_ctx(
+                tools, ctx, target_name, allowed_tool_names,
+            ):
+                results_by_idx[idx] = {
+                    "ok": False,
+                    "error": f"工具 {target_name} 在当前上下文不可用，请换用清单内且有权使用的工具。",
+                }
+                ctx.trace_calls.append(
+                    {"tool": target_name, "args": inner_args, "ok": False, "error": "not_allowed"}
+                )
+                continue
+            sig = tool_sig(target_name, inner_args)
+            if sig in seen_tool_sigs:
+                results_by_idx[idx] = {
+                    "ok": False,
+                    "error": "本轮刚以完全相同的参数调过这个工具，请换更精准的关键词、调 web_read 读具体链接正文，或直接基于已有依据总结。",
+                }
+                continue
+            seen_tool_sigs.add(sig)
+            wrapped_call = SimpleNamespace(name=target_name, arguments=inner_args)
+            is_ro = bool(hasattr(tools, "is_read_only") and tools.is_read_only(target_name))
+            pending_exec.append((idx, wrapped_call, is_ro))
+            continue
+
+        sig = tool_sig(tc.name, tc.arguments)
+        if tc.name not in allowed_tool_names:
+            auto_unlocked = False
+            if (
+                tc.name in unlocked_tools
+                and tc.name not in excluded_names
+                and _tool_available_for_ctx(tools, ctx, tc.name, allowed_tool_names)
+            ):
+                candidate_unlocked = set(unlocked_tools)
+                candidate_unlocked.add(tc.name)
+                candidate_schemas = resolve_tool_schemas(
+                    tools, ctx, config=config, router=router,
+                    unlocked_tools=candidate_unlocked,
+                )
+                candidate_allowed = extract_fn_names(candidate_schemas)
+                if tc.name in candidate_allowed:
+                    unlocked_tools.add(tc.name)
+                    tool_schemas = candidate_schemas
+                    allowed_tool_names = candidate_allowed
+                    auto_unlocked = True
+            if (
+                not auto_unlocked
+                and "tool_discover" in allowed_tool_names
+                and hasattr(tools, "discover_tools")
+                and tc.name not in excluded_names
+            ):
+                try:
+                    auto_kwargs: dict[str, Any] = {"names": [tc.name]}
+                    if excluded_names:
+                        auto_kwargs["exclude_names"] = excluded_names
+                    matched, disc_res = tools.discover_tools(ctx, **auto_kwargs)
+                except Exception:
+                    matched, disc_res = [], {}
+                if (
+                    isinstance(matched, (list, tuple, set))
+                    and tc.name in matched
+                    and isinstance(disc_res, dict)
+                    and disc_res.get("ok")
+                ):
+                    candidate_unlocked = set(unlocked_tools)
+                    candidate_unlocked.add(tc.name)
+                    candidate_schemas = resolve_tool_schemas(
+                        tools, ctx, config=config, router=router,
+                        unlocked_tools=candidate_unlocked,
+                    )
+                    candidate_allowed = extract_fn_names(candidate_schemas)
+                    if tc.name in candidate_allowed:
+                        unlocked_tools.add(tc.name)
+                        tool_schemas = candidate_schemas
+                        allowed_tool_names = candidate_allowed
+                        ctx.trace_calls.append(
+                            {
+                                "tool": "tool_discover",
+                                "args": {"names": [tc.name], "auto": True},
+                                "ok": True,
+                            }
+                        )
+                        auto_unlocked = True
+            if not auto_unlocked:
+                results_by_idx[idx] = {
+                    "ok": False,
+                    "error": f"工具 {tc.name} 在本窗口不可用（本轮工具清单里没有它），请直接用已有信息回答，或换用清单内的工具。",
+                }
+                ctx.trace_calls.append(
+                    {
+                        "tool": tc.name,
+                        "args": tc.arguments if isinstance(tc.arguments, dict) else {},
+                        "ok": False,
+                        "error": "not_allowed",
+                    }
+                )
+                continue
+        if sig in seen_tool_sigs:
             results_by_idx[idx] = {
                 "ok": False,
                 "error": "本轮刚以完全相同的参数调过这个工具，请换更精准的关键词、调 web_read 读具体链接正文，或直接基于已有依据总结。",
@@ -321,12 +507,13 @@ async def execute_tool_calls(
                 "role": "tool",
                 "tool_call_id": tc.id,
                 "content": format_tool_msg_content(
-                    tc.name, results_by_idx.get(idx, {"ok": False, "error": "工具无返回"}), config, router=router
+                    result_tool_names.get(idx, tc.name),
+                    results_by_idx.get(idx, {"ok": False, "error": "工具无返回"}),
+                    config, router=router,
                 ),
             }
         )
     return tool_messages, tool_schemas, allowed_tool_names
-
 
 def is_discover_only(tool_calls: list[Any]) -> bool:
     return bool(tool_calls) and all(tc.name == "tool_discover" for tc in tool_calls)

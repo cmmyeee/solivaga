@@ -134,7 +134,7 @@ export async function renderChat(root, ctx) {
           </div>
           <div class="row">
             <button class="btn small" id="chat-hot-session-btn" title="当前窗口短期热会话状态；点击可立即重置换新窗" style="display:none">热窗</button>
-            <button class="btn small" id="chat-open-flow-btn" title="直达模型调用流查看刚才发的完整 Prompt">调用流</button>
+            <button class="btn small" id="chat-open-flow-btn" title="直达模型调用记录查看本轮请求快照与模型返回的思考内容（若有）">调用流</button>
             <button class="btn small" id="chat-consolidate-btn" title="立即触发记忆整理">整理</button>
             <button class="btn small" id="chat-thread-view-btn" title="查看发送给主脑的客观对话视角（#序号 + 显式引用还原）">主脑视角</button>
             <div id="chat-enable-wrap"></div>
@@ -243,7 +243,15 @@ export async function renderChat(root, ctx) {
     const hsBtn = $("chat-hot-session-btn");
     if (hsBtn) {
       const hsState = (state.brain && state.brain.hot_sessions) || {};
-      if (hsState.enabled) {
+      hsBtn.disabled = false;
+      if (st.chat_type === "public_thread") {
+        hsBtn.style.display = "";
+        hsBtn.className = "btn small";
+        hsBtn.textContent = "热窗: 此窗口不启用";
+        hsBtn.title = "公开评论区不启用短期热窗口（会保持无状态全局隔离）";
+        hsBtn.disabled = true;
+        hsBtn.onclick = null;
+      } else if (hsState.enabled) {
         const curHs = (hsState.sessions || []).find((x) => x.stream_id === sid);
         hsBtn.style.display = "";
         if (curHs) {

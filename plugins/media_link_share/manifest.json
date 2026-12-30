@@ -1,0 +1,8 @@
+{
+  "id": "media_link_share",
+  "name": "多平台链接预览与视频分享",
+  "version": "1.0.0",
+  "author": "SoulFlow",
+  "description": "GitHub/YouTube/Bilibili/抖音/小红书公开链接元数据预览与受控视频卡片分享（默认关闭；入站只抓元数据）。",
+  "default_enabled": false
+}

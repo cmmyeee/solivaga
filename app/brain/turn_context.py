@@ -1,6 +1,7 @@
 """Context gathering and planner invocation stages for HeartFlowEngine."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -164,6 +165,18 @@ class TurnContextMixin:
                 recent_msg_ids=recent_mids_for_peek,
             )
         )
+        hot_delta_exhausted = False
+        if is_hot_delta_recall:
+            try:
+                from .hot_session import MAX_HOT_DELTA_PASSIVE_RECALLS
+
+                _hs_peek = self.hot_sessions.get(stream_id)
+                hot_delta_exhausted = bool(
+                    _hs_peek is not None
+                    and int(getattr(_hs_peek, "hot_delta_recall_count", 0) or 0) >= MAX_HOT_DELTA_PASSIVE_RECALLS
+                )
+            except Exception:
+                hot_delta_exhausted = False
         recall_kwargs: dict[str, Any] = {
             "chat_type": stream.chat_type,
             "participant_ids": participant_ids,
@@ -177,9 +190,13 @@ class TurnContextMixin:
         }
         if is_hot_delta_recall:
             recall_kwargs["is_hot_delta"] = True
+            recall_kwargs["hot_delta_budget_exhausted"] = hot_delta_exhausted
         if recall_meta_out is not None:
             recall_meta_out["is_hot_delta_recall"] = is_hot_delta_recall
-            recall_meta_out["full_recall_kwargs"] = {k: v for k, v in recall_kwargs.items() if k != "is_hot_delta"}
+            recall_meta_out["hot_delta_budget_exhausted"] = hot_delta_exhausted
+            recall_meta_out["full_recall_kwargs"] = {
+                k: v for k, v in recall_kwargs.items() if k not in ("is_hot_delta", "hot_delta_budget_exhausted")
+            }
         recall_bundle = await self.recall.gather(**recall_kwargs)
         focus_is_adjacent = False
         if focus_msg_id and recent:
@@ -237,11 +254,18 @@ class TurnContextMixin:
         direct_person_id: str, direct_is_bot: bool, is_public_thread: bool, ch_caps: Any,
         query_text: str, ctx: ToolContext, recall_bundle: Any, other_streams: list[Any],
         recent: list[dict[str, Any]],
+        memewiki_skip_titles: set[str] | None = None,
+        memewiki_title_out: list[str] | None = None,
         ) -> tuple[str, str, dict[str, dict[str, Any]], set[str], bool, int, list[str], str]:
         memewiki_hint = ""
         if self.memewiki is not None:
             try:
-                memewiki_hint = str(self.memewiki.prefetch_for_messages(recent) or "")
+                memewiki_hint = str(
+                    self.memewiki.prefetch_for_messages(
+                        recent, skip_titles=memewiki_skip_titles, matched_title_out=memewiki_title_out
+                    )
+                    or ""
+                )
             except Exception as exc:
                 self._log("debug", f"memewiki 提示预取失败：{type(exc).__name__}")
                 memewiki_hint = ""
@@ -409,6 +433,19 @@ class TurnContextMixin:
             is_owner=direct_is_owner,
             stream_id=stream.stream_id,
         )
+        # This method is the sole entry into a normal HeartFlow chat turn. Mark the
+        # context so plugin media can use pre-authorized follow-up accounting instead
+        # of consuming cooldown and blocking the turn's own text reply.
+        ctx.in_chat_turn = True
+        memewiki_skip_titles: set[str] | None = None
+        if recall_meta.get("is_hot_delta_recall") and getattr(self, "hot_sessions", None) is not None:
+            try:
+                _hs_peek = self.hot_sessions.get(stream_id)
+                if _hs_peek is not None:
+                    memewiki_skip_titles = _hs_peek.seen_memewiki_titles
+            except Exception:
+                memewiki_skip_titles = None
+        memewiki_titles_new: list[str] = []
         (
             memewiki_hint, sticker_hint, quote_map, bot_person_ids, focus_is_bot,
             bot_exchange_turns, global_recent_notes, local_prefetch_note,
@@ -417,7 +454,11 @@ class TurnContextMixin:
             direct_person_id=direct_person_id, direct_is_bot=direct_is_bot,
             is_public_thread=is_public_thread, ch_caps=ch_caps, query_text=query_text,
             ctx=ctx, recall_bundle=recall_bundle, other_streams=other_streams, recent=recent,
+            memewiki_skip_titles=memewiki_skip_titles,
+            memewiki_title_out=memewiki_titles_new,
         )
+        if memewiki_titles_new:
+            recall_meta["memewiki_title"] = memewiki_titles_new[0]
         planner_focus_out: dict[str, Any] = {}
         planner_mem_out: dict[str, Any] = {}
         hot_meta_out: dict[str, Any] = {}
@@ -441,8 +482,24 @@ class TurnContextMixin:
                 ctx.injected_memory_ids = list(recall_bundle.recalled_refs)
                 ctx.injected_self_note_ids = [str(n.get("note_id") or "") for n in recall_bundle.self_notes]
 
+        def _refresh_memewiki_hint(skip: set[str] | None) -> None:
+            nonlocal memewiki_hint
+            if self.memewiki is None:
+                return
+            _mt: list[str] = []
+            try:
+                _hint = str(
+                    self.memewiki.prefetch_for_messages(recent, skip_titles=skip, matched_title_out=_mt) or ""
+                )
+            except Exception as exc:
+                self._log("debug", f"memewiki 提示刷新失败：{type(exc).__name__}")
+                return
+            memewiki_hint = _hint
+            recall_meta["memewiki_title"] = _mt[0] if _mt else ""
+
         if hot_sess is None and recall_meta.get("is_hot_delta_recall"):
             await _ensure_full_recall_for_cold_start()
+            _refresh_memewiki_hint(None)
 
         planner_mm_vision = planner_effective_vision(self)
 
@@ -517,6 +574,7 @@ class TurnContextMixin:
             self.hot_sessions.invalidate(stream_id, reason="system_or_cursor_changed")
             hot_sess = None
             await _ensure_full_recall_for_cold_start()
+            _refresh_memewiki_hint(None)
             planner_msgs = _build_msgs(None, "")
 
         planner_user_msg = planner_msgs[-1]
@@ -572,6 +630,10 @@ class TurnContextMixin:
         except Exception as exc:
             self._log("debug", f"_build_msgs 降级：{type(exc).__name__}")
             ctx.injected_memory_index = {}
+        if recall_meta.get("memewiki_title"):
+            hot_meta_out["memewiki_title"] = str(recall_meta["memewiki_title"])
+        else:
+            hot_meta_out["memewiki_title"] = ""
         return TurnPrep(
             stream=stream, is_public_thread=is_public_thread, ch_caps=ch_caps, ch_profile=ch_profile,
             compacted_diaries=compacted_diaries, recent=recent, other_streams=other_streams, ctx=ctx,
@@ -588,6 +650,7 @@ class TurnContextMixin:
         hot_turn_exchange: list[dict[str, Any]]
     ) -> tuple[Any, str]:
         stream_id = ctx.stream_id
+        self._trigger_private_typing(ctx)
         def _has_side_effect_tools() -> bool:
             tools_reg = getattr(self.planner, "tools", None)
             for t in (ctx.trace_calls or ()):
@@ -630,3 +693,35 @@ class TurnContextMixin:
             raise
 
         return decision, planner_raw
+
+    def _trigger_private_typing(self, ctx: ToolContext) -> None:
+        """Layer 0-B: fire-and-forget QQ private typing indicator right before planning."""
+        if str(getattr(ctx, "platform", "")) != "qq" or str(getattr(ctx, "chat_type", "")) != "private":
+            return
+        uid = str(getattr(ctx, "stream_id", "") or "").split(":")[-1]
+        if not uid:
+            return
+        adapter = None
+        getter = getattr(self, "_qq_adapter_ref", None)
+        if callable(getter):
+            try:
+                adapter = getter()
+            except Exception:
+                adapter = None
+        if adapter is None:
+            for pool in (getattr(self, "react_handlers", None) or {}, getattr(self, "send_handlers", None) or {}):
+                fn = pool.get("qq")
+                adapter = getattr(fn, "__self__", None) if fn is not None else None
+                if adapter is not None:
+                    break
+        notify = getattr(adapter, "notify_private_typing", None)
+        if not callable(notify):
+            return
+        try:
+            task = asyncio.create_task(notify(uid))
+            bg = getattr(self, "_bg_tasks", None)
+            if isinstance(bg, set):
+                bg.add(task)
+                task.add_done_callback(bg.discard)
+        except Exception:
+            pass

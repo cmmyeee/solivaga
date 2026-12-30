@@ -231,6 +231,8 @@ class SpeechPlan(BaseModel):
     meme_query: str | None = None
     meme_id: str | None = None
     meme_only: bool = False
+    reaction_emoji: str | None = None
+    reaction_msg_id: str | None = None
     privacy_checked: bool = True
 
 

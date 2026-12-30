@@ -1,42 +1,38 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
-import hashlib
 import json
 from pathlib import Path
 import zipfile
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from scripts.release_metadata import (
+        build_version_meta,
+        is_private_slot_path,
+        iter_slot_files as _shared_iter_slot_files,
+        normalize_version,
+        scan_slot_files,
+        sha256_file,
+    )
+except ModuleNotFoundError:  # direct `python scripts/build_update_pack.py`
+    from release_metadata import (
+        build_version_meta,
+        is_private_slot_path,
+        iter_slot_files as _shared_iter_slot_files,
+        normalize_version,
+        scan_slot_files,
+        sha256_file,
+    )
 
-EXCLUDE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".git", "node_modules"}
-EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".tmp", ".log"}
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _iter_slot_files(repo_root: Path, *, include_memewiki_db: bool = False):
-    for top in ("app", "web"):
-        base = repo_root / top
-        if not base.is_dir():
-            continue
-        for p in sorted(base.rglob("*")):
-            if not p.is_file():
-                continue
-            if any(part in EXCLUDE_DIRS for part in p.parts):
-                continue
-            if p.suffix.lower() in EXCLUDE_SUFFIXES:
-                continue
-            rel = p.relative_to(repo_root)
-            if not include_memewiki_db and rel.as_posix() == "app/plugins/memewiki_assets/memes.db":
-                continue
-            yield p, rel
-
-    for rel in (
-        Path("plugins/example_hello.py.template"),
-        Path("plugins/README_PLUGINS.md"),
-    ):
-        p = repo_root / rel
-        if p.is_file():
-            yield p, rel
+    yield from _shared_iter_slot_files(
+        repo_root,
+        include_memewiki_db=include_memewiki_db,
+        skip=lambda _path, rel: is_private_slot_path(rel),
+    )
 
 
 def build_update_pack(
@@ -50,31 +46,29 @@ def build_update_pack(
     manifest_out: Path | None = None,
     include_memewiki_db: bool = False,
 ) -> dict[str, object]:
-    clean_ver = version.strip().lstrip("v")
-    if not clean_ver:
-        raise ValueError("version 不能为空")
+    clean_ver = normalize_version(version)
 
     output_zip.parent.mkdir(parents=True, exist_ok=True)
-    meta = {
-        "version": clean_ver,
-        "min_runtime": min_runtime.strip().lstrip("v") or "1.0.0",
-        "changelog": changelog.strip(),
-        "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    }
+    meta = build_version_meta(clean_ver, min_runtime=min_runtime, changelog=changelog)
+    meta_text = json.dumps(meta, ensure_ascii=False, indent=2) + "\n"
+    files = list(_iter_slot_files(repo_root, include_memewiki_db=include_memewiki_db))
+    scan = scan_slot_files(files, extra_texts={"version.json": meta_text})
+    if scan["name_hit_count"] or scan["secret_like_count"]:
+        # Fail closed: never leave an artifact that could be mistaken for a vetted build.
+        for stale in (output_zip, Path(f"{output_zip}.sha256")):
+            stale.unlink(missing_ok=True)
+        raise RuntimeError(
+            "update pack residual scan failed "
+            f"(names={scan['name_hit_count']}, secrets={scan['secret_like_count']})"
+        )
 
-    count = 0
+    count = 1 + len(files)
     with zipfile.ZipFile(output_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        zf.writestr("version.json", json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
-        count += 1
-        for abs_path, rel_path in _iter_slot_files(repo_root, include_memewiki_db=include_memewiki_db):
+        zf.writestr("version.json", meta_text)
+        for abs_path, rel_path in files:
             zf.write(abs_path, rel_path.as_posix())
-            count += 1
 
-    h = hashlib.sha256()
-    with output_zip.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    digest = h.hexdigest()
+    digest = sha256_file(output_zip)
 
     sha_file = Path(f"{output_zip}.sha256")
     sha_file.write_text(f"{digest}  {output_zip.name}\n", encoding="utf-8")
@@ -98,6 +92,11 @@ def build_update_pack(
         "files": count,
         "bytes": output_zip.stat().st_size,
         "version": clean_ver,
+        "scan": {
+            "text_files": scan["text_files"],
+            "name_hit_count": scan["name_hit_count"],
+            "secret_like_count": scan["secret_like_count"],
+        },
     }
 
 

@@ -88,7 +88,7 @@ def _infer_stage(role: str, messages: list[dict[str, Any]]) -> str:
 
 
 def _sanitize_messages_for_flow(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Captures exact prompts sent to the model while replacing multi-MB base64 images with compact descriptors."""
+    """Capture a bounded prompt snapshot, keeping historical assistant reasoning and compacting images."""
     out: list[dict[str, Any]] = []
     for m in messages or []:
         if not isinstance(m, dict):
@@ -96,6 +96,16 @@ def _sanitize_messages_for_flow(messages: list[dict[str, Any]]) -> list[dict[str
         item: dict[str, Any] = {"role": str(m.get("role") or "")}
         if m.get("tool_call_id"):
             item["tool_call_id"] = str(m.get("tool_call_id"))
+        # Earlier assistant tool rounds carry their own reasoning. Preserve it in
+        # the flow request history so every round is inspectable, not only the
+        # final response card.
+        reasoning = m.get("reasoning_content")
+        if isinstance(reasoning, str) and reasoning.strip():
+            reasoning_full = reasoning
+            reasoning = reasoning[:_MAX_FLOW_MSG_CHARS]
+            if len(reasoning_full) > _MAX_FLOW_MSG_CHARS:
+                reasoning += f"\n…（截断，原始长度 {len(reasoning_full)} 字）"
+            item["reasoning_content"] = reasoning
         if m.get("tool_calls"):
             tcs = []
             for tc in m.get("tool_calls") or []:

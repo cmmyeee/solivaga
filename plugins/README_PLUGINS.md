@@ -1,4 +1,4 @@
-# Solivaga / SoulFlow 本地扩展与插件开发指南（SDK v2）
+# Solivaga / SoulFlow 本地扩展与插件开发指南（SDK v2.1）
 
 本软件预留了 **5 层本地扩展与修改能力**，前 4 层全部存放在 `user_data/` 下，**热更新或版本回滚时完全保留，不会被覆盖**：
 
@@ -27,6 +27,15 @@
 
 > 注意：`plugin_id` 仅允许字母、数字、`_`、`-`，不能与内置模块名冲突（`qq`、`web`、`bilibili`、`memory`、`vision`、`surf`、`memes`、`memewiki`、`autonomy`、`stream_vision`、`external`）。以下划线 `_` 或 `.` 开头的文件/目录会被自动忽略。
 
+### 导入 ZIP 插件（安装即信任）
+
+控制台外部插件区有 **「📦 导入 ZIP 插件」**：ZIP 只接受 `<plugin_id>/manifest.json + plugin.py` 的包结构，或单个根级 `.py` 文件（ID 取文件名 stem）。导入接口是 `POST /api/plugins/external/install_zip`，JSON 字段为 `filename`、`content_base64`（可选显式 `overwrite`）。HTTP 请求上限 14 MiB、解码后 ZIP 上限 10 MiB；安装器限制 200 个成员、单文件 10 MiB、总解压 30 MiB、压缩比 200，并拒绝路径穿越、绝对路径、反斜杠、空文件、符号链接、Windows 保留设备名、重名/大小写冲突以及白名单外扩展名（`.svg`、`.exe`、`.dll`、`.ps1`、`.bat` 等均拒绝）。
+
+- **安装后永远保持 disabled 且不 import、不调用 setup**；之后在控制台手动启用时才会执行插件代码。
+- 插件是任意 Python 代码，启用后会以 SoulFlow 进程权限读写本机；这不是沙箱，也不做签名或静态安全保证。
+- 同名覆盖必须显式 `overwrite=true`；覆盖前会卸载旧插件，失败时回滚旧文件与旧状态。
+- 默认内置样板 `plugins/netease_music/`（网易云，默认只发链接）与 `plugins/media_link_share/`（多平台链接元数据/视频分享）在首次启动时复制到 `user_data/plugins/`，已存在的用户目录完全不覆盖。
+
 ---
 
 ## 二、PluginAPI（SDK v2）完整接口速查
@@ -49,9 +58,16 @@ api.register_tool(
     read_only=True,               # True = 只读无副作用，允许模型并行调用
     public_safe=False,            # True = 允许在公开评论区（public_square）暴露，默认 False
     allowed_tiers=None,           # 可选显式白名单，如 ("owner_private", "trusted_dm", "group_social")
+    short_label="查天气",         # tool_discover 里的短标签，最长 12 字
+    timeout_sec=25.0,             # 0.25~120 秒；NaN/非法回退 25，超界夹取
+    autonomy_core=False,          # True = autonomy:self 时直接下发完整 schema
+    autonomy_deferred=False,      # True = 自主窗口里按需展开
+    context_filter=None,          # 可选 callable(ToolContext)->bool；非 callable 会让加载失败
 )
 ```
 `ctx`（`ToolContext`）常用只读属性：`ctx.stream_id`、`ctx.platform`、`ctx.chat_type`（`web`/`private`/`group`/`public_thread`）、`ctx.sender_uid`、`ctx.person_id`、`ctx.is_owner`、`ctx.trust_tier`、`ctx.trigger_type`。
+
+> `ctx.in_chat_turn` 由系统维护，插件不能自己传 `in_turn`。在工具 handler 内调用 `api.send_media` 时，只有当前聊天回合会自动按 follow-up 记账；路由、定时任务、后台协程一律按回合外处理。
 
 > 安全限制：外部插件不允许覆盖内置或其它插件已占用的同名工具。
 
@@ -151,9 +167,32 @@ async def setup(api):
 - `api.on_message(callback)`：订阅全平台入站消息（只读观察钩子，不阻塞聊天）
 - `await api.llm_chat(messages, role="planner", temperature=..., max_tokens=...)`：复用系统已配置模型，无需插件保存明文 Key
 - `api.http_client(timeout=15.0)`：创建 `httpx.AsyncClient(trust_env=False)`
+- `api.validate_public_url(url, *, resolve_dns=True) -> (ok, reason)`：先走运行时防火墙与安全 URL 规则；`resolve_dns=True` 还会要求所有解析地址都是公网 IP（发请求前必须用），`False` 只做无 DNS 的语法/主机检查（展示链接、保存配置时用）
+- `await api.fetch_public_url(url, *, method="GET", headers=None, params=None, data=None, timeout=10.0, max_bytes=4*1024*1024, max_redirects=3, validate=None, stop_if=None, allowed_content_types=None, allow_missing_content_type=False, tolerate_too_large=False, client_factory=None)`：受控公网 HTTP 抓取。底层始终 `follow_redirects=False`，由 SDK 逐跳重定向并每跳重新校验（仅 GET 允许跟转）；默认校验走 `api.validate_public_url`，可用 `validate` 叠加更严格的主机白名单（内部仍应调用 `api.validate_public_url`）。响应流式读取并受 `max_bytes` 硬上限约束，可按 `audio/*` / `application/json` 等通配模式过滤 `Content-Type`。返回 `{ok, status, headers, body, url, error}`；典型错误码：`too_many_redirects`、`redirect_without_location`、`redirect_not_allowed`、`response_too_large`、`bad_content_type`、`timeout`、`http_error`、`http_<状态码>`。`http_client()` 仍是原始 httpx 逃生口（不自动提供 SSRF 防护，建议新插件优先用 `fetch_public_url`）
 - `await api.list_streams()`：只读列出当前会话窗口
 - `await api.send_message(stream_id, text, reply_to_msg_id="")`：经统一风控护栏向指定窗口发消息
+- `await api.send_media(stream_id, media_bytes, kind="image|voice|video|file", filename="", mime="", reply_to_msg_id="", summary="")`：经当前 QQ 引擎能力矩阵发送富媒体；不支持的类型会在协议请求前返回失败，不会静默降级。
+- `await api.save_image_to_cache(raw_bytes, mime, stream_id=..., platform="", chat_type="", msg_id="", summary="") -> str`：Pillow 校验后写入运行时的图像缓存，按 `stream_id` 隔离；限 8 MiB/4000 万像素，拒绝 SVG/HTML，失败返回空串。
+- `api.on_enrich_message(callback)`：在 HeartFlow 入站前运行，用于把链接解析成短短文本；回调收到只读快照（无 `sender_uid`、Cookie、Token、`raw_meta`），每插件最多 2 个钩子，每个 3 秒/整条 4.5 秒预算，最多 8 钩子/3 条 180 字预览、追加总量 500 字；注入或边界标签整条丢弃。预览会持久化进消息文本（含 `[入站预览]`），路由/定时等非聊天消息不会触发自动抓取。
+- `api.on_message(callback)` 仍是 HeartFlow 之后的只读观察钩子，与入站预解析不同。
 - `api.log(level, message)`：写入控制台日志（分类 `ext:<plugin_id>`）
+
+### 7. QQ 富媒体引擎矩阵（`api.send_media`）
+
+| kind | Napuketto | Anchor | external 自备 OneBot |
+|---|---|---|---|
+| image | 允许（`base64://`，普通图片不带表情标记） | 允许（`base64://`） | 仅 image |
+| voice | 允许（record；协议端转 SILK） | 允许 | 拒绝 |
+| video | 允许（依赖运行时 ffmpeg 生成缩略图） | 拒绝（Anchor 不处理 video 段） | 拒绝 |
+| file | 仅 `upload_group_file` / `upload_private_file`；源文件必须在 Napuketto `localMediaRoots` 内 | 拒绝 | 拒绝 |
+
+上限：image 10 MiB、voice 5 MiB、video 20 MiB、file 25 MiB；同时校验魔数、扩展名与可执行文件特征。系统只把 `_media_outbound` 暂存目录写入 Napuketto TOML 的 `localMediaRoots`，不会把用户目录整体暴露给协议端。
+
+### 8. 样板插件与自托管解析器合同
+
+- `netease_music`：默认 `default_share_mode="link"`，`auto` 只采用这个配置；只有用户明确选 `voice` 或 `file` 才尝试下载音频，并且只接受白名单主机、16 KiB~5 MiB（voice）/25 MiB（file）与真实音频魔数。Cookie 仅 HTTPS 发往 `*.music.163.com`，不发 CDN、不写日志/返回值；不绕过 VIP/付费/地区/DRM。
+- `media_link_share`：入站只抓公开元数据并最多缓存 10 分钟，不下载视频或封面。`inspect_web_link` 只读；`share_video_card` 只有验证过 `ftyp` 的 MP4 才发送，否则返回 `summary_fallback`；`send_cover` 默认 False。
+- 可选 `parser_api_base` 是**用户显式配置的自有服务**：`GET {base}/parse?url=<encoded>`，2 秒/64KiB 上限，响应 JSON `{title, author, description, cover_url, videos:[{url,mime}]}`；插件只取字符串与 URL，不执行 HTML/JS。留空不调用；只有显式配置时才允许本机/局域网地址，公网默认仍须过安全 URL 校验。
 
 ---
 

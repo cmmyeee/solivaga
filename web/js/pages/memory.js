@@ -90,11 +90,11 @@ export async function renderMemory(root, ctx) {
           <strong>记忆设置</strong>
           <span class="badge ${isUnified ? "green" : "amber"}">${isUnified ? "记忆模式：全通道统一（公开评论区除外）" : "记忆模式：按窗口严格隔离"}</span>
           <span class="badge ${vecBadge}">${esc(vecText)}</span>
-          <span class="badge">每轮最多回忆 ${memCfg.max_v2_recall ?? 5} 条</span>
+          <span class="badge">背景记忆召回上限 ${memCfg.max_v2_recall ?? 5} 条</span>
           <small>点击展开调整</small>
         </div>
         <div class="row" onclick="event.stopPropagation()">
-          <button class="btn xs" id="mem-decay-persons" type="button">清理过期人物记忆</button>
+          <button class="btn xs" id="mem-decay-persons" type="button">清理过期人物印象</button>
           <button class="btn xs primary" id="mem-consolidate" type="button">立即整理记忆</button>
         </div>
       </summary>
@@ -123,7 +123,7 @@ export async function renderMemory(root, ctx) {
           <input id="mem-embed-model" style="width:170px" placeholder="API 模型名" value="${esc(memCfg.embedding_api_model || "")}" />
           <input id="mem-embed-key" type="password" style="width:180px" placeholder="API Key（留空保持原值）" autocomplete="off" />
         </div>
-        <div class="row" style="margin-top:6px"><small>本地模型首次在后台按需下载到 user_data\models\fastembed，不阻塞聊天；未就绪时自动降级 FTS5。启用 Embedding API 会把记忆摘要、实体与关键词发送给所配置的服务商。修改提供方后需重启生效。</small></div>
+        <div class="row" style="margin-top:6px"><small>本地模型首次在后台按需下载到 user_data/data/models/fastembed，不阻塞聊天；未就绪时自动降级 FTS5。启用 Embedding API 会把记忆摘要、实体与关键词发送给所配置的服务商。修改提供方后需重启生效。</small></div>
       </div>
     </details>
 

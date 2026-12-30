@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from httpx import ASGITransport, AsyncClient
+from pathlib import Path
 
 from app.brain.prompt_builder import PromptBuilder
 from app.brain.prompt_overrides import (
@@ -197,6 +198,80 @@ async def test_prompts_and_llm_flows_api_end_to_end(tmp_path):
             assert (await client.get("/api/brain/llm_flows")).json()["turns"] == []
     finally:
         await rt.stop()
+
+
+async def test_llm_flow_keeps_reasoning_for_every_tool_round(tmp_path):
+    """Each tool-loop request must retain earlier assistant reasoning in its history."""
+    rt = SoulFlowRuntime(tmp_path)
+    rt.config.models.providers = [
+        ProviderConfig(id="p1", name="Main", base_url="http://mock/v1", api_key="sk-test", model="deepseek-flash")
+    ]
+    rt.config.models.roles = RolesConfig(planner="p1", consolidator="p1", vision="p1")
+    await rt.start()
+    try:
+        call_no = 0
+
+        async def fake_chat_completion(_provider, _messages, **_kwargs):
+            nonlocal call_no
+            call_no += 1
+            return LLMResponse(
+                content="" if call_no == 1 else "最终答复",
+                reasoning_content=f"第{call_no}轮思考",
+                prompt_tokens=100,
+                completion_tokens=20,
+                total_tokens=120,
+                latency_ms=10,
+                finish_reason="stop",
+            )
+
+        rt.gateway.chat_completion = fake_chat_completion  # type: ignore[method-assign]
+        base_messages = [
+            {"role": "system", "content": "planner sys"},
+            {"role": "user", "content": "请查一下再回答"},
+        ]
+        with llm_flow_scope("tr_reasoning_rounds", stream_id="web:main", stream_name="网页", trigger_type="web_chat"):
+            with llm_stage("planner"):
+                await rt.router.complete("planner", base_messages)
+                await rt.router.complete(
+                    "planner",
+                    [
+                        *base_messages,
+                        {
+                            "role": "assistant",
+                            "content": "",
+                            "reasoning_content": "第一轮思考",
+                            "tool_calls": [{
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "dummy_lookup", "arguments": "{\"q\": 1}"},
+                            }],
+                        },
+                        {"role": "tool", "tool_call_id": "call_1", "content": "工具结果"},
+                    ],
+                )
+
+        app = create_app(rt)
+        headers = {"X-SF-Token": app.state.console_token}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:9300", headers=headers) as client:
+            r_flow = await client.get("/api/brain/llm_flows")
+            assert r_flow.status_code == 200
+            turns = r_flow.json()["turns"]
+            assert len(turns) == 1
+            steps = turns[0]["steps"]
+            assert [s["response"]["reasoning_content"] for s in steps] == ["第1轮思考", "第2轮思考"]
+            history = [m for m in steps[1]["messages"] if m.get("role") == "assistant"]
+            assert history and history[0]["reasoning_content"] == "第一轮思考"
+            assert history[0]["tool_calls"][0]["name"] == "dummy_lookup"
+    finally:
+        await rt.stop()
+
+
+def test_web_flow_renders_historical_assistant_reasoning():
+    source = (Path(__file__).resolve().parents[1] / "web" / "js" / "pages" / "prompts.js").read_text(
+        encoding="utf-8"
+    )
+    assert "msg.reasoning_content" in source
+    assert "该轮历史思考链" in source
 
 
 async def test_prompt_studio_direct_format_and_flow_offload_telemetry(tmp_path):

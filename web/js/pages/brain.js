@@ -44,7 +44,7 @@ export async function renderBrain(root, ctx) {
         return `<div class="item-box">
           <div>
             <strong>${esc(u.role)}</strong> · <small>${esc(u.model_name)}</small>
-            <div><small>${u.calls}次 · Prompt ${pt.toLocaleString()} (KV命中 <b>${pct}%</b>) · 生成 ${Number(u.completion_tokens || 0).toLocaleString()}</small></div>
+            <div><small>${u.calls}次 · Prompt ${pt.toLocaleString()} (缓存占比 <b>${pct}%</b>，服务商上报) · 生成 ${Number(u.completion_tokens || 0).toLocaleString()}</small></div>
           </div>
           <span class="badge ${pct >= 60 ? "green" : "accent"}">~${u.avg_latency_ms}ms</span>
         </div>`;
@@ -85,7 +85,7 @@ export async function renderBrain(root, ctx) {
               </div>`,
             ).join("")}
             <div id="role-test-msg" class="muted" style="margin-top:10px"></div>
-            <h3 style="margin:18px 0 8px">近 24 小时用量与 KV-Cache 命中</h3>
+            <h3 style="margin:18px 0 8px">近 24 小时用量与缓存占比（服务商上报）</h3>
             <div class="list-stack" style="max-height:220px">${usageRows || `<div class="empty-state" style="padding:16px">暂无调用记录</div>`}</div>
           </div>
         </div>
@@ -105,7 +105,7 @@ export async function renderBrain(root, ctx) {
               <label class="field"><span>群聊 @ 防抖窗 (ms)</span><input id="hf-debounce" type="number" value="${hf.fast_debounce_ms ?? 2000}" /></label>
               <label class="field"><span>刚说完专注跟聊窗 (秒)</span><input id="hf-followup" type="number" value="${hf.focus_followup_sec ?? 40}" /></label>
               <label class="field"><span>追问回复冷却 (秒)</span><input id="hf-followup-gap" type="number" min="0" step="1" value="${hf.followup_min_gap_sec ?? 15}" title="普通 followup 的最小间隔：接话回复后多少秒内不再次接话；期间有人接话会顺延到冷却结束再处理，不丢弃；@ 和叫名字不受限" /></label>
-              <label class="field"><span>Planner 单轮工具上限</span><input id="hf-max-steps" type="number" value="${hf.max_planner_tool_steps ?? 8}" /></label>
+              <label class="field"><span>Planner 工具循环上限（普通群聊封顶 5 步）</span><input id="hf-max-steps" type="number" value="${hf.max_planner_tool_steps ?? 4}" /></label>
             </div>
           </div>
         </div>
@@ -115,7 +115,7 @@ export async function renderBrain(root, ctx) {
         <div class="panel-header">
           <div>
             <h2>各场景思考强度</h2>
-            <small>所有聊天和后台任务的思考深度都在这里统一设置，留空即跟随模型默认</small>
+            <small>设置主脑对话、记忆整编、视觉、自主探索与睡眠整合的思考强度；日记压缩固定低档，人格/自我认知审校固定关闭、成长提案审校跟随模型默认，留空则跟随模型默认。</small>
           </div>
           <button class="btn small primary" id="btn-save-efforts">保存</button>
         </div>
@@ -172,7 +172,7 @@ export async function renderBrain(root, ctx) {
       next.heartflow.fast_debounce_ms = _num("hf-debounce", 2000);
       next.heartflow.focus_followup_sec = Math.max(0, _num("hf-followup", 0));
       next.heartflow.followup_min_gap_sec = Math.max(0, Math.round(_num("hf-followup-gap", 15)));
-      next.heartflow.max_planner_tool_steps = _num("hf-max-steps", 8);
+      next.heartflow.max_planner_tool_steps = _num("hf-max-steps", 4);
       const res = await api("/api/config/app", { method: "PUT", body: JSON.stringify(next) });
       if (res?.config) state.appCfg = res.config;
       toast("心流参数已保存");
@@ -462,7 +462,7 @@ export async function renderBrain(root, ctx) {
       </div>
       <div class="panel-body">
         ${sectionsHtml}
-        <div style="margin-top:12px"><small>${missing ? `有 ${missing} 项沿用源码默认值（带「默认」标记），保存后持久化至 app.yaml` : "全部来自当前 app.yaml 配置"}</small></div>
+        <div style="margin-top:12px"><small>${missing ? `有 ${missing} 项沿用源码默认值（带「默认」标记）` : "全部来自当前 app.yaml 配置"}；仅后端已定义字段会持久化至 app.yaml</small></div>
       </div>
     </section>`;
 
@@ -497,32 +497,32 @@ export async function renderBrain(root, ctx) {
       <div class="grid-2">
         <div class="panel">
           <div class="panel-header">
-            <div><h2>自主活动与作息</h2><small>冷场时机器人可以自己逛 B 站、查信息或复盘最近对话；有人聊天时会立刻让路</small></div>
+            <div><h2>自主活动与作息</h2><small>冷场时机器人可以自己逛 B 站、查资料或离线反刍；有人聊天时会立刻让路</small></div>
             <button class="btn small primary" id="btn-save-auto">保存</button>
           </div>
           <div class="panel-body">
             <div class="setting-row">
-              <div><strong>启用后台自主活动</strong><div><small>闲暇时按随机间隔自主探索或复盘</small></div></div>
+              <div><strong>启用后台自主活动</strong><div><small>闲暇时按随机间隔自主探索、主动搭话或离线反刍</small></div></div>
               ${toggleSwitchHtml("auto-enabled", Boolean(autoCfg.enabled !== false))}
             </div>
             <div class="setting-row">
-              <div><strong>允许向 QQ 群主动冒泡</strong><div><small>建议关闭，避免冷场时突然打扰群友</small></div></div>
+              <div><strong>允许向 QQ 主动发话（含私聊与群聊）</strong><div><small>建议关闭，避免冷场时突然打扰好友或群友</small></div></div>
               ${toggleSwitchHtml("auto-qq", Boolean(autoCfg.allow_qq_proactive))}
             </div>
             <div class="setting-row">
-              <div><strong>夜间安静时段不主动发消息</strong><div><small>休息时段只看内容和复盘，不往 QQ 主动发话</small></div></div>
+              <div><strong>夜间安静时段不主动发消息</strong><div><small>休息时段只浏览内容或离线反刍，不主动发消息</small></div></div>
               ${toggleSwitchHtml("auto-quiet", Boolean(autoCfg.respect_quiet_hours !== false))}
             </div>
             <div class="form-grid" style="margin-top:10px">
               <label class="field"><span>平均活动间隔 (秒)</span><input id="auto-interval" type="number" value="${autoCfg.proactive_interval_sec ?? 420}" /></label>
               <label class="field"><span>自主浏览倾向 (0~1)</span><input id="auto-exp-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.explore_prob ?? 0.5}" /></label>
-              <label class="field"><span>复盘反思倾向 (0~1)</span><input id="auto-evo-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.self_evolution_prob ?? 0.35}" /></label>
               <label class="field"><span>主动搭话倾向 (0~1)</span><input id="auto-chat-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.proactive_chat_prob ?? 0.45}" /></label>
             </div>
-            <small class="muted" style="display:block;margin-top:8px">各场景思考强度已统一放到「模型与设置 → 模型与回复 → 模型分工与节奏」。</small>
+            <small class="muted" style="display:block;margin-top:8px">证据复盘由「复盘最近对话」或睡眠整合触发，不参与随机活动权重。</small>
+            <small class="muted" style="display:block;margin-top:4px">可设置的思考强度在「模型与设置 → 模型与回复 → 模型分工与节奏」；日记压缩固定低档，人格/自我认知审校固定关闭、成长提案审校跟随模型默认。</small>
             <div class="row" style="margin-top:14px">
               <button class="btn small" id="auto-run-explore">立即逛逛</button>
-              <button class="btn small" id="auto-run-incubate">整理想法</button>
+              <button class="btn small" id="auto-run-incubate">反刍群聊余温</button>
               <button class="btn small primary" id="auto-run-reflect">复盘最近对话</button>
               <button class="btn small" id="auto-run-auto">随机活动一次</button>
             </div>
@@ -540,7 +540,7 @@ export async function renderBrain(root, ctx) {
 
         <div class="panel">
           <div class="panel-header">
-            <div><h2>待办想法</h2><small>机器人记下来以后想查或想跟进的事，私聊和群聊彼此隔离</small></div>
+            <div><h2>待办想法</h2><small>机器人记下来以后想查或想跟进的事；可绑定到指定会话，留空为全局，供自主活动可见</small></div>
           </div>
           <div class="panel-body">
             <div class="stack" style="margin-bottom:10px">
@@ -601,7 +601,6 @@ export async function renderBrain(root, ctx) {
         respect_quiet_hours: $("auto-quiet").checked,
         proactive_interval_sec: Math.max(90, _num("auto-interval", 420)),
         explore_prob: Math.max(0, Math.min(1, _num("auto-exp-prob", 0))),
-        self_evolution_prob: Math.max(0, Math.min(1, _num("auto-evo-prob", 0))),
         proactive_chat_prob: Math.max(0, Math.min(1, _num("auto-chat-prob", 0))),
       };
       const res = await api("/api/config/app", { method: "PUT", body: JSON.stringify(next) });

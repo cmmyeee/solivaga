@@ -24,7 +24,6 @@ from .prompt_static import (
     render_self_existence_block,
     resolve_planner_model_name,
     self_days_online_hint,
-    v1_memory_enabled,
 )
 from .prompt_types import PromptRuntimeEnv, TurnPromptInput
 
@@ -73,9 +72,6 @@ class PromptBuilder:
 
     def _render_self_existence_block(self) -> str:
         return render_self_existence_block(self.config, self.self_timeline)
-
-    def _v1_memory_enabled(self) -> bool:
-        return v1_memory_enabled(self.config)
 
     def build_planner_messages(
         self,

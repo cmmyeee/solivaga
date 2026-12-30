@@ -99,7 +99,7 @@ export async function renderMCPHub(root) {
           </div>
           <div class="row" style="grid-column:1/-1;gap:16px;flex-wrap:wrap">
             ${toggleSwitchHtml("mcpm-en", existing ? Boolean(existing.enabled) : true, "保存后立即连接")}
-            ${toggleSwitchHtml("mcpm-def", existing ? Boolean(existing.deferred) : true, "按需展开 schema（保 KV-Cache）")}
+            ${toggleSwitchHtml("mcpm-def", existing ? Boolean(existing.deferred) : true, "按需展开 schema（减少常态 token）")}
             ${toggleSwitchHtml("mcpm-ro", existing ? Boolean(existing.read_only) : false, "只读安全工具")}
           </div>
         </div>

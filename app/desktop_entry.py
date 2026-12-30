@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from contextlib import asynccontextmanager
 import json
 import logging
@@ -8,7 +9,7 @@ from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import sys
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 import uvicorn
 from fastapi import FastAPI
@@ -57,6 +58,44 @@ def _ensure_bootstrap_dirs(data_dir: Path, code_dir: Path) -> None:
                 dst_tpl.write_bytes(src_tpl.read_bytes())
             except OSError:
                 pass
+    try:
+        from app.plugins.bundled_seed import seed_bundled_plugins
+
+        seed_bundled_plugins(code_dir, data_dir / "plugins")
+    except OSError:
+        # Sample plugins are optional; never prevent first-run bootstrap from completing.
+        pass
+
+
+logger = logging.getLogger("soulflow.desktop")
+
+
+def _install_proactor_disconnect_filter(loop: Any) -> None:
+    prev_handler = loop.get_exception_handler()
+
+    def _filtered_exception_handler(loop_obj: Any, context: Any) -> None:
+        ctx = context if isinstance(context, dict) else {}
+        exc = ctx.get("exception")
+        is_windows_disconnect = (
+            isinstance(exc, ConnectionResetError) and getattr(exc, "winerror", None) == 10054
+        ) or (
+            isinstance(exc, ConnectionAbortedError) and getattr(exc, "winerror", None) == 10053
+        )
+        handle_text = str(ctx.get("handle") or "")
+        message_text = str(ctx.get("message") or "")
+        is_proactor_pipe = (
+            "_ProactorBasePipeTransport._call_connection_lost" in handle_text
+            or "_ProactorBasePipeTransport" in message_text
+        )
+        if is_windows_disconnect and is_proactor_pipe:
+            logger.debug("Suppressed Windows Proactor pipe disconnect: %s", type(exc).__name__)
+            return
+        if prev_handler is not None:
+            prev_handler(loop_obj, context)
+        else:
+            loop_obj.default_exception_handler(context)
+
+    loop.set_exception_handler(_filtered_exception_handler)
 
 
 def build_desktop_app() -> FastAPI:
@@ -67,6 +106,7 @@ def build_desktop_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app_inst: FastAPI) -> AsyncIterator[None]:
+        _install_proactor_disconnect_filter(asyncio.get_running_loop())
         await runtime.start()
         try:
             yield

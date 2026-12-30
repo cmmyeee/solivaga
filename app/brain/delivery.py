@@ -11,7 +11,7 @@ import json
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from app.guard.rate_limiter import RateLimiter
@@ -54,6 +54,7 @@ class DeliveryContext:
     _record_trace: Callable[..., Awaitable[Any]]
     _emit: Callable[..., Awaitable[Any]]
     _log: Callable[[str, str], None]
+    react_handlers: dict[str, Any] = field(default_factory=dict)
 
     @staticmethod
     def _get_stream_lock(pool: dict[str, asyncio.Lock], stream_id: str) -> asyncio.Lock:
@@ -216,7 +217,10 @@ async def deliver_plans(
         chosen_meme = None
         if memes_enabled and dctx.meme_vault is not None:
             explicit_meme = bool(cur_plan.meme_id or cur_plan.meme_query or cur_plan.meme_only)
-            if explicit_meme or (plan_idx == 0 and dctx.meme_vault.can_auto_attach()):
+            react_only_plan = bool(
+                getattr(cur_plan, "reaction_emoji", None) and not cur_plan.bubbles and not cur_plan.meme_only
+            )
+            if explicit_meme or (plan_idx == 0 and not react_only_plan and dctx.meme_vault.can_auto_attach()):
                 chosen_meme = dctx.meme_vault.pick_for_reply(
                     meme_id=cur_plan.meme_id,
                     meme_query=cur_plan.meme_query,
@@ -231,6 +235,24 @@ async def deliver_plans(
             or str(cur_plan.reply_to_msg_id) == str(focus_msg_id)
         )
         plan_preset_focus_ids = planner_focus_ids if (planner_focus_ids is not None and same_focus_target) else None
+
+        # Layer 1: `[react:...]` attaches an emoji reaction; it may be the only output of a plan.
+        plan_reacted = False
+        plan_sent_msg = False
+        react_emoji = str(getattr(cur_plan, "reaction_emoji", "") or "").strip()
+        react_handler = (getattr(dctx, "react_handlers", None) or {}).get(stream.platform)
+        if react_emoji and react_handler is not None:
+            react_target = str(getattr(cur_plan, "reaction_msg_id", "") or focus_msg_id or "").strip()
+            if react_target:
+                try:
+                    react_res = await react_handler(stream_id, react_target, react_emoji)
+                except Exception as exc:
+                    dctx._log("debug", f"贴表情回应失败（忽略）：{type(exc).__name__}")
+                    react_res = False
+                if react_res is not False:
+                    plan_reacted = True
+                    # Trace/UI marker only; never written into raw_messages as fake chat text.
+                    delivered_texts.append(f"[react:{react_emoji}]")
 
         bubbles: list[str] = []
         max_b = (
@@ -285,7 +307,7 @@ async def deliver_plans(
             text = _strip_ai_corner_brackets(raw_text) if stream.platform != "web" else raw_text
             if idx > 0 and stream.platform != "web":
                 await asyncio.sleep(RateLimiter.jitter_delay_sec(g.split_delay_min_ms, g.split_delay_max_ms))
-            if delivered_texts:
+            if idx > 0:
                 halted_reason = _followup_block()
                 if halted_reason:
                     break
@@ -315,6 +337,8 @@ async def deliver_plans(
                 receipt = await handler(stream_id, text, reply_id or "", **extra_kw)
 
             if not receipt.ok:
+                if plan_reacted and not plan_sent_msg:
+                    dctx.guard.record_sent(stream_id, stream.platform)
                 err_detail = str(receipt.error or "").strip() or "delivery_failed"
                 await dctx._record_trace(
                     trace_id=trace_id,
@@ -331,6 +355,7 @@ async def deliver_plans(
 
             saved_text = f"@{mention_label} {text}" if (idx == 0 and mention_uid and mention_label) else text
             delivered_texts.append(saved_text)
+            plan_sent_msg = True
             dctx.guard.record_sent(stream_id, stream.platform)
             # 合并本轮自动聚焦的图 + Planner 主动调用 vision_read 看过的图，供下一轮路由器打标「★我上一轮刚看过」
             turn_focused = list(plan_preset_focus_ids or [])
@@ -339,18 +364,24 @@ async def deliver_plans(
                     v_iid = str((tc.get("args") or {}).get("image_id") or "").strip()
                     if v_iid and v_iid not in turn_focused:
                         turn_focused.append(v_iid)
-            self_meta = {"focused_imgs": turn_focused} if turn_focused else None
+            self_meta: dict[str, Any] = {}
+            if turn_focused:
+                self_meta["focused_imgs"] = turn_focused
+            if reply_id:
+                self_meta["reply_to_msg_id"] = str(reply_id)
             self_ev = await dctx._record_self_message(
                 stream,
                 saved_text,
                 msg_id=receipt.message_id,
                 emit_text=text,
-                raw_meta=self_meta,
+                raw_meta=(self_meta or None),
             )
             if delivered_msg_ids_out is not None and getattr(self_ev, "msg_id", ""):
                 delivered_msg_ids_out.append(str(self_ev.msg_id))
 
         if halted_reason:
+            if plan_reacted and not plan_sent_msg:
+                dctx.guard.record_sent(stream_id, stream.platform)
             break
 
         if chosen_meme is not None and meme_handler is not None and dctx.meme_vault is not None:
@@ -359,15 +390,18 @@ async def deliver_plans(
                 raw_bytes, rec = loaded
                 if bubbles and stream.platform != "web":
                     await asyncio.sleep(RateLimiter.jitter_delay_sec(g.split_delay_min_ms, g.split_delay_max_ms))
-                if delivered_texts:
+                if plan_sent_msg:
                     halted_reason = _followup_block()
                     if halted_reason:
+                        if plan_reacted and not plan_sent_msg:
+                            dctx.guard.record_sent(stream_id, stream.platform)
                         break
+                m_reply_id = (cur_plan.reply_to_msg_id or "") if not bubbles else ""
                 m_receipt = await meme_handler(
                     stream_id,
                     raw_bytes,
                     mime=rec.mime,
-                    reply_to_msg_id=(cur_plan.reply_to_msg_id or "") if not bubbles else "",
+                    reply_to_msg_id=m_reply_id,
                     summary=rec.description[:20],
                 )
                 if m_receipt.ok:
@@ -382,18 +416,26 @@ async def deliver_plans(
                     )[:64]
                     meme_txt = f"[表情包:{_m_note}]"
                     delivered_texts.append(meme_txt)
+                    plan_sent_msg = True
                     dctx.guard.record_sent(stream_id, stream.platform)
+                    meme_meta: dict[str, Any] = {"meme_id": rec.meme_id, "media_url": media_url}
+                    if m_reply_id:
+                        meme_meta["reply_to_msg_id"] = str(m_reply_id)
                     meme_ev = await dctx._record_self_message(
                         stream,
                         meme_txt,
                         msg_id=m_receipt.message_id or f"self_meme_{uuid.uuid4().hex[:10]}",
-                        raw_meta={"meme_id": rec.meme_id, "media_url": media_url},
+                        raw_meta=meme_meta,
                         extra_emit={"meme_id": rec.meme_id, "media_url": media_url},
                     )
                     if delivered_msg_ids_out is not None and getattr(meme_ev, "msg_id", ""):
                         delivered_msg_ids_out.append(str(meme_ev.msg_id))
         elif dctx.meme_vault is not None:
             dctx.meme_vault.note_turn_without_meme()
+
+        # Reaction-only plan still records one outbound event for rate limiting.
+        if plan_reacted and not plan_sent_msg:
+            dctx.guard.record_sent(stream_id, stream.platform)
 
     if halted_reason:
         await dctx._record_trace(
@@ -438,4 +480,3 @@ async def deliver_meme_direct(dctx, stream_id: str, meme_id: str) -> dict[str, A
             extra_emit={"meme_id": rec.meme_id, "media_url": media_url},
         )
         return {"ok": True, "message_id": ev.msg_id, "media_url": media_url}
-

@@ -24,6 +24,7 @@ class LLMToolCall:
     name: str
     arguments: dict[str, Any]
     raw_arguments: str = ""
+    args_parse_error: str = ""
 
 
 # 中继在 length 截断时可能把思考过程原样塞进 content，CoT 会一路漏到聊天里。
@@ -628,19 +629,26 @@ class LLMGateway:
             if not isinstance(tc, dict):
                 continue
             fn = tc.get("function") or {}
-            raw_args = str(fn.get("arguments") or "{}")
-            try:
-                args_obj = json.loads(raw_args)
-                if not isinstance(args_obj, dict):
-                    args_obj = {}
-            except Exception:
+            raw_args = str(fn.get("arguments") or "")
+            parse_err = ""
+            if not raw_args.strip():
                 args_obj = {}
+            else:
+                try:
+                    args_obj = json.loads(raw_args)
+                    if not isinstance(args_obj, dict):
+                        args_obj = {}
+                        parse_err = "arguments 必须是 JSON 对象"
+                except Exception as exc:
+                    args_obj = {}
+                    parse_err = f"{type(exc).__name__}: {str(exc)[:100]}"
             parsed_tools.append(
                 LLMToolCall(
                     id=str(tc.get("id") or f"call_{len(parsed_tools)}"),
                     name=str(fn.get("name") or ""),
                     arguments=args_obj,
                     raw_arguments=raw_args,
+                    args_parse_error=parse_err,
                 )
             )
 

@@ -18,7 +18,8 @@ from fastapi import WebSocket
 
 from app.adapters.qq_onebot.cache import OneBotLazyCache
 from app.adapters.qq_onebot.media import OneBotMediaParser, _format_human_size
-from app.adapters.qq_onebot.qq_faces import format_qq_face, text_to_onebot_segments
+from app.adapters.qq_onebot.qq_faces import format_qq_face, resolve_qq_face_id, text_to_onebot_segments
+from app.adapters.qq_onebot import media_outbound as _media_outbound
 from app.config import ConfigManager, mask_account
 from app.guard.content_firewall import ContentFirewall
 from app.guard.risk_breaker import RiskBreaker
@@ -40,6 +41,61 @@ def _clean_label(val: Any, max_len: int = 40) -> str:
     if not isinstance(val, str):
         return ""
     return re.sub(r"\s+", " ", _CLEAN_LABEL_RE.sub(" ", val)).strip()[:max_len]
+
+
+_MEDIA_MAX_BYTES = _media_outbound._MEDIA_MAX_BYTES
+_MEDIA_EXTENSIONS = _media_outbound._MEDIA_EXTENSIONS
+_MEDIA_ENGINE_KINDS = _media_outbound._MEDIA_ENGINE_KINDS
+_EXECUTABLE_FILE_MAGIC = _media_outbound._EXECUTABLE_FILE_MAGIC
+_media_name_and_ext = _media_outbound._media_name_and_ext
+_safe_media_display_name = _media_outbound._safe_media_display_name
+_inspect_image_ext = _media_outbound._inspect_image_ext
+_sniff_media_ext = _media_outbound._sniff_media_ext
+_validate_media_payload = _media_outbound._validate_media_payload
+
+
+_VOICE_PLACEHOLDER_RE = re.compile(r"\[语音([·\s]?)([^\]|]*)\]")
+
+
+def _has_record_segment(raw_msg: Any, raw_str: str) -> bool:
+    if isinstance(raw_msg, list):
+        for seg in raw_msg:
+            if isinstance(seg, dict) and str(seg.get("type") or "").lower() == "record":
+                return True
+    if isinstance(raw_msg, str) and "[CQ:record" in raw_msg:
+        return True
+    if raw_str and "[CQ:record" in raw_str:
+        return True
+    return False
+
+
+def _inject_voice_transcript(content_text: str, transcript: str) -> str:
+    """Upgrade the first [语音...] placeholder with an inline transcript; keep its separator/seconds."""
+    txt = str(content_text or "")
+    body = str(transcript or "").strip()
+    if not txt or not body:
+        return txt
+    m = _VOICE_PLACEHOLDER_RE.search(txt)
+    if not m:
+        return txt
+    sep = m.group(1) or ""
+    inner = (m.group(2) or "").strip()
+    tag = f"[语音{sep}{inner}|转写: {body}]"
+    return txt[: m.start()] + tag + txt[m.end():]
+
+
+def _mood_to_online_status(mood_label: str, quiet_sleeping: bool) -> tuple[str, str]:
+    m = str(mood_label or "")
+    sleep_face = resolve_qq_face_id("睡") or "8"
+    happy_face = resolve_qq_face_id("呲牙") or "13"
+    chill_face = resolve_qq_face_id("摸鱼") or "285"
+    if quiet_sleeping or any(k in m for k in ("困", "睡", "累", "倦")):
+        return "睡大觉", sleep_face
+    if any(k in m for k in ("开心", "高兴", "快乐", "愉快", "兴奋", "笑")):
+        return "开心", happy_face
+    if any(k in m for k in ("安静", "平静", "发呆", "放空", "低落", "难过", "烦")):
+        return "安静发呆", chill_face
+    return "摸鱼中", chill_face
 
 
 class QQOneBotAdapter:
@@ -150,6 +206,14 @@ class QQOneBotAdapter:
         self._ob_boot_key: str = ""
         self._use_ephemeral_ids: bool = False
         self._backend_app_name: str = ""
+        # Layer 0 automation debounce / cooldown state
+        self._typing_last: dict[str, float] = {}
+        self._typing_fail: dict[str, int] = {}
+        self._typing_unsupported: set[str] = set()
+        self._last_online_wording: str = ""
+        self._last_online_status_ts: float = 0.0
+        self._online_status_fail: int = 0
+        self._online_status_unsupported: bool = False
 
     def _should_namespace_msg_id(self) -> bool:
         if self._use_ephemeral_ids:
@@ -191,9 +255,9 @@ class QQOneBotAdapter:
         if not s:
             return ""
         bare = s[3:] if s.startswith("ob_") else s
-        if re.fullmatch(r"n[0-9a-f]{6}_\d+", bare):
+        if re.fullmatch(r"n[0-9a-f]{6}_-?\d+", bare):
             return f"ob_{bare}"
-        if self._should_namespace_msg_id() and bare.isdigit():
+        if self._should_namespace_msg_id() and re.fullmatch(r"-?\d+", bare):
             return f"ob_{self._ob_session_tag}_{bare}"
         return f"ob_{bare}"
 
@@ -205,12 +269,12 @@ class QQOneBotAdapter:
         bare = s[3:] if s.startswith("ob_") else s
         if bare.startswith(("poke_", "self_", "manual_", "recall_", "notice_")):
             return None
-        m = re.fullmatch(r"(n[0-9a-f]{6})_(\d+)", bare)
+        m = re.fullmatch(r"(n[0-9a-f]{6})_(-?\d+)", bare)
         if m:
             # Session-namespaced Napuketto ID: ONLY valid within the exact same boot session.
             return m.group(2) if m.group(1) == self._ob_session_tag else None
-        if bare.isdigit():
-            if self._should_namespace_msg_id() and int(bare) < 10_000_000:
+        if re.fullmatch(r"-?\d+", bare):
+            if self._should_namespace_msg_id() and 0 <= int(bare) < 10_000_000:
                 # Un-namespaced small monotonic ID from before restart/upgrade -> do not send stale wire ID.
                 return None
             return bare
@@ -218,6 +282,101 @@ class QQOneBotAdapter:
 
     def friend_name(self, user_id: str) -> str:
         return self.cache.friend_name(user_id)
+
+    async def notify_private_typing(self, user_id: str) -> None:
+        """Layer 0-B: best-effort private "typing" indicator with 10s per-chat debounce."""
+        if not self.online:
+            return
+        if not bool(getattr(self.config.app.onebot, "private_input_status", True)):
+            return
+        uid = str(user_id or "").strip()
+        if not uid.isdigit() or uid in self._typing_unsupported:
+            return
+        now = time.time()
+        if now - float(self._typing_last.get(uid, 0.0) or 0.0) < 10.0:
+            return
+        self._typing_last[uid] = now
+        try:
+            await asyncio.wait_for(
+                self.request("set_input_status", {"user_id": int(uid), "event_type": 1}),
+                timeout=2.0,
+            )
+            self._typing_fail.pop(uid, None)
+        except Exception as exc:
+            err_s = str(exc)
+            transient = (
+                isinstance(exc, asyncio.TimeoutError)
+                or not self.online
+                or any(tok in err_s for tok in ("未连接", "断开", "队列已满", "尚未连接"))
+            )
+            if not transient:
+                self._typing_fail[uid] = self._typing_fail.get(uid, 0) + 1
+                if self._typing_fail[uid] >= 2:
+                    self._typing_unsupported.add(uid)
+            self._log("debug", f"私聊输入状态同步失败（忽略）：{type(exc).__name__}")
+
+    async def send_private_typing(self, user_id: str) -> None:
+        """Alias kept for callers that prefer the action-style name."""
+        await self.notify_private_typing(user_id)
+
+    async def sync_mood_online_status(self, mood_label: str, *, quiet_sleeping: bool = False) -> bool:
+        """Layer 0-C: low-frequency custom online status synced with mood/schedule."""
+        if not self.online:
+            return False
+        if not bool(getattr(self.config.app.onebot, "sync_online_status", True)):
+            return False
+        if self._online_status_unsupported:
+            return False
+        wording, face_id = _mood_to_online_status(mood_label, quiet_sleeping)
+        if not wording:
+            return False
+        if wording == self._last_online_wording:
+            return False
+        now = time.time()
+        if self._last_online_status_ts > 0 and now - self._last_online_status_ts < 900.0:
+            return False
+        try:
+            await self.request(
+                "set_diy_online_status",
+                {"wording": wording, "face_id": str(face_id), "face_type": "1"},
+            )
+            self._last_online_status_ts = now
+            self._last_online_wording = wording
+            self._online_status_fail = 0
+            return True
+        except Exception as exc:
+            err_s = str(exc)
+            transient = (
+                isinstance(exc, asyncio.TimeoutError)
+                or not self.online
+                or any(tok in err_s for tok in ("未连接", "断开", "队列已满", "尚未连接"))
+            )
+            if not transient:
+                self._online_status_fail += 1
+                if self._online_status_fail >= 2 or "unsupported" in err_s.lower() or "retcode=1404" in err_s.lower():
+                    self._online_status_unsupported = True
+                    self._log("debug", f"同步在线状态失败（已停止重试）：{type(exc).__name__}")
+                else:
+                    self._log("debug", f"同步在线状态失败（稍后可重试）：{type(exc).__name__}")
+            return False
+
+    async def react_message(self, stream_id: str, msg_id: str, emoji_name: str) -> bool:
+        """Layer 1: attach a QQ face reaction to a message (set_msg_emoji_like)."""
+        if not self.online:
+            return False
+        wire = self.extract_onebot_wire_id(str(msg_id or ""))
+        eid = resolve_qq_face_id(str(emoji_name or ""))
+        if not wire or not eid:
+            return False
+        try:
+            await self.request(
+                "set_msg_emoji_like",
+                {"message_id": int(wire), "emoji_id": str(eid), "emoji_type": "1", "set": True},
+            )
+            return True
+        except Exception as exc:
+            self._log("debug", f"贴表情回应失败（忽略）：{type(exc).__name__}")
+            return False
 
     def _log(self, level: str, msg: str) -> None:
         if self.on_log is not None:
@@ -1046,6 +1205,30 @@ class QQOneBotAdapter:
                     note_str = " ".join(img_notes)
                     content_text = f"{content_text} {note_str}".strip() if content_text else note_str
 
+            # Layer 0-A: inbound voice -> auto transcript via fetch_ptt_text (never blocks ingress).
+            if bool(getattr(ob, "voice_ptt_enabled", True)) and _has_record_segment(raw_msg, raw_str):
+                _wire_voice_mid = ""
+                _raw_voice_mid = payload.get("message_id")
+                _raw_voice_str = str(_raw_voice_mid).strip() if _raw_voice_mid is not None else ""
+                if _raw_voice_str and re.fullmatch(r"-?\d+", _raw_voice_str):
+                    _wire_voice_mid = _raw_voice_str
+                if _wire_voice_mid:
+                    try:
+                        _ptt_res = await asyncio.wait_for(
+                            self.request("fetch_ptt_text", {"message_id": int(_wire_voice_mid)}),
+                            timeout=4.0,
+                        )
+                        _ptt_txt = ""
+                        if isinstance(_ptt_res, dict):
+                            _ptt_txt = str(_ptt_res.get("text") or "").strip()
+                        if _ptt_txt:
+                            _ptt_txt = self.firewall.sanitize_text(_ptt_txt).strip()[:200]
+                            if _ptt_txt:
+                                content_text = _inject_voice_transcript(content_text, _ptt_txt)
+                    except Exception:
+                        # Timeout / unsupported backend: silently keep the original placeholder.
+                        pass
+
             if not content_text:
                 self._log("warn", f"入站消息正文为空已忽略 ({stream_id} msg={msg_id})")
                 return
@@ -1534,41 +1717,10 @@ class QQOneBotAdapter:
 
     @staticmethod
     def _sniff_image_ext(image_bytes: bytes, mime: str) -> str:
-        if image_bytes.startswith((b"GIF87a", b"GIF89a")):
-            return "gif"
-        if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-            return "png"
-        if image_bytes.startswith(b"\xff\xd8\xff"):
-            return "jpg"
-        if len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
-            return "webp"
-        low = str(mime or "").lower()
-        if "gif" in low:
-            return "gif"
-        if "jpeg" in low or "jpg" in low:
-            return "jpg"
-        if "webp" in low:
-            return "webp"
-        return "png"
+        return _media_outbound.sniff_image_ext(image_bytes, mime)
 
     def _stage_local_meme_file(self, image_bytes: bytes, ext: str) -> str | None:
-        ws_url = str(self.config.app.onebot.ws_url or "").lower()
-        if not any(host in ws_url for host in ("127.0.0.1", "localhost", "::1")):
-            return None
-        try:
-            out_dir = (self.config.data_dir / "memes" / "_outbound").resolve()
-            out_dir.mkdir(parents=True, exist_ok=True)
-            now = time.time()
-            for old in out_dir.iterdir():
-                if old.is_file() and (now - old.stat().st_mtime) > 120.0:
-                    old.unlink(missing_ok=True)
-            target = out_dir / f"meme_{int(now * 1000)}_{len(image_bytes)}.{ext}"
-            target.write_bytes(image_bytes)
-            # Anchor onebot.cjs checks `src.startsWith('file://') ? src.slice(7) : src`,
-            # so `file://D:/...` keeps both the valid Windows path and `.gif` extension.
-            return f"file://{target.as_posix()}"
-        except Exception:
-            return None
+        return _media_outbound.stage_local_meme_file(self, image_bytes, ext)
 
     async def send_meme(
         self,
@@ -1579,56 +1731,37 @@ class QQOneBotAdapter:
         reply_to_msg_id: str = "",
         summary: str = "",
     ) -> DeliveryReceipt:
-        if not self.online:
-            return DeliveryReceipt(ok=False, error="QQ OneBot 未在线")
-        ext = self._sniff_image_ext(image_bytes, mime)
-        # Anchor's onebot.cjs writes base64:// with .png extension, so Anchor needs a staged .gif path;
-        # Napuketto and standard external OneBot v11 implementations decode GIF magic bytes directly from base64://.
-        use_staged_gif = ext == "gif" and str(getattr(self.config.app.onebot, "engine_mode", "anchor") or "anchor") == "anchor"
-        staged_file = self._stage_local_meme_file(image_bytes, ext) if use_staged_gif else None
-        if staged_file:
-            file_arg = staged_file
-        else:
-            b64 = base64.b64encode(image_bytes).decode("ascii")
-            file_arg = f"base64://{b64}"
-        segments: list[dict[str, Any]] = []
-        wire_rid = self.extract_onebot_wire_id(reply_to_msg_id)
-        if wire_rid:
-            segments.append({"type": "reply", "data": {"id": wire_rid}})
-        seg_data: dict[str, Any] = {"file": file_arg, "sub_type": 1}
-        if summary:
-            seg_data["summary"] = summary[:20]
-        segments.append({"type": "image", "data": seg_data})
+        return await _media_outbound.send_meme(
+            self,
+            stream_id,
+            image_bytes,
+            mime=mime,
+            reply_to_msg_id=reply_to_msg_id,
+            summary=summary,
+        )
 
-        async def _dispatch_meme(segs: list[dict[str, Any]]) -> Any:
-            if stream_id.startswith("qq:group:"):
-                gid = stream_id.split("qq:group:", 1)[1]
-                return await self.request("send_group_msg", {"group_id": int(gid) if gid.isdigit() else gid, "message": segs})
-            uid = stream_id.split("qq:private:", 1)[1] if stream_id.startswith("qq:private:") else stream_id
-            return await self.request("send_private_msg", {"user_id": int(uid) if uid.isdigit() else uid, "message": segs})
+    def _stage_local_media_file(self, media_bytes: bytes, ext: str) -> str | None:
+        return _media_outbound.stage_local_media_file(self, media_bytes, ext)
 
-        async with self._send_lock:
-            await self._pace_outbound()
-            try:
-                try:
-                    res = await _dispatch_meme(segments)
-                except Exception as first_exc:
-                    err_s = str(first_exc)
-                    can_retry = (
-                        bool(segments and segments[0].get("type") == "reply")
-                        and not self.risk_breaker.is_tripped()
-                        and not isinstance(first_exc, asyncio.TimeoutError)
-                        and not any(tok in err_s for tok in ("未连接", "断开", "队列已满", "尚未连接"))
-                    )
-                    if can_retry:
-                        res = await _dispatch_meme(segments[1:])
-                    else:
-                        raise
-                mid = str((res or {}).get("message_id") or "")
-                if not mid or mid == "0":
-                    # 与 send_message 对齐：协议端没回有效 message_id = 状态不确定，不能当成功，
-                    # 否则会为一条没发出去的表情包写 SELF 消息并清未读。
-                    return DeliveryReceipt(ok=False, error="协议端未返回有效消息 ID（状态不确定）")
-                return DeliveryReceipt(ok=True, message_id=self.format_onebot_msg_id(mid))
-            except Exception as exc:
-                return DeliveryReceipt(ok=False, error=self._format_exc_error(exc))
+    async def send_media(
+        self,
+        stream_id: str,
+        media_bytes: bytes,
+        *,
+        kind: str = "image",
+        filename: str = "",
+        mime: str = "",
+        reply_to_msg_id: str = "",
+        summary: str = "",
+    ) -> DeliveryReceipt:
+        """Send rich media through the engine-specific OneBot capability matrix."""
+        return await _media_outbound.send_media(
+            self,
+            stream_id,
+            media_bytes,
+            kind=kind,
+            filename=filename,
+            mime=mime,
+            reply_to_msg_id=reply_to_msg_id,
+            summary=summary,
+        )

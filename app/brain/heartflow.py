@@ -94,6 +94,7 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
         guard: DeliveryGuard,
         send_handlers: dict[str, SendHandler],
         meme_handlers: dict[str, MemeSendHandler] | None = None,
+        react_handlers: dict[str, Any] | None = None,
         meme_vault: Any = None,
         memewiki: Any = None,
         intentions: Any = None,
@@ -122,6 +123,7 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
         self.guard = guard
         self.send_handlers = send_handlers
         self.meme_handlers = meme_handlers or {}
+        self.react_handlers = react_handlers or {}
         self.channel_manager = channel_manager
         self.proposal_store = proposal_store
         self.skill_store = skill_store
@@ -193,6 +195,7 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
             channel_manager=self.channel_manager,
             send_handlers=self.send_handlers,
             meme_handlers=self.meme_handlers,
+            react_handlers=self.react_handlers,
             meme_vault=self.meme_vault,
             _stream_send_locks=self._stream_send_locks,
             _record_trace=self._record_trace,
@@ -229,6 +232,39 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                 self.on_log(level, "heartflow", message)
             except Exception as exc:
                 logger.debug("on_log 回调失败：%s", type(exc).__name__)
+
+    def _qq_adapter_ref(self) -> Any:
+        for pool in (getattr(self, "react_handlers", None) or {}, getattr(self, "send_handlers", None) or {}):
+            fn = pool.get("qq")
+            adapter = getattr(fn, "__self__", None) if fn is not None else None
+            if adapter is not None:
+                return adapter
+        return None
+
+    def _trigger_online_status_sync(self) -> None:
+        """Layer 0-C: non-blocking low-frequency QQ online-status sync from current mood/quiet state."""
+        adapter = self._qq_adapter_ref()
+        fn = getattr(adapter, "sync_mood_online_status", None)
+        if not callable(fn):
+            return
+        state = getattr(self.self_core, "state", None)
+        mood_label = str(getattr(state, "mood_label", "") or "")
+        quiet = False
+        try:
+            from app.guard.quiet_hours import is_quiet_hour
+
+            g = self.config.app.guard
+            quiet = bool(g.quiet_hours_enabled and is_quiet_hour(g.quiet_start_hour, g.quiet_end_hour))
+        except Exception:
+            quiet = False
+        try:
+            task = asyncio.create_task(fn(mood_label, quiet_sleeping=quiet))
+            bg = getattr(self, "_bg_tasks", None)
+            if isinstance(bg, set):
+                bg.add(task)
+                task.add_done_callback(bg.discard)
+        except Exception as exc:
+            self._log("debug", f"在线状态同步触发失败：{type(exc).__name__}")
 
     def _count_bot_exchange_turns(
         self,
@@ -469,6 +505,7 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
         if is_direct:
             self._urgent_Waiters += 1
         self._active_chat_turns += 1
+        ctx: ToolContext | None = None
         try:
             async with self._get_stream_lock(self._stream_turn_locks, stream_id):
                 stream = await self.streams.get_stream(stream_id)
@@ -617,6 +654,12 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                             if getattr(self, "image_cache", None) is not None and hasattr(self.image_cache, "summary_for")
                             else None
                         ),
+                        delta_recalled_count=(
+                            len(planner_mem_out.get("ids") or [])
+                            if hot_meta_out.get("is_hot_delta")
+                            else 0
+                        ),
+                        memewiki_title=str(hot_meta_out.get("memewiki_title") or ""),
                     )
 
                 async def _apply_mood_now() -> None:
@@ -628,6 +671,7 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                             source="chat",
                         )
                     await self._emit("self_state_updated", self.self_core.state.model_dump())
+                    self._trigger_online_status_sync()
 
                 locked_res = await self._post_planner_locked(
                     stream_id, stream=stream, trace_id=trace_id, trigger_type=trigger_type,
@@ -673,6 +717,11 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                     recalled_memories=list(getattr(recall_bundle, "memories", None) or ()),
                 )
         finally:
+            if ctx is not None and ctx.media_sent_in_turn > 0:
+                try:
+                    self.guard.mark_cooldown(ctx.stream_id, ctx.platform)
+                except Exception as exc:
+                    self._log("debug", f"回合媒体冷却补记失败：{type(exc).__name__}")
             self._active_chat_turns = max(0, self._active_chat_turns - 1)
             if is_direct:
                 self._urgent_Waiters = max(0, self._urgent_Waiters - 1)

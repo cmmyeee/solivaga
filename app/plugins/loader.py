@@ -16,7 +16,9 @@ SDK v2 capabilities exposed on ``api`` inside ``setup(api)``:
   - ``api.emit_incoming_event(...)`` Feed incoming messages from custom channels into SoulFlow's main brain
   - ``api.on_message(...)``         Subscribe to incoming platform messages (read-only advisory hook)
   - ``api.get_config()`` / ``api.save_config(...)``  Atomic per-plugin JSON configuration
-  - ``api.llm_chat(...)`` / ``api.http_client(...)`` / ``api.list_streams()`` / ``api.send_message(...)``
+  - ``api.llm_chat(...)`` / ``api.http_client(...)`` / ``api.validate_public_url(...)``
+  - ``api.fetch_public_url(...)`` (DNS/SSRF-safe, bounded streaming + redirect revalidation)
+  - ``api.list_streams()`` / ``api.send_message(...)`` / ``api.send_media(...)``
 """
 
 from __future__ import annotations
@@ -26,20 +28,34 @@ from dataclasses import dataclass, field
 import importlib.util
 import inspect
 import json
+import math
+import os
 from pathlib import Path
 import re
 import sys
 import time
 import traceback
 from types import ModuleType
+from types import MappingProxyType
 from typing import Any, Awaitable, Callable
 import uuid
+from collections.abc import Iterable
 
 from app.channels.base import ChannelAdapter
 from app.config import _atomic_write_text
 from app.net import async_client
 from app.schemas import UnifiedMessageEvent
-from .registry import ToolContext, ToolHandler, ToolRegistry, ToolSpec
+from .registry import ToolContext, ToolHandler, ToolRegistry, ToolSpec, get_current_tool_context
+from . import safe_http
+from .text_safety import sanitize_untrusted_inline
+from .zip_install import (
+    ZIP_MAX_COMPRESSION_RATIO,
+    ZIP_MAX_FILE_BYTES,
+    ZIP_MAX_MEMBERS,
+    ZIP_MAX_PATH_LEN,
+    ZIP_MAX_TOTAL_BYTES,
+    install_zip_bytes as _install_zip_bytes,
+)
 
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
 _SAFE_CHANNEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
@@ -62,7 +78,21 @@ _RESERVED_IDS = {
 _RESERVED_CHANNELS = frozenset({"web", "qq", "bilibili"})
 _VALID_TRUST_TIERS = frozenset({"owner_private", "trusted_dm", "group_social", "public_square"})
 
+# Inbound pre-ingress link preview budgets (module-level so tests can shorten them).
+ENRICH_HOOK_TIMEOUT_SEC = 3.0
+ENRICH_TOTAL_BUDGET_SEC = 4.5
+ENRICH_MAX_HOOKS = 8
+ENRICH_MAX_PREVIEWS = 3
+ENRICH_MAX_PREVIEW_CHARS = 180
+ENRICH_MAX_APPEND_CHARS = 500
+_ENRICH_PREVIEW_PREFIX = "\n[入站预览] "
+_ENRICH_LINK_RE = re.compile(
+    r"(?:https?://|www\.|(?:b23\.tv|163cn\.tv|xhslink\.com|v\.douyin\.com|youtu\.be)/)",
+    re.IGNORECASE,
+)
+
 MessageHook = Callable[[dict[str, Any]], Awaitable[Any] | Any]
+EnrichHook = Callable[[dict[str, Any]], Awaitable[str | None] | str | None]
 RouteHandler = Callable[[dict[str, Any], dict[str, str], str], Awaitable[Any] | Any]
 ScheduleCallback = Callable[[], Awaitable[Any] | Any]
 
@@ -117,11 +147,13 @@ class PluginAPI:
     def __init__(self, manager: "ExternalPluginManager", plugin_id: str, data_dir: Path) -> None:
         self._manager = manager
         self.plugin_id = plugin_id
+        self._plugin_name = plugin_id
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._config_path = self.data_dir / "config.json"
         self._registered_tools: list[str] = []
         self._message_hooks: list[MessageHook] = []
+        self._enrich_hooks: list[EnrichHook] = []
         self._routes: dict[tuple[str, str], Callable[[dict[str, Any], dict[str, str], str], Awaitable[Any]]] = {}
         self._panels: list[dict[str, Any]] = []
         self._channels: list[ChannelAdapter] = []
@@ -160,13 +192,19 @@ class PluginAPI:
         read_only: bool = False,
         public_safe: bool = False,
         allowed_tiers: tuple[str, ...] | list[str] | None = None,
+        short_label: str = "",
+        category_label: str = "",
+        timeout_sec: float = 25.0,
+        autonomy_core: bool = False,
+        autonomy_deferred: bool = False,
+        context_filter: Callable[[ToolContext], bool] | None = None,
     ) -> None:
         """Register an OpenAI-compatible Planner tool bound to this plugin's lifecycle."""
         clean_name = str(name or "").strip()
         if not clean_name:
             raise ValueError("Tool name cannot be empty")
-        if clean_name == "tool_discover":
-            raise ValueError("Cannot override reserved tool name 'tool_discover'")
+        if clean_name in ("tool_discover", "tool_invoke"):
+            raise ValueError(f"Cannot override reserved tool name '{clean_name}'")
         for existing in self._manager.tools.list_specs():
             if existing.name == clean_name and existing.category != self.plugin_id:
                 raise ValueError(f"工具名冲突：{clean_name} 已被内置或其它插件 ({existing.category}) 占用")
@@ -175,6 +213,16 @@ class PluginAPI:
         if allowed_tiers is not None:
             cleaned_tiers = tuple(t for t in (str(x).strip() for x in allowed_tiers) if t in _VALID_TRUST_TIERS)
             tiers_tuple = cleaned_tiers
+
+        if context_filter is not None and not callable(context_filter):
+            raise ValueError("context_filter must be callable or None")
+        try:
+            timeout_val = float(timeout_sec)
+        except (TypeError, ValueError):
+            timeout_val = 25.0
+        if not math.isfinite(timeout_val):
+            timeout_val = 25.0
+        timeout_val = max(0.25, min(120.0, timeout_val))
 
         if inspect.iscoroutinefunction(handler):
             async_handler = handler
@@ -189,17 +237,25 @@ class PluginAPI:
             async_handler = _make_wrapper(handler)
 
         pid = self.plugin_id
+        raw_label = category_label if str(category_label or "").strip() else getattr(self, "_plugin_name", "")
+        clean_label = re.sub(r"\s+", " ", str(raw_label or "")).strip()[:12]
         spec = ToolSpec(
             name=clean_name,
             description=str(description or "").strip(),
             parameters=parameters or {"type": "object", "properties": {}},
             handler=async_handler,
             category=pid,
+            category_label=clean_label,
             owner_private_only=bool(owner_private_only),
             deferred=bool(deferred),
             read_only=bool(read_only),
             public_safe=bool(public_safe),
             allowed_tiers=tiers_tuple,
+            short_label=str(short_label or "").strip()[:12],
+            timeout_sec=timeout_val,
+            autonomy_core=bool(autonomy_core),
+            autonomy_deferred=bool(autonomy_deferred),
+            context_filter=context_filter,
             is_enabled=lambda: self._manager.is_enabled(pid),
         )
         self._manager.tools.register(spec)
@@ -374,10 +430,80 @@ class PluginAPI:
         self._message_hooks.append(callback)
         return callback
 
+    def on_enrich_message(self, callback: EnrichHook) -> EnrichHook:
+        """Register a pre-HeartFlow link-enrichment hook returning a short preview string."""
+        if not callable(callback):
+            raise ValueError("enrichment hook must be callable")
+        if len(self._enrich_hooks) >= 2:
+            raise ValueError("每个插件最多注册 2 个入站 enrichment 钩子")
+        self._enrich_hooks.append(callback)
+        return callback
+
     def http_client(self, **kwargs: Any):
         """Create an httpx.AsyncClient with ``trust_env=False`` (safe against local proxy quirks)."""
         kwargs.setdefault("timeout", 15.0)
         return async_client(**kwargs)
+
+    def validate_public_url(self, url: str, *, resolve_dns: bool = True) -> tuple[bool, str]:
+        """Validate a public HTTP(S) URL through the runtime firewall.
+
+        ``resolve_dns=True`` additionally requires every resolved address to be global
+        (use it before outbound I/O); ``False`` performs the no-DNS syntax/host check
+        for display-only links and saved settings.  Plugins may wrap this in a stricter
+        per-platform allowlist and pass that callable to :meth:`fetch_public_url`.
+        """
+        return safe_http.validate_public_url(
+            str(url or ""), getattr(self._manager, "firewall", None), resolve_dns=resolve_dns
+        )
+
+    async def fetch_public_url(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        headers: safe_http.HeadersArg | None = None,
+        params: Any = None,
+        data: Any = None,
+        timeout: float = safe_http.DEFAULT_TIMEOUT,
+        max_bytes: int = safe_http.DEFAULT_MAX_BYTES,
+        max_redirects: int = safe_http.DEFAULT_MAX_REDIRECTS,
+        validate: safe_http.UrlValidator | None = None,
+        stop_if: Callable[[str], bool] | None = None,
+        allowed_content_types: Iterable[str] | None = None,
+        allow_missing_content_type: bool = False,
+        tolerate_too_large: bool = False,
+        client_factory: safe_http.ClientFactory | None = None,
+    ) -> dict[str, Any]:
+        """Fetch a public URL with SSRF validation on every redirect hop.
+
+        The underlying httpx request always sets ``follow_redirects=False``; this
+        method follows ``Location`` manually, re-running ``validate`` (default:
+        :meth:`validate_public_url`) before every hop.  Responses are streamed
+        with a hard ``max_bytes`` cap.  Non-GET redirects are rejected.  The
+        returned mapping has ``ok``, ``status``, ``headers``, ``body``, ``url``
+        and unified ``error`` keys; redirect/size/content-type failures use
+        ``too_many_redirects``, ``redirect_without_location``, ``response_too_large``
+        and ``bad_content_type``.  Passing a custom ``validate`` callable lets a
+        plugin enforce an origin allowlist while still calling
+        ``api.validate_public_url`` for DNS/private-IP checks.
+        """
+        factory = client_factory or (lambda timeout: self.http_client(timeout=timeout))
+        return await safe_http.fetch(
+            url,
+            client_factory=factory,
+            method=method,
+            headers=headers,
+            params=params,
+            data=data,
+            timeout=timeout,
+            max_bytes=max_bytes,
+            max_redirects=max_redirects,
+            validate=validate or self.validate_public_url,
+            stop_if=stop_if,
+            allowed_content_types=allowed_content_types,
+            allow_missing_content_type=allow_missing_content_type,
+            tolerate_too_large=tolerate_too_large,
+        )
 
     async def llm_chat(
         self,
@@ -420,6 +546,94 @@ class PluginAPI:
             return {"ok": False, "error": "Outbound dispatcher not attached"}
         return await self._manager.send_fn(stream_id, text, reply_to_msg_id)
 
+    async def send_media(
+        self,
+        stream_id: str,
+        media_bytes: bytes,
+        *,
+        kind: str = "image",
+        filename: str = "",
+        mime: str = "",
+        reply_to_msg_id: str = "",
+        summary: str = "",
+    ) -> dict[str, Any]:
+        """Send rich media through the attached platform bridge.
+
+        Whether the call is an authorized in-turn follow-up is determined solely by
+        the registry's active ToolContext; plugins cannot override it.
+        """
+        if self._manager.send_media_fn is None:
+            return {"ok": False, "error": "Media outbound dispatcher not attached"}
+        if not isinstance(media_bytes, (bytes, bytearray)):
+            return {"ok": False, "error": "media_bytes must be bytes"}
+        ctx = get_current_tool_context()
+        try:
+            return await self._manager.send_media_fn(
+                stream_id,
+                bytes(media_bytes),
+                kind=kind,
+                filename=filename,
+                mime=mime,
+                reply_to_msg_id=reply_to_msg_id,
+                summary=summary,
+                tool_context=ctx,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"媒体发送桥异常：{type(exc).__name__}"}
+
+    async def save_image_to_cache(
+        self,
+        raw_bytes: bytes,
+        mime: str,
+        *,
+        stream_id: str,
+        platform: str = "",
+        chat_type: str = "",
+        msg_id: str = "",
+        summary: str = "",
+    ) -> str:
+        """Validate an image and save it into the runtime's existing stream-scoped cache."""
+        target_stream = str(stream_id or "").strip()
+        if not target_stream or not isinstance(raw_bytes, (bytes, bytearray)):
+            return ""
+        raw = bytes(raw_bytes)
+        if not raw or len(raw) > 8 * 1024 * 1024:
+            return ""
+        cache = self._manager.image_cache
+        if cache is None:
+            return ""
+        try:
+            import io as _io
+            from PIL import Image as _Image
+
+            with _Image.open(_io.BytesIO(raw)) as im:
+                fmt = str(im.format or "").upper()
+                width, height = int(im.size[0] or 0), int(im.size[1] or 0)
+                if width <= 0 or height <= 0 or width * height > 40_000_000:
+                    return ""
+                im.verify()
+            actual_mime = {
+                "PNG": "image/png",
+                "JPEG": "image/jpeg",
+                "GIF": "image/gif",
+                "WEBP": "image/webp",
+            }.get(fmt, "")
+            if not actual_mime:
+                return ""
+            rec = cache.save(
+                raw,
+                actual_mime,
+                stream_id=target_stream,
+                platform=str(platform or ""),
+                chat_type=str(chat_type or ""),
+                msg_id=str(msg_id or ""),
+                summary=str(summary or ""),
+            )
+            return str(rec.image_id) if rec is not None else ""
+        except Exception as exc:
+            self.log("debug", f"save_image_to_cache failed: {type(exc).__name__}")
+            return ""
+
 
 class ExternalPluginManager:
     """Discovers, loads, reloads, enables/disables, and unloads plugins under ``user_data/plugins/``."""
@@ -435,6 +649,9 @@ class ExternalPluginManager:
         router: Any = None,
         streams: Any = None,
         send_fn: Callable[[str, str, str], Awaitable[dict[str, Any]]] | None = None,
+        send_media_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None,
+        image_cache: Any = None,
+        firewall: Any = None,
         on_log: Callable[[str, str, str], None] | None = None,
         register_channel_fn: Callable[[ChannelAdapter], Awaitable[None]] | None = None,
         unregister_channel_fn: Callable[[str], Awaitable[None]] | None = None,
@@ -446,6 +663,9 @@ class ExternalPluginManager:
         self.router = router
         self.streams = streams
         self.send_fn = send_fn
+        self.send_media_fn = send_media_fn
+        self.image_cache = image_cache
+        self.firewall = firewall
         self.on_log = on_log
         self.register_channel_fn = register_channel_fn
         self.unregister_channel_fn = unregister_channel_fn
@@ -624,6 +844,28 @@ class ExternalPluginManager:
             self._write_persisted_state()
             return {"ok": rec.status != "error", "plugin": self._serialize_record(rec), "error": rec.last_error}
 
+    async def install_zip_bytes(
+        self, raw_bytes: bytes, *, filename: str = "", overwrite: bool = False
+    ) -> dict[str, Any]:
+        """Validate and atomically install a plugin archive without executing it.
+
+        The archive is read into memory and fully vetted before any file is written.
+        Installed plugins start disabled, unloaded and never run their setup during
+        installation. Enabling a plugin later is an explicit arbitrary-code decision.
+        """
+        return await _install_zip_bytes(
+            self,
+            raw_bytes,
+            filename=filename,
+            overwrite=overwrite,
+            max_members=ZIP_MAX_MEMBERS,
+            max_total_bytes=ZIP_MAX_TOTAL_BYTES,
+            max_file_bytes=ZIP_MAX_FILE_BYTES,
+            max_compression_ratio=ZIP_MAX_COMPRESSION_RATIO,
+            max_path_len=ZIP_MAX_PATH_LEN,
+            os_module=os,
+        )
+
     def _spawn_schedule_task(self, plugin_id: str, spec: _ScheduledSpec) -> asyncio.Task[Any]:
         async def _runner() -> None:
             try:
@@ -685,6 +927,7 @@ class ExternalPluginManager:
                 rec.version = str(manifest.get("version") or rec.version)
                 rec.author = str(manifest.get("author") or rec.author)
                 rec.description = str(manifest.get("description") or rec.description)
+            api._plugin_name = rec.name
 
             setup_fn = getattr(module, "setup", None)
             if callable(setup_fn):
@@ -810,6 +1053,7 @@ class ExternalPluginManager:
                     if self.on_log is not None:
                         self.on_log("warn", "plugins", f"卸载插件 {plugin_id} teardown 异常：{exc}")
             rec.api._message_hooks.clear()
+            rec.api._enrich_hooks.clear()
             rec.api._routes.clear()
             rec.api._panels.clear()
             rec.api._channels.clear()
@@ -863,6 +1107,104 @@ class ExternalPluginManager:
                 self.on_log("error", f"ext:{plugin_id}", f"路由 {m} /{clean_sub} 异常：{type(exc).__name__}: {exc}")
             return 500, {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
 
+    async def enrich_incoming_message(self, ev: UnifiedMessageEvent) -> list[str]:
+        """Run bounded, fail-open link enrichment before HeartFlow sees a message.
+
+        Only short link-bearing group/private/web messages reach plugin hooks. Every
+        hook sees a credential-free snapshot; previews are sanitized and appended with
+        the single ``[入站预览]`` marker, which also makes this operation idempotent.
+        """
+        content = str(getattr(ev, "content_text", "") or "")
+        if (
+            getattr(ev, "is_self", False)
+            or str(getattr(ev, "chat_type", "") or "") not in ("group", "private", "web")
+            or not content.strip()
+            or len(content) > 4000
+            or "[入站预览]" in content
+            or not _ENRICH_LINK_RE.search(content)
+        ):
+            return []
+        snapshot = {
+            "msg_id": str(getattr(ev, "msg_id", "") or ""),
+            "stream_id": str(getattr(ev, "stream_id", "") or ""),
+            "platform": str(getattr(ev, "platform", "") or ""),
+            "chat_type": str(getattr(ev, "chat_type", "") or ""),
+            "chat_name": str(getattr(ev, "chat_name", "") or ""),
+            "sender_name": str(getattr(ev, "sender_name", "") or ""),
+            "is_owner": bool(getattr(ev, "is_owner", False)),
+            "content_text": content,
+            "is_self": False,
+        }
+        deadline = time.monotonic() + float(ENRICH_TOTAL_BUDGET_SEC)
+        calls = 0
+        previews: list[str] = []
+        blocks: list[str] = []
+        appended_chars = 0
+        records = sorted(
+            (rec for rec in self._records.values() if rec.enabled and rec.loaded and rec.api is not None),
+            key=lambda rec: rec.plugin_id,
+        )
+        for rec in records:
+            api = rec.api
+            if api is None or not api._enrich_hooks:
+                continue
+            for hook in list(api._enrich_hooks):
+                if calls >= int(ENRICH_MAX_HOOKS) or len(previews) >= int(ENRICH_MAX_PREVIEWS):
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                calls += 1
+                timeout = max(0.01, min(float(ENRICH_HOOK_TIMEOUT_SEC), remaining))
+                frozen = MappingProxyType(dict(snapshot))
+
+                async def _invoke(cb: Any = hook, payload: Any = frozen) -> Any:
+                    if inspect.iscoroutinefunction(cb):
+                        return await cb(payload)
+                    out = await asyncio.to_thread(cb, payload)
+                    if inspect.isawaitable(out):
+                        return await out
+                    return out
+
+                try:
+                    raw_preview = await asyncio.wait_for(_invoke(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    if self.on_log is not None:
+                        self.on_log("warn", f"ext:{rec.plugin_id}", "入站 enrichment 超时，已丢弃该结果")
+                    continue
+                except Exception as exc:
+                    if self.on_log is not None:
+                        self.on_log(
+                            "warn",
+                            f"ext:{rec.plugin_id}",
+                            f"入站 enrichment 异常：{type(exc).__name__}",
+                        )
+                    continue
+                if not isinstance(raw_preview, str):
+                    continue
+                clean = sanitize_untrusted_inline(
+                    raw_preview,
+                    self.firewall,
+                    max_chars=int(ENRICH_MAX_PREVIEW_CHARS),
+                )
+                if not clean:
+                    continue
+                available = int(ENRICH_MAX_APPEND_CHARS) - appended_chars - len(_ENRICH_PREVIEW_PREFIX)
+                if available <= 0:
+                    break
+                clean = clean[:available].strip()
+                if not clean:
+                    break
+                block = f"{_ENRICH_PREVIEW_PREFIX}{clean}"
+                appended_chars += len(block)
+                previews.append(clean)
+                blocks.append(block)
+            if calls >= int(ENRICH_MAX_HOOKS) or len(previews) >= int(ENRICH_MAX_PREVIEWS):
+                break
+        if blocks:
+            ev.content_text = content + "".join(blocks)
+        return previews
+
     async def emit_message(self, ev: UnifiedMessageEvent) -> None:
         """Dispatch incoming platform messages to active plugin hooks without blocking core chat."""
         payload = {
@@ -905,6 +1247,9 @@ class ExternalPluginManager:
                     "owner_private_only": bool(s and s.owner_private_only),
                     "deferred": bool(s and s.deferred),
                     "public_safe": bool(s and s.public_safe),
+                    "short_label": s.short_label if s else "",
+                    "autonomy_core": bool(s and s.autonomy_core),
+                    "timeout_sec": float(s.timeout_sec) if s else 25.0,
                 }
             )
         return {

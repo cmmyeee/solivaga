@@ -130,6 +130,22 @@ def build_history_handlers(env):
             return {"ok": False, "error": resolve_err or "窗口解析失败"}
         target_stream = str(target_row["stream_id"])
         target_name = str(target_row.get("chat_name") or "") or target_stream
+
+        def _resolve_short_msg_id(raw_id: str) -> str:
+            """Resolve current-window #N / N shorthand via ctx.msg_index_map; never cross-window."""
+            rid = str(raw_id or "").strip()
+            if not rid:
+                return rid
+            if target_stream != ctx.stream_id:
+                return rid
+            num = rid[1:] if rid.startswith("#") else rid
+            if not num.isdigit():
+                return rid
+            try:
+                mapped = (getattr(ctx, "msg_index_map", None) or {}).get(int(num))
+            except (TypeError, ValueError):
+                mapped = None
+            return str(mapped) if mapped else rid
         # 单一大脑：
         # - 公开广场评论区（public_thread）始终硬隔离，只能读当前帖子上下文；
         # - 统一单脑记忆池（默认 unified_memory_pool=True 且 strict_group_privacy=False）下，
@@ -371,7 +387,7 @@ def build_history_handlers(env):
             ).strip()
             return res
 
-        msg_id = str(args.get("msg_id") or "").strip()
+        msg_id = _resolve_short_msg_id(str(args.get("msg_id") or "").strip())
         if msg_id:
             row, how = await _resolve_msg_row(msg_id, allow_quoting_fallback=True)
             if not row:
@@ -433,7 +449,7 @@ def build_history_handlers(env):
                 items.reverse()
             return items
 
-        around_msg_id = str(args.get("around_msg_id") or "").strip()
+        around_msg_id = _resolve_short_msg_id(str(args.get("around_msg_id") or "").strip())
         if around_msg_id:
             anchor, how = await _resolve_msg_row(around_msg_id, allow_quoting_fallback=True)
             if not anchor:
@@ -470,7 +486,7 @@ def build_history_handlers(env):
                 res["note"] = "本地原本没有这条锚点，已通过协议端补拉并落库。"
             return res
 
-        before_msg_id = str(args.get("before_msg_id") or "").strip()
+        before_msg_id = _resolve_short_msg_id(str(args.get("before_msg_id") or "").strip())
         query = str(args.get("query") or "").strip()
         sender_filter = str(args.get("sender") or "").strip()
         limit = max(1, min(30, int(args.get("limit") or 16)))

@@ -223,19 +223,19 @@ function renderStepBody(stepIdx, snap) {
 
         <div class="ob-info-card">
           <div class="ob-card-kicker">STEP 2.2 · 分配 3 个脑区角色</div>
-          <h4>脑区路由与连通测试</h4>
+          <h4>模型分工与连通测试</h4>
           <ul class="ob-list">
             <li><b>主脑 Planner（必填）</b>：负责理解对话、调工具与直接回复，直接决定智商与活人感。</li>
             <li><b>记忆整理 Consolidator</b>：后台提炼事件记忆与人物槽位，可绑同模型或更省钱的模型。</li>
             <li><b>视觉 Vision（可选）</b>：看懂群图/动图/长截图；不配也能靠本机 OCR 或主脑兜底。</li>
           </ul>
           <p class="ob-tip">填完后务必点每个脑区右侧的「<b>测试</b>」按钮，确认延迟与返回正常。</p>
-          <button type="button" class="btn small tonal" data-ob-jump="brain:routing">前往脑区路由测试 →</button>
+          <button type="button" class="btn small tonal" data-ob-jump="brain:routing">前往模型分工测试 →</button>
         </div>
       </div>
 
       <div class="ob-callout info">
-        <strong>💡 省钱小贴士：</strong>系统已对静态提示词前缀做缓存锁定，在「脑区路由」页可以看到近 24 小时 <b>KV-Cache 命中率</b>（正常连续聊天常在 60%~90%+）。
+        <strong>💡 省钱小贴士：</strong>系统尽量保持静态提示词前缀稳定；服务商支持并返回缓存 token 时，可在「模型与设置 → 模型与回复 → 模型分工与节奏」查看近 24 小时<b>模型缓存占比</b>。该比例完全来自服务商上报，未上报时显示 0。
       </div>
     `;
   }
@@ -306,8 +306,8 @@ function renderStepBody(stepIdx, snap) {
           <div class="ob-card-kicker">记忆 · 隐私 · 表情包</div>
           <h4>运行时高级参数</h4>
           <ul class="ob-list">
-            <li><b>私域素材进全局自我策略</b>：默认<code>脱敏（推荐）</code>；最严选<code>完全隔离</code>，防止私聊话题串进群里。</li>
-            <li><b>短期热窗口 (HotSession)</b>：活跃时保多轮思路与高缓存命中。</li>
+            <li><b>私域素材进全局自我策略</b>：默认<code>脱敏（推荐）</code>；最严选<code>完全隔离</code>。它控制私聊/陌生人素材是否写入全局自我层，统一记忆池是否共享由「人设与记忆」单独控制。</li>
+            <li><b>短期热窗口 (HotSession)</b>：活跃时保留多轮思路与工具结果，尽量避免重复发送相同前缀；缓存效果取决于服务商支持。</li>
             <li><b>自动偷图 / 视觉思考强度 / 打字拆气泡延迟</b>：拟真手感全在这里调。</li>
           </ul>
           <button type="button" class="btn xs tonal" data-ob-jump="brain:knobs">查看高级参数 →</button>
@@ -373,7 +373,7 @@ function renderStepBody(stepIdx, snap) {
         <div class="ob-card-kicker">白盒可观测 · 常用快捷键</div>
         <h4>透视大脑与快速排错</h4>
         <ul class="ob-list">
-          <li><b>模型调用记录</b>（<code>运行日志 → 模型调用记录</code>）：逐轮查看完整提示词、思考链、调用了哪些工具以及最终输出。</li>
+          <li><b>模型调用记录</b>（<code>运行日志 → 模型调用记录</code>）：逐轮查看模型请求快照、模型返回的思考内容（若提供）、工具调用与返回（超长文本会截断、图片只保留摘要）。</li>
           <li><b>人设与记忆</b>（<code>人设与记忆</code>）：它记错了某个人的信息或某件事？随时手动归档或点「遗忘」。</li>
           <li><kbd>Alt+D</kbd>：任意页面滑出右侧<b>快捷调试抽屉</b>；<kbd>Ctrl+K</kbd>：打开<b>全局命令面板</b>；<kbd>[</kbd>：折叠侧边栏。</li>
         </ul>

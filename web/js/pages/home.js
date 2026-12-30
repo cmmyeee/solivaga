@@ -67,7 +67,7 @@ export async function renderHome(root, ctx) {
     alerts.push({ level: "amber", text: `有 ${pendingOutbox} 条 B 站评论草稿等待确认发送`, cta: "去看看", action: "goto_channels" });
   }
   if (g.paused_speaking) {
-    alerts.push({ level: "amber", text: "当前处于暂停发言状态，机器人不会主动回复消息", cta: "恢复发言", action: "toggle_speak" });
+    alerts.push({ level: "amber", text: "当前处于全局暂停发言状态，所有渠道（含网页直聊）的自动回复都会被拦截", cta: "恢复发言", action: "toggle_speak" });
   }
   if (ob.enabled && !ob.online) {
     alerts.push({ level: "warn", text: "QQ 通道已开启但目前未在线", cta: "检查连接", action: "goto_qq" });
@@ -235,7 +235,7 @@ export async function renderHome(root, ctx) {
               <div class="ak-kv-strip">
                 <div class="row-between" style="font-size:11px">
                   <span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px">${esc((plannerProv && plannerProv.model) || plannerProvId || "未配置模型")}</span>
-                  <small>缓存命中 ${kvPct}%</small>
+                  <small title="服务商返回的缓存 token 占比；未上报时为 0">服务商缓存占比 ${kvPct}%</small>
                 </div>
                 <div class="ak-kv-bar"><i style="width:${kvPct}%"></i></div>
               </div>

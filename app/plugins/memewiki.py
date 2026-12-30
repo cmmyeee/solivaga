@@ -35,6 +35,8 @@ _MEANINGLESS = {
 _STOPWORDS = {
     "在吗", "在不在", "哈哈", "哈哈哈", "笑死", "好的", "好吧", "晚安", "早安",
     "睡觉", "吃饭", "干嘛", "没事", "收到", "谢谢", "好耶", "草", "典", "乐", "啥玩意",
+    "不是", "马上", "对", "行", "好", "别这样", "算了", "确实", "没有", "知道", "不懂",
+    "真的", "假的", "可以", "不行", "不要", "不想", "怎么", "什么", "为什么",
 }
 _ASCII_NON_SLANG = {
     "ok", "bot", "qq", "ai", "ds", "pc", "ui", "ws", "id", "img", "gif", "png", "jpg", "jpeg", "webp",
@@ -45,6 +47,9 @@ _CHITCHAT_PHRASES = {
     "搜出来了吗", "来点贴吧评价", "都是同龄人", "你同事", "道德这么高",
     "这是谁的手臂", "比我能串", "宝宝你醒了", "中国人能不能飞", "你现在什么人格",
     "你再想想", "再想想", "你先别说话了", "我等会重启你", "回的啥", "评价一下", "你评价一下",
+    "不是", "没事", "马上", "对", "行", "好", "好的", "别这样", "算了", "确实",
+    "没有", "知道", "不懂", "真的", "假的", "可以", "不行", "不要", "不想",
+    "怎么", "什么", "为什么",
 }
 _WAKE_WORDS = ("deepseek", "ds")  # 另外还会动态加入机器人自己的名字/别名（见 _wake_words）
 _CONVERSATIONAL_PRONOUN_RE = re.compile(r"^[你我他她咱们](?:们)?(?:先|再|去|等会|刚才|到底|怎么|为啥|干嘛|别|在|把|给|说|问|想|看|听|觉得)")
@@ -246,13 +251,14 @@ class MemeWikiService:
             ).fetchone()
             if row:
                 return dict(row)
-            # 3) Prefix match
-            row = conn.execute(
-                "SELECT * FROM memes WHERE lower(title) LIKE lower(?) || '%' ORDER BY length(title) ASC LIMIT 1",
-                (q,),
-            ).fetchone()
-            if row:
-                return dict(row)
+            # 3) Prefix match — only >=3 chars (2-char words like 不是 must not hit 不是商单)
+            if len(q) >= 3:
+                row = conn.execute(
+                    "SELECT * FROM memes WHERE lower(title) LIKE lower(?) || '%' ORDER BY length(title) ASC LIMIT 1",
+                    (q,),
+                ).fetchone()
+                if row:
+                    return dict(row)
             # 4) Reverse containment (message contains title)
             row = conn.execute(
                 "SELECT * FROM memes WHERE length(title) >= 2 AND instr(?, title) > 0 ORDER BY length(title) DESC LIMIT 1",
@@ -305,7 +311,13 @@ class MemeWikiService:
             parts.append("接梗提示: 对方不是问百科就别科普，顺着怎么接回一两句；对方真问啥意思再简短解释。")
         return "\n".join(parts)
 
-    def prefetch_for_messages(self, recent_messages: list[dict[str, Any]]) -> str:
+    def prefetch_for_messages(
+        self,
+        recent_messages: list[dict[str, Any]],
+        *,
+        skip_titles: set[str] | None = None,
+        matched_title_out: list[str] | None = None,
+    ) -> str:
         cfg = self.config.app.plugins.memewiki
         if not cfg.enabled or not cfg.auto_prefetch:
             return ""
@@ -336,6 +348,11 @@ class MemeWikiService:
                     break
         if not row:
             return ""
+        title = str(row.get("title") or "").strip()
+        if skip_titles and title in skip_titles:
+            return ""
+        if matched_title_out is not None and title:
+            matched_title_out.append(title)
         return self.format_entry_compact(row, from_prefetch=True)
 
     def list_entries(self, query: str = "", limit: int = 30, offset: int = 0) -> tuple[int, list[dict[str, Any]]]:

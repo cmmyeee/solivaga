@@ -85,19 +85,42 @@ def register_memory_tools(
     registry.register(
         ToolSpec(
             name="memory_search",
-            description="检索长期记忆索引与事件库。",
+            description="主动检索长期记忆事件库与自我心得。聊到过往经历、约定、某人旧事或不确定以前有没有聊过时调用；要核对逐字聊天记录请用 chat_history_read。",
             parameters={
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string"},
-                    "person_id": {"type": "string"},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+                    "query": {
+                        "type": "string",
+                        "description": "检索关键词或自然语言问题（如 '以撒 模组 BGM'、'上次聊的显卡'）",
+                    },
+                    "person": {
+                        "type": "string",
+                        "description": "可选，按人物过滤（直接填群昵称/称呼或 person_id 均可）",
+                    },
+                    "person_id": {"type": "string", "description": "可选，person 的兼容别名"},
+                    "days_ago": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 365,
+                        "description": "可选，只查最近 N 天内的记忆",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10,
+                        "description": "返回条数，默认 5",
+                    },
+                    "include_quotes": {
+                        "type": "boolean",
+                        "description": "是否附带关联原话片段（默认 true）",
+                    },
                 },
                 "required": ["query"],
             },
             handler=handle_memory_search,
             category="memory",
             read_only=True,
+            timeout_sec=15.0,
         )
     )
 
@@ -129,15 +152,15 @@ def register_memory_tools(
                 "type": "object",
                 "properties": {
                     "stream_id": {"type": "string"},
-                    "stream_hint": {"type": "string"},
-                    "msg_id": {"type": "string"},
-                    "around_msg_id": {"type": "string"},
-                    "before_msg_id": {"type": "string"},
-                    "minutes_ago": {"type": "integer"},
-                    "since_time": {"type": "string"},
-                    "query": {"type": "string"},
-                    "sender": {"type": "string"},
-                    "limit": {"type": "integer"},
+                    "stream_hint": {"type": "string", "description": "群名或好友名模糊匹配"},
+                    "msg_id": {"type": "string", "description": "读单条消息，支持当前窗口 #N 或真实 msg_id"},
+                    "around_msg_id": {"type": "string", "description": "查某条消息前后上下文（支持 #N 或 msg_id）"},
+                    "before_msg_id": {"type": "string", "description": "翻某条消息之前更早的记录"},
+                    "minutes_ago": {"type": "integer", "description": "查最近 N 分钟的记录"},
+                    "since_time": {"type": "string", "description": "起始时间如 '14:30' 或 '12-28 20:00'"},
+                    "query": {"type": "string", "description": "关键词筛选"},
+                    "sender": {"type": "string", "description": "按发言人昵称筛选"},
+                    "limit": {"type": "integer", "description": "返回条数(默认12)"},
                 },
             },
             handler=handle_chat_history_read,

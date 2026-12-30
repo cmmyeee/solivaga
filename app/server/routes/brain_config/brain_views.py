@@ -170,7 +170,7 @@ def register_brain_views_routes(ctx: RouterContext) -> None:
                 "summary": (
                     f"T={float(getattr(hf_cfg, 'planner_temperature', 1.0))} · "
                     f"XML 分区 + 节奏色板/防回声自检 + 核心工具直发/tool_discover 按需展开 · "
-                    f"工具循环(≤{hf_cfg.max_planner_tool_steps}步)直出最终气泡"
+                    f"工具循环(配置≤{hf_cfg.max_planner_tool_steps}步，普通群聊≤5步)直出最终气泡"
                 ),
                 "recent_count": stage_counts.get("planner", 0),
             },
@@ -184,7 +184,7 @@ def register_brain_views_routes(ctx: RouterContext) -> None:
                 "model": v_mod or p_mod,
                 "provider": v_prov or p_prov,
                 "prompt_keys": ["vision_first_pass"],
-                "summary": "图片/GIF 入站后台生成客观速记并比对视觉角色图鉴",
+                "summary": "图片/GIF 入站后台生成客观视觉速记；角色/出处由主脑按需用 search_image 识别",
                 "recent_count": stage_counts.get("vision_first_pass", 0),
             },
             {
@@ -210,7 +210,7 @@ def register_brain_views_routes(ctx: RouterContext) -> None:
                 "model": c_mod,
                 "provider": c_prov,
                 "prompt_keys": ["consolidator_side_products"],
-                "summary": "后台按线程抽取 V2 原子记忆、人物槽位与群聊语感/黑话",
+                "summary": "后台按线程抽取原子事件、人物事实并纠正长期记忆",
                 "recent_count": stage_counts.get("consolidator", 0),
             },
             {
@@ -411,4 +411,3 @@ def register_brain_views_routes(ctx: RouterContext) -> None:
             )
             return {"ok": bool(res.get("ok", True)), "evolution": sm.state_dict(), "result": res, "routed_to": "self_model"}
         raise HTTPException(status_code=400, detail=f"旧 persona_store 分支操作 {act} 已收拢，请使用 self_model 或 growth_proposals API")
-

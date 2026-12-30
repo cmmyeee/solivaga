@@ -102,7 +102,12 @@ def _join_clauses_with_comma(parts: list[str]) -> str:
         p_clean = p.strip()
         if not p_clean:
             continue
-        if acc and acc[-1] in "，,。！？!?；;：:…~～":
+        if not acc:
+            acc = p_clean
+            continue
+        if re.search(r"https?://\S+$", acc) or re.match(r"^https?://", p_clean):
+            acc = f"{acc}\n{p_clean}"
+        elif acc[-1] in "，,。！？!?；;：:…~～":
             acc = f"{acc}{p_clean}"
         else:
             acc = f"{acc}，{p_clean}"
@@ -254,6 +259,6 @@ def humanize_chat_bubbles(
         out.append(s)
 
     if len(out) > max_bubbles:
-        tail = "，".join(out[max_bubbles - 1 :])
+        tail = _join_clauses_with_comma(out[max_bubbles - 1 :])
         out = [*out[: max_bubbles - 1], _strip_casual_period(tail)]
     return [b for b in out if b][:max_bubbles]

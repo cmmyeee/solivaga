@@ -17,7 +17,6 @@ from .prompt_static import (
     build_planner_system_prompt,
     day_stream_block,
     self_days_online_hint,
-    v1_memory_enabled,
 )
 from .prompt_dialogue import (
     _IMG_TOKEN_RE,

@@ -16,7 +16,7 @@ const DEBUG_ACTIONS = [
   },
   {
     id: "incubate",
-    label: "整理想法",
+    label: "反刍群聊余温",
     endpoint: "POST /autonomy/trigger · incubate",
     run: () => api("/api/autonomy/trigger", { method: "POST", body: JSON.stringify({ mode: "incubate" }) }),
   },
@@ -40,7 +40,7 @@ const DEBUG_ACTIONS = [
   },
   {
     id: "forget_decay",
-    label: "清理过期人物",
+    label: "清理过期人物印象",
     endpoint: "POST /persons/forget_decay",
     run: () => api("/api/persons/forget_decay", { method: "POST" }),
   },
@@ -69,7 +69,7 @@ const DEBUG_ACTIONS = [
   {
     id: "clear_risk_breaker",
     label: "解除风控熔断",
-    endpoint: "POST /brain/control · clear_risk",
+    endpoint: "POST /brain/control · clear_risk_breaker",
     cls: "warn",
     run: () => api("/api/brain/control", { method: "POST", body: JSON.stringify({ action: "clear_risk_breaker" }) }),
   },
@@ -163,7 +163,7 @@ export async function renderDebugDrawer(container, ctx) {
           return `<button type="button" class="item-box" data-drawer-jump-turn="${esc(t.turn_id)}" style="width:100%;cursor:pointer;text-align:left">
             <div style="min-width:0;flex:1">
               <div style="font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t.stream_name || "后台任务")} · ${esc(triggerLabel(t.trigger_type))}</div>
-              <small>${(t.steps || []).length}步 · ${t.total_latency_ms}ms · KV ${hit}% · ${fmtTime(t.started_at)}</small>
+              <small>${(t.steps || []).length}步 · ${t.total_latency_ms}ms · 缓存 ${hit}% · ${fmtTime(t.started_at)}</small>
             </div>
             <span class="badge ${t.all_ok ? "green" : "red"}">${t.all_ok ? "OK" : "ERR"}</span>
           </button>`;
@@ -202,7 +202,7 @@ export async function renderDebugDrawer(container, ctx) {
 
     <div>
       <div class="row-between" style="margin-bottom:6px">
-        <span class="drawer-sec-title" style="margin:0">最近 LLM 调用 (${recentTurns.length})</span>
+        <span class="drawer-sec-title" style="margin:0">最近调用回合（显示前 ${Math.min(6, recentTurns.length)} / 共 ${recentTurns.length}）</span>
         <a class="btn xs" href="#debug" data-page="debug" data-subtab="flow" id="drawer-all-flow">透视全部 →</a>
       </div>
       <div class="stack" style="gap:5px">${turnsHtml}</div>
@@ -325,7 +325,7 @@ async function renderLiveControlTab(root, ctx) {
 
     <div class="metric-grid">
       <div class="metric">
-        <div class="metric-head"><span class="metric-label">24h KV-Cache 命中</span><span class="badge accent">${cacheStats.calls || 0} 次主脑</span></div>
+        <div class="metric-head"><span class="metric-label" title="服务商返回的 cached_tokens / prompt_tokens；未上报时显示 0">24h 模型缓存占比（服务商上报）</span><span class="badge accent">${cacheStats.calls || 0} 次调用</span></div>
         <div class="metric-value">${cacheStats.hitPct || 0}<span class="unit">%</span></div>
         <div class="metric-bar"><i style="width:${Math.min(100, cacheStats.hitPct || 0)}%"></i></div>
         <div class="metric-sub">均耗时 ${cacheStats.avgMs || 0}ms</div>
@@ -341,7 +341,7 @@ async function renderLiveControlTab(root, ctx) {
         <div class="metric-head"><span class="metric-label">发言配额与记忆</span><span class="badge ${g.paused_speaking ? "amber" : "green"}">${g.paused_speaking ? "暂停" : "正常"}</span></div>
         <div class="metric-value">${g.replies_last_hour ?? 0}<span class="unit">/ ${g.max_replies_per_hour ?? 0} 每时</span></div>
         <div class="metric-bar"><i style="width:${quotaPct}%"></i></div>
-        <div class="metric-sub">记忆 ${esc(String(mem.engine || "v2").toUpperCase())} · 窗口 ${state.streams.length} · 热窗 ${hs.enabled ? `${hs.active_count || 0}活/${hs.hits || 0}中` : "关"}</div>
+        <div class="metric-sub">记忆池 · 窗口 ${state.streams.length} · 热窗 ${hs.enabled ? `${hs.active_count || 0}活/${hs.hits || 0}中` : "关"}</div>
       </div>
 
       <div class="metric" title="统计最近 50 轮 QQ 聊天里调用工具的轮次占比">
@@ -430,9 +430,12 @@ async function renderLiveControlTab(root, ctx) {
         </div>
         <div class="panel-body stack" style="gap:8px">
           ${ROLE_META.map(([r, label]) => {
-            const pid = (m.roles || {})[r] || "";
+            const configuredId = (m.roles || {})[r] || "";
+            const fallbackId = r === "consolidator" && !configuredId ? ((m.roles || {}).planner || "") : "";
+            const pid = configuredId || fallbackId;
+            const fallback = Boolean(fallbackId);
             const p = (m.providers || []).find((x) => x.id === pid);
-            const ok = Boolean(p && p.has_api_key);
+            const ok = Boolean(p && p.has_api_key && p.base_url && p.model);
             const eff = p && p.parameters && p.parameters.reasoning_effort ? EFFORT_LABELS[p.parameters.reasoning_effort] || p.parameters.reasoning_effort : "";
             return `<div class="item-box">
               <div style="min-width:0">
@@ -441,7 +444,7 @@ async function renderLiveControlTab(root, ctx) {
                   ${p ? `<span class="rc-chip">${esc(p.name || p.id)}</span><span class="rc-chip">${esc(p.model)}</span>${eff ? `<span class="rc-chip accent">${esc(eff)}</span>` : ""}` : `<span class="rc-chip">未绑定</span>`}
                 </div>
               </div>
-              <span class="badge ${ok ? "green" : "amber"}">${ok ? "就绪" : p ? "缺Key" : "待绑"}</span>
+              <span class="badge ${ok ? "green" : "amber"}">${ok ? (fallback ? "回退主脑" : "就绪") : p ? (p.has_api_key ? "配置不全" : "缺Key") : "待绑"}</span>
             </div>`;
           }).join("")}
         </div>
@@ -451,7 +454,7 @@ async function renderLiveControlTab(root, ctx) {
     <div class="grid-2">
       <section class="panel">
         <div class="panel-header">
-          <h3>今日意识流 (Day Stream · ${dsEntries.length})</h3>
+          <h3>近 24 小时意识流 (${dsEntries.length})</h3>
           <button class="btn xs tonal" type="button" data-dbg-act="incubate">触发反刍</button>
         </div>
         <div class="panel-body stack" style="max-height:290px;overflow:auto;gap:6px">

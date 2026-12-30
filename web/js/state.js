@@ -35,6 +35,12 @@ export const TRIGGER_LABELS = {
   proactive: "自己起头",
   bili_done: "视频看完",
   sleep_consolidate: "睡眠整合",
+  self_evolve: "证据复盘",
+  autonomy: "自主活动",
+  "autonomy:explore": "自主探索",
+  "autonomy:incubate": "反刍群聊余温",
+  "autonomy:proactive": "自主冒泡",
+  "autonomy:self_evolve": "证据复盘",
   comment_mention: "评论区@我",
   comment_reply: "评论区回复",
   channel_dm: "平台私信",
@@ -47,13 +53,13 @@ export function triggerLabel(v) {
 
 export const ROLE_META = [
   ["planner", "主聊天模型 (Planner)", "负责日常聊天、理解上下文、调用工具并直接回复。"],
-  ["consolidator", "记忆整理模型 (Consolidator)", "后台把聊过的话题整理成长期记忆、更新人物印象、压缩长对话。"],
+  ["consolidator", "记忆整理模型 (Consolidator)", "后台按线程整理原子事件、人物事实并纠正长期记忆；不负责上下文压缩。"],
   ["vision", "看图模型 (Vision)", "读取群聊里的图片/动图，或应主脑要求放大细看细节。"],
 ];
 
 export const KNOB_GROUPS = [
   {
-    title: "主脑直出 · 快通道与防复读",
+    title: "主脑直出 · 防复读与热窗口",
     fields: [
       ["heartflow.planner_temperature", "主脑 Planner 温度 (非思考模式生效，0~1.5)", "number", 1.0],
       ["heartflow.planner_top_p", "主脑 Planner top_p（可选，留空跟随模型默认）", "nullable_number", ""],
@@ -84,7 +90,7 @@ export const KNOB_GROUPS = [
   {
     title: "记忆分池与上下文压缩",
     fields: [
-      ["memory.max_v2_recall", "V2 事件召回上限（1~8）", "number", 5],
+      ["memory.max_v2_recall", "事件记忆召回上限（1~8）", "number", 5],
       [
         "memory.consolidator_reasoning_effort",
         "后台记忆整编思考强度 (consolidator)",
@@ -141,12 +147,11 @@ export const KNOB_GROUPS = [
       ["plugins.vision.first_pass_edge_px", "视觉首轮分辨率 (px)", "number", 1536],
       ["plugins.vision.tall_edge_px", "长截图首轮分辨率 (px)", "number", 2560],
       ["plugins.vision.tall_aspect", "长截图判定高宽比", "number", 1.9],
-      ["plugins.vision.first_pass_max_tokens", "视觉首轮 token", "number", 2800],
-      ["plugins.vision.detail_max_tokens", "细看 vision_read 上限", "number", 4096],
-      ["plugins.vision.cache_max_files", "图片缓存上限 (张)", "number", 400],
+      ["plugins.vision.detail_max_tokens", "细看输出上限（实际夹取 1200~2048；重试 800）", "number", 2048],
+      ["plugins.vision.cache_max_files", "图片缓存上限 (张)", "number", 200],
       ["plugins.memes.auto_steal", "自动偷群友表情", "bool", true],
       ["plugins.memes.send_probability", "随机盲附概率 (0关闭)", "number", 0],
-      ["plugins.memes.cooldown_turns", "配图冷却 (轮)", "number", 2],
+      ["plugins.memes.cooldown_turns", "配图冷却 (轮)", "number", 1],
       ["plugins.memes.max_library_size", "表情库上限 (张)", "number", 350],
     ],
   },
@@ -154,7 +159,6 @@ export const KNOB_GROUPS = [
     title: "自主节奏与拟真延迟",
     fields: [
       ["autonomy.proactive_min_idle_sec", "主动插话冷场门槛 (秒)", "number", 1800],
-      ["autonomy.self_evolution_prob", "证据复盘权重 (0~1)", "number", 0.35],
       [
         "autonomy.explore_reasoning_effort",
         "自主探索 / 反刍思考强度",
@@ -181,10 +185,10 @@ export const KNOB_GROUPS = [
           ["max", "最大 (max · 深度思考)"],
         ],
       ],
-      ["guard.typing_delay_min_ms", "打字延迟下限 (ms)", "number", 300],
-      ["guard.typing_delay_max_ms", "打字延迟上限 (ms)", "number", 1200],
-      ["guard.split_delay_min_ms", "拆气泡下限 (ms)", "number", 300],
-      ["guard.split_delay_max_ms", "拆气泡上限 (ms)", "number", 900],
+      ["guard.typing_delay_min_ms", "打字延迟下限 (ms)", "number", 1600],
+      ["guard.typing_delay_max_ms", "打字延迟上限 (ms)", "number", 3800],
+      ["guard.split_delay_min_ms", "拆气泡下限 (ms)", "number", 1400],
+      ["guard.split_delay_max_ms", "拆气泡上限 (ms)", "number", 2800],
     ],
   },
 ];

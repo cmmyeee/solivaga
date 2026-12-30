@@ -266,21 +266,25 @@ async def test_hot_delta_recall_blocks_cross_group_hyw_snowball(tmp_path: Path):
             event_ts=old_ts,
         )
 
-        # Short in-thread reaction borrows current topic nouns (Github / 焚诀)
+        # V3.1: bare short chatter stays clean (no splicing); real pronoun back-references still borrow.
         window = [
             {"content_text": "这是创世神给你的仓库焚诀"},
             {"content_text": "我内裤挂仓库上不太合适吧"},
             {"content_text": "hyw"},
         ]
         rewritten = rewrite_cross_thread_query("hyw", window)
-        assert "焚诀" in rewritten or "仓库" in rewritten
+        assert rewritten == "hyw"
+        assert rewrite_cross_thread_query("哦", window) == "哦"
+        assert rewrite_cross_thread_query("马上说", window) == "马上说"
+        ref = rewrite_cross_thread_query("刚才那个店几点关门", window)
+        assert "焚诀" in ref or "仓库" in ref
 
-        # 1) Cold-start passive recall on bare "hyw" in current group does NOT drag in stale other-group banter
+        # 1) Cold-start passive recall on pure chatter never drags in stale other-group banter
         cold = await recall.gather(
             chat_type="group",
             participant_ids=[p.person_id],
-            query_text="仓库 焚诀 hyw",
-            focus_text="hyw",
+            query_text="仓库 焚诀 哦",
+            focus_text="哦",
             focus_pids=[p.person_id],
             recent_window_msgs=window,
             stream_id="qq:group:current",

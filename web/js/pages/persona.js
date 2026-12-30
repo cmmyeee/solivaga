@@ -468,7 +468,7 @@ export async function renderPersona(root, ctx, opts = {}) {
             </h2>
             <small>${
               demosOn
-                ? "已开启：聊天时会把前 8 组问答作为语气参考。如果觉得回复变得像背模板，可随时关闭。"
+                ? "已开启：聊天时最多取 8 组可用示例作为语气参考（自动跳过 pushback 与空回复示例，每条最多取 2 个气泡）。如果觉得回复变得像背模板，可随时关闭。"
                 : "默认关闭，避免机器人模仿固定句型；如需强行规定某些场景怎么答，可手动开启。"
             }</small>
           </div>
@@ -494,7 +494,7 @@ export async function renderPersona(root, ctx, opts = {}) {
                             ? `<span class="badge">🤫 action: silent（不硬接）</span>`
                             : esc(bubbles.join(" / "));
                           return `<div class="demo-card">
-                            <div class="row-between"><strong>${idx < 8 ? `<span class="badge green" style="margin-right:4px">常驻#${idx + 1}</span>` : ""}${esc(d.situation || d.category)}</strong><span class="badge accent">${esc(d.category)}</span></div>
+                            <div class="row-between"><strong>${esc(d.situation || d.category)}</strong><span class="badge accent">${esc(d.category)}</span></div>
                             <small>对方：「${esc(d.user_line)}」</small>
                             <div><strong>${esc(botName)} →</strong> ${replyHtml}</div>
                           </div>`;

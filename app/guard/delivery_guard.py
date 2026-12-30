@@ -99,3 +99,17 @@ class DeliveryGuard:
     def record_sent(self, stream_id: str, platform: str) -> None:
         if platform != "web":
             self.limiter.record_sent(stream_id)
+
+    def record_followup_sent(self, stream_id: str, platform: str) -> None:
+        """Record an in-turn follow-up in the hourly window only.
+
+        The current chat turn already passed the full guard before planning. Recording
+        cooldown now would make the turn's own text bubble fail a later ``can_send``.
+        """
+        if platform != "web":
+            self.limiter.record_followup_sent(stream_id)
+
+    def mark_cooldown(self, stream_id: str, platform: str) -> None:
+        """Publish cooldown timestamps once after a turn that sent plugin media."""
+        if platform != "web":
+            self.limiter.mark_cooldown(stream_id)

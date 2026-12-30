@@ -46,10 +46,10 @@ export async function renderPlugins(root) {
                   const def = Boolean(t.deferred);
                   const suffix = ac ? " ·自主核心" : def ? " ·按需" : "";
                   const tip = ac
-                    ? `自主核心：自主冲浪窗口直发${def ? "；聊天中按需用 tool_discover 展开" : "；聊天也直发"}`
+                    ? `自主核心：自主窗口直发；聊天是否可用取决于通道/信任域限制${def ? "（允许时也可用 tool_discover 展开）" : ""}`
                     : def
-                      ? "按需：聊天中通过 tool_discover 展开，零常规 token 占用"
-                      : "聊天直发：常规回合常驻";
+                      ? "按需：仅当前场景与信任域允许时，可通过 tool_discover 展开"
+                      : "常规工具：仅在当前场景与信任域允许时直发";
                   return `<code title="${esc(tip)}">${esc(t.name)}${suffix}</code>`;
                 })
                 .join("")}</div>
@@ -62,9 +62,13 @@ export async function renderPlugins(root) {
         <div class="panel-header">
           <div>
             <h2>🔌 外部热插拔插件 (${esc(plgRes.plugins_dir || "plugins/")})</h2>
-            <small>支持自定义工具、HTTP 路由、WebUI 面板、定时任务与平台通道；将 <code>*.py</code> 放入目录（纯 Python 依赖可放 <code>_libs/</code>）后点右侧扫描，详见目录内 <code>README_PLUGINS.md</code></small>
+            <small>支持自定义工具、HTTP 路由、WebUI 面板、定时任务与平台通道；将 <code>*.py</code> 放入目录（纯 Python 依赖可放 <code>_libs/</code>）后点右侧扫描，详见目录内 <code>README_PLUGINS.md</code>。ZIP 安装后默认禁用；启用即授权任意 Python 代码以本进程权限运行。</small>
           </div>
-          <button class="btn small primary" id="ext-plugin-rescan-btn">🔄 扫描/加载新插件</button>
+          <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-end">
+            <input type="file" id="ext-plugin-zip-input" accept=".zip,application/zip" style="display:none" />
+            <button class="btn small tonal" id="ext-plugin-zip-btn">📦 导入 ZIP 插件</button>
+            <button class="btn small primary" id="ext-plugin-rescan-btn">🔄 扫描/加载新插件</button>
+          </div>
         </div>
         <div class="panel-body">
           ${
@@ -92,13 +96,13 @@ export async function renderPlugins(root) {
                         ${schedules.length ? `<span class="badge">定时 ${schedules.length}</span>` : ""}
                       </div>
                       <small>${esc(ep.description || "")}</small>
-                      ${tools.length ? `<div class="row" style="flex-wrap:wrap;gap:4px">${tools.map((t) => `<code>${esc(t.name)}</code>`).join("")}</div>` : ""}
+                      ${tools.length ? `<div class="row" style="flex-wrap:wrap;gap:4px">${tools.map((t) => `<span class="badge" title="${esc(t.name)}">${esc(t.short_label || t.name)}${t.autonomy_core ? " · 自主" : ""}${t.deferred ? " · 按需" : ""}</span>`).join("")}</div>` : ""}
                       ${ep.last_error ? `<div class="alert-box warn" style="margin:4px 0;padding:6px 8px"><small>${esc(ep.last_error)}</small></div>` : ""}
                       <div class="row" style="flex-wrap:wrap;gap:6px">
                         ${panels.length && ep.loaded ? `<button class="btn small primary" data-ext-panel="${esc(ep.id)}">面板</button>` : ""}
                         <button class="btn small tonal" data-ext-reload="${esc(ep.id)}">重载</button>
                         <button class="btn small" data-ext-cfg="${esc(ep.id)}">配置</button>
-                        <button class="btn small danger" data-ext-unload="${esc(ep.id)}">卸载</button>
+                        <button class="btn small danger" data-ext-unload="${esc(ep.id)}">停用/移出内存</button>
                       </div>
                     </div>`;
                   })
@@ -120,6 +124,47 @@ export async function renderPlugins(root) {
       toast(`发现 ${(res.external_plugins || []).length} 个外部插件`);
       renderPlugins(root);
     };
+    const zipInput = $("ext-plugin-zip-input");
+    if ($("ext-plugin-zip-btn") && zipInput) {
+      $("ext-plugin-zip-btn").onclick = () => zipInput.click();
+      zipInput.onchange = async () => {
+        const file = zipInput.files && zipInput.files[0];
+        zipInput.value = "";
+        if (!file) return;
+        if (file.size > 10 * 1024 * 1024) {
+          toast("ZIP 不能超过 10 MiB", true);
+          return;
+        }
+        const dataUrl = await readFileAsDataUrl(file);
+        const content = String(dataUrl || "").split(",")[1] || "";
+        if (!content) return toast("读取 ZIP 失败", true);
+        const warning = "ZIP 中的插件是任意 Python 代码，启用后以 SoulFlow 进程权限运行。安装后保持禁用，请确认来源可信。继续导入？";
+        if (!window.confirm(warning)) return;
+        const post = async (overwrite) => api("/api/plugins/external/install_zip", {
+          method: "POST",
+          body: JSON.stringify({ filename: file.name, content_base64: content, overwrite: Boolean(overwrite) }),
+        });
+        try {
+          const res = await post(false);
+          toast(`已安装 ${res.plugin_id}（默认禁用）`);
+        } catch (e) {
+          const msg = String(e.message || e || "");
+          if (msg.includes("409") || msg.includes("已存在") || msg.includes("overwrite")) {
+            if (window.confirm("同名插件已存在。覆盖会先停用旧插件并替换文件，是否继续？")) {
+              try {
+                const res = await post(true);
+                toast(`已覆盖安装 ${res.plugin_id}（默认禁用）`);
+              } catch (err) {
+                toast(`导入失败: ${err.message || err}`, true);
+              }
+            }
+          } else {
+            toast(`导入失败: ${msg}`, true);
+          }
+        }
+        renderPlugins(root);
+      };
+    }
     body.querySelectorAll("[data-ext-reload]").forEach((b) => {
       b.onclick = async () => {
         await api(`/api/plugins/external/${encodeURIComponent(b.dataset.extReload)}/reload`, { method: "POST" });
@@ -130,7 +175,7 @@ export async function renderPlugins(root) {
     body.querySelectorAll("[data-ext-unload]").forEach((b) => {
       b.onclick = async () => {
         await api(`/api/plugins/external/${encodeURIComponent(b.dataset.extUnload)}/unload`, { method: "POST" });
-        toast("外部插件已卸载");
+        toast("已停用并从内存卸载（插件文件保留）");
         renderPlugins(root);
       };
     });
@@ -296,7 +341,7 @@ export async function renderPlugins(root) {
     body.innerHTML = `
       <section class="panel">
         <div class="panel-header">
-          <div><h2>🎭 表情包图库 (${memeStatus.total || 0}张)</h2><small>偷 QQ ${(memeStatus.counts || {}).stolen_qq || 0} · 手动上传 ${(memeStatus.counts || {}).uploaded || 0}</small></div>
+          <div><h2>🎭 表情包图库 (${memeStatus.total || 0}张)</h2><small>内置 ${(memeStatus.counts || {}).builtin || 0} · 偷 QQ ${(memeStatus.counts || {}).stolen_qq || 0} · 手动上传 ${(memeStatus.counts || {}).uploaded || 0}</small></div>
           <div class="row">
             <input id="meme-filter" placeholder="搜标签/描述..." style="width:150px;padding:5px 9px;font-size:12px" value="${esc(state.memeFilter)}" />
             ${toggleSwitchHtml("meme-en", Boolean(memeCfg.enabled !== false), "启用表情库")}
@@ -426,12 +471,12 @@ export async function renderPlugins(root) {
               <div class="row">${toggleSwitchHtml("surf-en", Boolean(surfCfg.enabled))} ${toggleSwitchHtml("surf-read-en", Boolean(surfCfg.allow_web_read), "读正文")}</div>
             </div>
             <div class="setting-row">
-              <div><strong>DeepSeek 原生服务端联网 (1214)</strong><div><small>开启后在 DeepSeek 主脑自动使用 <code>deepseek_web_search / deepseek_read_url</code> 替代本地抓取</small></div></div>
+              <div><strong>DeepSeek 原生服务端联网</strong><div><small>开启后在 DeepSeek 主脑自动使用 <code>deepseek_web_search / deepseek_read_url</code> 替代本地抓取</small></div></div>
               ${toggleSwitchHtml("surf-ds-native", Boolean(surfCfg.use_deepseek_native_search))}
             </div>
             <div class="setting-row">
               <div><strong>DeepSeek 官方搜图 (search_image)</strong><div><small>支持本地聊图以图搜图 / 局部框选 / 以文搜图，自动复用 DeepSeek Key</small></div></div>
-              <span class="badge ${imageSearchReady ? "green" : "amber"}">${imageSearchReady ? "已就绪" : "需 DeepSeek Key"}</span>
+              <span class="badge ${imageSearchReady ? "green" : "amber"}">${imageSearchReady ? "已就绪" : !surfCfg.enabled ? "Surf 未启用" : "需 DeepSeek Key"}</span>
             </div>
             <div class="form-grid" style="margin-top:10px">
               <label class="field"><span>搜索引擎</span><select id="surf-engine">
@@ -445,6 +490,9 @@ export async function renderPlugins(root) {
               <label class="field"><span>Brave Key (*** 不改)</span><input id="surf-brave-key" type="password" value="${esc(surfCfg.brave_api_key || "")}" /></label>
               <label class="field"><span>公共代理 (如 http://127.0.0.1:7890)</span><input id="surf-proxy" value="${esc(biliCfg.proxy_url || surfCfg.proxy_url || "")}" /></label>
             </div>
+            <label class="field" style="margin-top:10px"><span>常逛书签（每行一个 http/https 链接；只作自主浏览线索）</span>
+              <textarea id="surf-favorite-sites" rows="3" placeholder="https://example.org/">${esc((Array.isArray(surfCfg.favorite_sites) ? surfCfg.favorite_sites : []).join("\n"))}</textarea>
+            </label>
             <button class="btn small primary" id="surf-save-btn" style="margin-top:12px">💾 保存联网与代理设置</button>
           </div>
         </div>
@@ -488,6 +536,7 @@ export async function renderPlugins(root) {
       next.plugins.surf.deepseek_api_key = $("surf-ds-key").value.trim();
       next.plugins.surf.brave_api_key = $("surf-brave-key").value.trim();
       next.plugins.surf.proxy_url = $("surf-proxy").value.trim();
+      next.plugins.surf.favorite_sites = $("surf-favorite-sites").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
       next.plugins.bilibili.enabled = $("bili-en").checked;
       next.plugins.bilibili.proxy_url = $("surf-proxy").value.trim();
       const res = await api("/api/config/app", { method: "PUT", body: JSON.stringify(next) });

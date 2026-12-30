@@ -47,16 +47,6 @@ class TurnCompletionMixin:
         recalled_ids = injected_ids
         used_refs = used_ids
 
-        async def _apply_mood_now() -> None:
-            async with self._state_lock:
-                await self.self_core.apply_delta(
-                    decision.mood_delta,
-                    focus_stream=stream_id,
-                    monologue=decision.thought or decision.reason or self.self_core.state.inner_monologue,
-                    source="chat",
-                )
-            await self._emit("self_state_updated", self.self_core.state.model_dump())
-
         if decision.action == "silent" or not decision.speech_plan:
             await _apply_mood_now()
             _commit_hot_turn()

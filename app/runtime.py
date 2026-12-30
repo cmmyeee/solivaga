@@ -25,6 +25,7 @@ from app.brain.planner import CognitivePlanner
 from app.brain.prompt_builder import PromptBuilder
 from app.brain.self_core import SelfCore
 from app.config import ConfigManager
+from app import runtime_plugins
 from app.db.sqlite import Database
 from app.guard.content_firewall import ContentFirewall
 from app.guard.delivery_guard import DeliveryGuard
@@ -43,7 +44,6 @@ from app.memory.self_note_store import SelfNoteStore
 from app.memory.vault import MemoryVault
 from app.plugins.bilibili_auth import BilibiliAuthManager
 from app.plugins.bilibili_tools import register_bilibili_tools
-from app.plugins.loader import ExternalPluginManager
 from app.plugins.mcp_client import MCPClientManager
 from app.plugins.meme_tools import register_meme_tools
 from app.plugins.meme_vault import MemeVault
@@ -244,6 +244,7 @@ class SoulFlowRuntime:
             guard=self.guard,
             send_handlers=self.channels.send_handlers_map(),
             meme_handlers=self.channels.meme_handlers_map(),
+            react_handlers={"qq": self.qq_adapter.react_message},
             meme_vault=self.meme_vault,
             memewiki=self.memewiki,
             intentions=self.intentions,
@@ -286,6 +287,13 @@ class SoulFlowRuntime:
                 else 0
             ),
         )
+        register_stream_vision_tools(self.tools, config=self.config, service=self.stream_vision)
+        self.vision_reader = register_vision_tools(
+            self.tools,
+            config=self.config,
+            cache=self.image_cache,
+            router=self.router,
+        )
         register_qq_tools(
             self.tools,
             config=self.config,
@@ -293,13 +301,11 @@ class SoulFlowRuntime:
             get_onebot=lambda: self.qq_adapter,
             recent_mentions=self.recent_mentions,
             pending_approvals=self.pending_profile_approvals,
-        )
-        register_stream_vision_tools(self.tools, config=self.config, service=self.stream_vision)
-        self.vision_reader = register_vision_tools(
-            self.tools,
-            config=self.config,
-            cache=self.image_cache,
+            persons=self.persons,
+            image_cache=self.image_cache,
+            vision_reader=self.vision_reader,
             router=self.router,
+            guard=self.guard,
         )
         register_surf_tools(
             self.tools,
@@ -325,47 +331,13 @@ class SoulFlowRuntime:
         )
 
         # Semi-hot-pluggable external plugins directory (<data_root>/plugins)
-        self.external_plugins = ExternalPluginManager(
-            plugins_dir=self.config.plugins_dir,
-            data_dir=data_dir / "plugins",
-            tools=self.tools,
-            router=self.router,
-            streams=self.streams,
-            send_fn=self._send_from_plugin,
-            on_log=self.add_log,
-            register_channel_fn=self.register_external_channel,
-            unregister_channel_fn=self.unregister_external_channel,
-            emit_event_fn=self._on_incoming_event,
-        )
+        self.external_plugins = runtime_plugins.build_external_plugin_manager(self)
 
     async def register_external_channel(self, adapter: Any) -> None:
-        pid = str(getattr(adapter, "platform_id", "") or "").strip().lower()
-        if pid in ("web", "qq", "bilibili"):
-            raise ValueError(f"不能覆盖内置核心通道: {pid}")
-        if self.channels.get(pid) is not None:
-            raise ValueError(f"通道 {pid} 已被注册")
-        self.channels.register(adapter)
-        self.heartflow.send_handlers[pid] = adapter.send_message
-        if getattr(getattr(adapter, "capabilities", None), "supports_meme", False):
-            self.heartflow.meme_handlers[pid] = adapter.send_meme
-        try:
-            await adapter.start()
-        except Exception:
-            self.channels.unregister(pid)
-            self.heartflow.send_handlers.pop(pid, None)
-            self.heartflow.meme_handlers.pop(pid, None)
-            raise
+        await runtime_plugins.register_external_channel(self, adapter)
 
     async def unregister_external_channel(self, platform_id: str) -> None:
-        pid = str(platform_id or "").strip().lower()
-        adapter = self.channels.unregister(pid)
-        self.heartflow.send_handlers.pop(pid, None)
-        self.heartflow.meme_handlers.pop(pid, None)
-        if adapter is not None:
-            try:
-                await adapter.stop()
-            except Exception as exc:
-                self.add_log("warn", "channels", f"停止外部插件通道 {pid} 异常: {exc}")
+        await runtime_plugins.unregister_external_channel(self, platform_id)
 
     def _ocr_image_bytes(self, image_bytes: bytes, *, skip_top_ratio: float = 0.0) -> str:
         """本机 Windows OCR：截图正文用它比视觉模型准得多（零 token、逐字、不会编）。
@@ -585,24 +557,35 @@ class SoulFlowRuntime:
         return desc
 
     async def _send_from_plugin(self, stream_id: str, text: str, reply_to_msg_id: str = "") -> dict[str, Any]:
-        st = await self.streams.get_stream(stream_id)
-        if not st or not st.enabled:
-            return {"ok": False, "error": "目标窗口不存在或未启用"}
-        handler = self.heartflow.send_handlers.get(st.platform)
-        if handler is None:
-            return {"ok": False, "error": f"平台 {st.platform} 无发送处理器"}
-        g = self.guard.can_send(stream_id, platform=st.platform, chat_type=st.chat_type, is_direct_trigger=False)
-        if not g.allowed:
-            return {"ok": False, "error": f"受风控/静音策略拦截: {g.reason}"}
-        receipt = await handler(stream_id, text, reply_to_msg_id or "")
-        if receipt.ok:
-            self.guard.record_sent(stream_id, st.platform)
-            await self.heartflow._record_self_message(st, text, msg_id=receipt.message_id or "")
-        return {"ok": receipt.ok, "message_id": receipt.message_id, "error": receipt.error}
+        return await runtime_plugins.send_from_plugin(self, stream_id, text, reply_to_msg_id)
+
+    async def _send_media_from_plugin(
+        self,
+        stream_id: str,
+        media_bytes: bytes,
+        *,
+        kind: str = "image",
+        filename: str = "",
+        mime: str = "",
+        reply_to_msg_id: str = "",
+        summary: str = "",
+        tool_context: Any = None,
+    ) -> dict[str, Any]:
+        """Plugin media bridge with turn-aware delivery-guard accounting."""
+        return await runtime_plugins.send_media_from_plugin(
+            self,
+            stream_id,
+            media_bytes,
+            kind=kind,
+            filename=filename,
+            mime=mime,
+            reply_to_msg_id=reply_to_msg_id,
+            summary=summary,
+            tool_context=tool_context,
+        )
 
     async def _on_incoming_event(self, ev: Any) -> None:
-        await self.heartflow.on_incoming_event(ev)
-        await self.external_plugins.emit_message(ev)
+        await runtime_plugins.on_incoming_event(self, ev)
 
     async def _on_onebot_status(self, status: dict[str, Any]) -> None:
         await self.ws_hub.broadcast("onebot_status", status)

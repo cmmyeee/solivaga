@@ -44,19 +44,16 @@ _CORE_CHARS_RE = re.compile(r"[a-zA-Z0-9\u4e00-\u9fff]+")
 
 
 def rewrite_cross_thread_query(focus_text: str, recent_window_msgs: list[dict[str, Any]] | None) -> str:
-    """当焦点句含代词回指或仅为极短语境回应（<=5 核心字符，如单发缩写/反问）时，
-    从邻近 3~5 条消息借名词实体补全检索词。
+    """仅在焦点句含回指代词时，从邻近 5 条消息借名词实体补全检索词。
 
-    1) `他刚才说那家店周几关门来着？` 这种回指句单独拿去检索是零命中，需要邻近实词补全；
-    2) `hyw` / `记叉什么` / `听不懂` 这种超短回应脱离当前话头单独搜索，会把陈年无关旧账全拽出来，
-       借入眼前对话主题词后，检索聚焦在当前话题，避免跨月硬套旧梗。
+    `他刚才说那家店周几关门来着？` 这类回指句单独检索零命中，需要借词；
+    但 `哦` / `不是` / `马上说` / `hyw` 这类无回指的水词绝不拼接前文——
+    拼接会把陈年旧账硬拽进热聊（V3.1 起只认真正的回指信号，干净原句直接走向量峰值判断）。
     """
     text = strip_chat_noise_tags(focus_text)
     if not text:
         return text
-    core_len = sum(len(x) for x in _CORE_CHARS_RE.findall(text))
-    is_short_reaction = 1 <= core_len <= 5
-    if not _PRONOUN_CUE_RE.search(text) and not is_short_reaction:
+    if not _PRONOUN_CUE_RE.search(text):
         return text
     borrowed: list[str] = []
     for m in (recent_window_msgs or [])[-5:]:
@@ -74,8 +71,7 @@ def rewrite_cross_thread_query(focus_text: str, recent_window_msgs: list[dict[st
                     borrowed.append(run)
     if not borrowed:
         return text
-    cap = 4 if is_short_reaction and not _PRONOUN_CUE_RE.search(text) else 6
-    return f"{text} {' '.join(borrowed[:cap])}".strip()
+    return f"{text} {' '.join(borrowed[:6])}".strip()
 
 
 class MemoryRecall:
@@ -113,6 +109,7 @@ class MemoryRecall:
         stream_id: str = "",
         peer_pid: str = "",
         is_hot_delta: bool = False,
+        hot_delta_budget_exhausted: bool = False,
     ) -> RecallBundle:
         person_records: list[PersonRecord] = []
         person_facts_map: dict[str, list[str]] = {}
@@ -150,6 +147,7 @@ class MemoryRecall:
             person_records=person_records,
             notes_out=notes_out,
             is_hot_delta=is_hot_delta,
+            hot_delta_budget_exhausted=hot_delta_budget_exhausted,
         )
 
     async def _gather_v2(
@@ -167,6 +165,7 @@ class MemoryRecall:
         person_records: list[PersonRecord],
         notes_out: list[dict[str, Any]],
         is_hot_delta: bool = False,
+        hot_delta_budget_exhausted: bool = False,
     ) -> RecallBundle:
         cfg = self.config.app.memory
         # 严格隐私模式 = 配置开关本身（与 chat_type 无关）：私聊也要靠它决定能否回忆公开群
@@ -247,11 +246,10 @@ class MemoryRecall:
                     bot_rules[pid] = meta
 
         eff_query = rewrite_cross_thread_query(focus_text or query_text, recent_window_msgs)
-        # 注入上限交给配置（默认 5，硬上限 8），不再写死 3 条；
-        # 热增量轮（连聊中途）严控被动记忆推送，避免 2 分钟滚出十几条无关跨群旧账污染热窗口：
-        # 仅保留同流高精度精确命中（最多 2 条），跨群/远期旧事交给主脑按需调 memory_search 拉取。
+        # 冷启动按配置上限；热增量轮（连聊中途）只允许干净原句的高置信向量峰值直觉闪回 1 条，
+        # 由 HotSession 累计封顶（默认 4 条），复杂回忆交给主脑按需主动调 memory_search。
         base_limit = max(1, min(8, int(getattr(cfg, "max_v2_recall", 5) or 5)))
-        limit = min(2, base_limit) if is_hot_delta else base_limit
+        limit = 1 if is_hot_delta else base_limit
 
         memories: list[MemoryUnit] = []
         seen: set[str] = set()
@@ -276,27 +274,32 @@ class MemoryRecall:
                 seen.add(m.memory_id)
                 memories.append(m)
         try:
-            hits = await self.indexer.search_memories(
-                eff_query,
-                chat_type=chat_type,
-                stream_id=stream_id,
-                peer_pid=peer_pid,
-                is_owner=owner_ctx,
-                strict_group=strict_group,
-                unified=unified,
-                focus_pids=[] if is_public_square else ordered_pids[:4],
-                limit=limit,
-                min_rrf_score=0.02 if is_hot_delta else 0.015,
-                cos_floor=0.58 if is_hot_delta else 0.54,
-                cross_stream_requires_and=is_hot_delta,
-                allow_single_char=False,
-                strip_tags=True,
-                w_relevance=float(getattr(cfg, "rank_w_relevance", 0.50) or 0.50),
-                w_importance=float(getattr(cfg, "rank_w_importance", 0.25) or 0.25),
-                w_strength=float(getattr(cfg, "rank_w_strength", 0.15) or 0.15),
-                w_recency=float(getattr(cfg, "rank_w_recency", 0.10) or 0.10),
-                topic_cap=int(getattr(cfg, "recall_topic_cap", 2) or 2),
-            )
+            if is_hot_delta and (hot_delta_budget_exhausted or is_public_square):
+                # 热会话累计被动闪回额度已用完：跳过记忆搜索，人物画像/关系仍照常读取。
+                hits = []
+            else:
+                hits = await self.indexer.search_memories(
+                    eff_query,
+                    chat_type=chat_type,
+                    stream_id=stream_id,
+                    peer_pid=peer_pid,
+                    is_owner=owner_ctx,
+                    strict_group=strict_group,
+                    unified=unified,
+                    focus_pids=[] if is_public_square else ordered_pids[:4],
+                    limit=limit,
+                    min_rrf_score=0.02 if is_hot_delta else 0.015,
+                    cos_floor=0.65 if is_hot_delta else 0.56,
+                    cross_stream_requires_and=is_hot_delta,
+                    allow_single_char=False,
+                    strip_tags=True,
+                    peak_only=is_hot_delta,
+                    w_relevance=float(getattr(cfg, "rank_w_relevance", 0.50) or 0.50),
+                    w_importance=float(getattr(cfg, "rank_w_importance", 0.25) or 0.25),
+                    w_strength=float(getattr(cfg, "rank_w_strength", 0.15) or 0.15),
+                    w_recency=float(getattr(cfg, "rank_w_recency", 0.10) or 0.10),
+                    topic_cap=int(getattr(cfg, "recall_topic_cap", 2) or 2),
+                )
         except Exception:
             hits = []
         if is_public_square:

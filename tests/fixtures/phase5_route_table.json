@@ -1449,6 +1449,24 @@
   },
   {
     "kind": "http",
+    "path": "/api/plugins/external/install_zip",
+    "methods": [
+      "POST"
+    ],
+    "name": "install_external_plugin_zip",
+    "signature": [
+      [
+        "request",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "Request"
+      ]
+    ],
+    "returns": "JSONResponse",
+    "endpoint": "install_external_plugin_zip"
+  },
+  {
+    "kind": "http",
     "path": "/api/plugins/external/{plugin_id}/reload",
     "methods": [
       "POST"

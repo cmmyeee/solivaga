@@ -60,7 +60,8 @@ _NOISE_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 _TRIVIAL_QUERY_RE = re.compile(
-    r"^(?:在吗|在呢?|哈哈+|呵呵+|哦+|嗯+|好的?|行|猪|晚安|早安|先别叫|还没修好|你俩|怎么了)$",
+    r"^(?:在吗|在呢?|哈哈+|呵呵+|哦+|嗯+|好的?|行|猪|晚安|早安|先别叫|还没修好|你俩|怎么了|"
+    r"不是|对|没事|算了|马上|马上说|又来了|没骗你|行吧|可以|知道了|好的呢)$",
     re.IGNORECASE,
 )
 
@@ -1048,14 +1049,22 @@ class MemoryIndexer:
     def _trigram_terms(query: str) -> list[str]:
         return [run for run in _CJK_RUN_RE.findall(str(query or "")) if len(run) >= 3][:4]
 
-    async def _rows_by_ids(self, memory_ids: list[str], *, vis_sql: str = "1=1", vis_params: tuple[Any, ...] | list[Any] = ()) -> list[dict[str, Any]]:
+    async def _rows_by_ids(
+        self, memory_ids: list[str], *, vis_sql: str = "1=1", vis_params: tuple[Any, ...] | list[Any] = (),
+        since_ts: int | None = None,
+    ) -> list[dict[str, Any]]:
         ids = list(dict.fromkeys(str(m) for m in memory_ids if str(m).strip()))
         if not ids:
             return []
         ph = ",".join("?" for _ in ids)
+        since_sql = ""
+        q_params: list[Any] = [*ids, *vis_params]
+        if since_ts is not None and int(since_ts) > 0:
+            since_sql = " AND event_ts >= ?"
+            q_params.append(int(since_ts))
         rows = await self.db.fetchall(
-            f"SELECT * FROM memories WHERE memory_id IN ({ph}) AND status = 'active' AND legacy = 0 AND {vis_sql}",
-            (*ids, *vis_params),
+            f"SELECT * FROM memories WHERE memory_id IN ({ph}) AND status = 'active' AND legacy = 0 AND {vis_sql}{since_sql}",
+            tuple(q_params),
         )
         by_id = {str(r["memory_id"]): r for r in (rows or [])}
         return [by_id[mid] for mid in ids if mid in by_id]
@@ -1146,6 +1155,10 @@ class MemoryIndexer:
         topic_cap: int = 2,
         cos_floor: float = 0.54,
         cross_stream_requires_and: bool = False,
+        peak_only: bool = False,
+        min_peak_gap: float = 0.08,
+        min_peak_z: float = 4.2,
+        since_ts: int | None = None,
     ) -> list[MemoryUnit]:
         """Visibility-filtered hybrid retrieval = vector + Chinese FTS5, fused with RRF(k=60).
 
@@ -1166,6 +1179,12 @@ class MemoryIndexer:
             chat_type=chat_type, stream_id=stream_id, peer_pid=peer_pid,
             is_owner=is_owner, strict_group=strict_group, unified=unified,
         )
+        since_val: int | None = None
+        try:
+            if since_ts is not None and int(since_ts) > 0:
+                since_val = int(since_ts)
+        except (TypeError, ValueError):
+            since_val = None
         rrf: dict[str, float] = {}
         rows_by_id: dict[str, dict[str, Any]] = {}
         and_ids: set[str] = set()
@@ -1180,27 +1199,75 @@ class MemoryIndexer:
             except Exception:
                 cos_scores, semantic_available = {}, False
         if semantic_available:
+            peak_top5 = 0.0
+            peak_mean = 0.0
+            peak_std = 0.0
+            peak_stats_ready = False
+            if peak_only:
+                # Visible active score distribution: only an isolated peak may flash below cos_floor.
+                vis_scores: list[float] = []
+                try:
+                    stats_sql = (
+                        f"SELECT m.memory_id FROM memories m WHERE m.status = 'active' AND m.legacy = 0 AND {vis_sql}"
+                    )
+                    stats_params: list[Any] = list(vis_params)
+                    if since_val is not None:
+                        stats_sql += " AND m.event_ts >= ?"
+                        stats_params.append(since_val)
+                    stats_rows = await self.db.fetchall(stats_sql, tuple(stats_params))
+                    vis_ids = {str(r["memory_id"]) for r in stats_rows}
+                    vis_scores = sorted(
+                        (float(cos_scores[mid]) for mid in vis_ids if mid in cos_scores), reverse=True
+                    )
+                except Exception:
+                    vis_scores = []
+                if len(vis_scores) >= 5:
+                    peak_stats_ready = True
+                    peak_top5 = vis_scores[min(4, len(vis_scores) - 1)]
+                    peak_mean = sum(vis_scores) / len(vis_scores)
+                    peak_std = (sum((x - peak_mean) ** 2 for x in vis_scores) / len(vis_scores)) ** 0.5
+
+            def _is_peak(sc: float) -> bool:
+                if sc >= float(cos_floor):
+                    return True
+                if peak_only and peak_stats_ready:
+                    z = (sc - peak_mean) / (peak_std + 1e-6)
+                    return (
+                        sc >= 0.58
+                        and (sc - peak_top5) >= float(min_peak_gap)
+                        and z >= float(min_peak_z)
+                    )
+                return False
+
             eligible = sorted(
-                ((mid, sc) for mid, sc in cos_scores.items() if sc >= float(cos_floor)),
+                ((mid, float(sc)) for mid, sc in cos_scores.items() if _is_peak(float(sc))),
                 key=lambda x: x[1], reverse=True,
             )
             try:
-                vrows = await self._rows_by_ids([mid for mid, _ in eligible], vis_sql=vis_sql, vis_params=vis_params)
+                vrows = await self._rows_by_ids(
+                    [mid for mid, _ in eligible], vis_sql=vis_sql, vis_params=vis_params, since_ts=since_val,
+                )
             except Exception:
                 vrows = []
             visible = {str(r["memory_id"]): r for r in vrows}
-            for rank, (mid, _sc) in enumerate([(m, s) for m, s in eligible if m in visible][:20]):
+            _vrank = 0
+            for mid, _sc in eligible:
                 if mid not in visible:
                     continue
+                if _vrank >= 20:
+                    break
                 rows_by_id[mid] = visible[mid]
                 vector_ids.add(mid)
-                rrf[mid] = rrf.get(mid, 0.0) + 1.3 / (60.0 + rank)
+                rrf[mid] = rrf.get(mid, 0.0) + 1.3 / (60.0 + _vrank)
+                _vrank += 1
 
         and_q, or_q = build_fts_queries(eff_q)
 
         async def _fts_rows(match_sql: str, *, limit_rows: int, trigram: bool = False) -> list[dict[str, Any]]:
             if not match_sql:
                 return []
+            since_sql = " AND m.event_ts >= ?" if since_val is not None else ""
+            since_params: tuple[Any, ...] = (since_val,) if since_val is not None else ()
             try:
                 if trigram:
                     return await self.db.fetchall(
@@ -1209,20 +1276,20 @@ class MemoryIndexer:
                         FROM memories_trigram_fts f
                         JOIN memories m ON m.memory_id = f.memory_id
                         WHERE memories_trigram_fts MATCH ? AND m.status = 'active' AND m.legacy = 0
-                          AND {vis_sql}
+                          AND {vis_sql}{since_sql}
                         ORDER BY bscore DESC LIMIT ?
                         """,
-                        (match_sql, *vis_params, int(limit_rows)),
+                        (match_sql, *vis_params, *since_params, int(limit_rows)),
                     )
                 return await self.db.fetchall(
                     f"""
                     SELECT m.*, (-bm25(memories_fts, 1.0, 1.0, 2.2, 1.8)) AS bscore
                     FROM memories_fts f
                     JOIN memories m ON m.memory_id = f.memory_id
-                    WHERE memories_fts MATCH ? AND m.status = 'active' AND m.legacy = 0 AND {vis_sql}
+                    WHERE memories_fts MATCH ? AND m.status = 'active' AND m.legacy = 0 AND {vis_sql}{since_sql}
                     ORDER BY bscore DESC LIMIT ?
                     """,
-                    (match_sql, *vis_params, int(limit_rows)),
+                    (match_sql, *vis_params, *since_params, int(limit_rows)),
                 )
             except sqlite3.OperationalError:
                 return []
@@ -1230,6 +1297,9 @@ class MemoryIndexer:
         # Arm 2a: FTS precision (all >=2-char terms) — exact names/acronyms.
         for rank, r in enumerate(await _fts_rows(and_q, limit_rows=20)):
             mid = str(r["memory_id"])
+            if peak_only and semantic_available and float(cos_scores.get(mid, 0.0)) < 0.56:
+                # Peak mode: even exact AND matches must stay above the cosine floor (no plateau lift).
+                continue
             and_ids.add(mid)
             rows_by_id[mid] = r
             rrf[mid] = rrf.get(mid, 0.0) + 1.2 / (60.0 + rank)
@@ -1237,28 +1307,43 @@ class MemoryIndexer:
         def _gated(mid: str) -> bool:
             if not semantic_available:
                 return True
-            return mid in vector_ids or mid in and_ids or cos_scores.get(mid, -1.0) >= 0.48
+            gate_floor = max(0.55, float(cos_floor) - 0.03)
+            return mid in vector_ids or mid in and_ids or cos_scores.get(mid, -1.0) >= gate_floor
 
         # Arm 2b: FTS recall (OR) — semantic gate stops chatter with one overlap word.
-        for rank, r in enumerate(await _fts_rows(or_q, limit_rows=20)):
-            mid = str(r["memory_id"])
-            if not _gated(mid):
-                continue
-            rows_by_id[mid] = r
-            rrf[mid] = rrf.get(mid, 0.0) + 0.7 / (60.0 + rank)
-
-        # Arm 2c: trigram substring recall, same semantic gate.
-        tri_terms = self._trigram_terms(eff_q)
-        if tri_terms:
-            tri_match = " OR ".join(escape_fts_token(t) for t in tri_terms if escape_fts_token(t))
-            for rank, r in enumerate(await _fts_rows(tri_match, limit_rows=12, trigram=True)):
+        if not peak_only:
+            for rank, r in enumerate(await _fts_rows(or_q, limit_rows=20)):
                 mid = str(r["memory_id"])
                 if not _gated(mid):
                     continue
                 rows_by_id[mid] = r
                 rrf[mid] = rrf.get(mid, 0.0) + 0.7 / (60.0 + rank)
 
+            # Arm 2c: trigram substring recall, same semantic gate.
+            tri_terms = self._trigram_terms(eff_q)
+            if tri_terms:
+                tri_match = " OR ".join(escape_fts_token(t) for t in tri_terms if escape_fts_token(t))
+                for rank, r in enumerate(await _fts_rows(tri_match, limit_rows=12, trigram=True)):
+                    mid = str(r["memory_id"])
+                    if not _gated(mid):
+                        continue
+                    rows_by_id[mid] = r
+                    rrf[mid] = rrf.get(mid, 0.0) + 0.7 / (60.0 + rank)
+
         candidates = [(float(score), r) for mid, score in rrf.items() if (r := rows_by_id.get(mid)) is not None]
+        if peak_only:
+            if semantic_available:
+                candidates = [
+                    (score, r) for score, r in candidates
+                    if str(r["memory_id"]) in vector_ids
+                    or (
+                        str(r["memory_id"]) in and_ids
+                        and float(cos_scores.get(str(r["memory_id"]), 0.0)) >= 0.56
+                    )
+                ]
+            else:
+                # Offline vector fallback: peak mode accepts exact multi-term AND hits only.
+                candidates = [(score, r) for score, r in candidates if str(r["memory_id"]) in and_ids]
         if not candidates:
             return []
         now = int(now_ms or time.time() * 1000)

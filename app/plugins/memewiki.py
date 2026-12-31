@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 import re
@@ -7,17 +8,31 @@ import shutil
 import sqlite3
 import time
 from typing import Any
+from urllib.parse import urlparse
 import uuid
 
 import httpx
 
 from app.config import ConfigManager
 from app.net import async_client
+from . import safe_http
 from .registry import ToolContext, ToolRegistry, ToolSpec
 
 _BUNDLED_DB = Path(__file__).resolve().parent / "memewiki_assets" / "memes.db"
 _CNMEME_INTEGRATIONS_BASE = "https://cnmeme.wiki/api/v1/integrations"
 _CNMEME_PUBLIC_MEME_URL = "https://cnmeme.wiki/api/v1/public/memes/"
+_OFFICIAL_REPO = "thawline/dsh-memewiki"
+_OFFICIAL_REPO_URL = f"https://github.com/{_OFFICIAL_REPO}"
+_OFFICIAL_DB_SOURCES: tuple[tuple[str, dict[str, str]], ...] = (
+    ("https://raw.githubusercontent.com/thawline/dsh-memewiki/main/data/memes.db", {}),
+    (
+        "https://api.github.com/repos/thawline/dsh-memewiki/contents/data/memes.db?ref=main",
+        {"Accept": "application/vnd.github.raw+json"},
+    ),
+)
+_OFFICIAL_DB_MAX_BYTES = 64 * 1024 * 1024
+_OFFICIAL_DB_HOSTS = frozenset({"raw.githubusercontent.com", "api.github.com", "github.com"})
+_MEMEWIKI_COLUMNS = ("title", "slug", "tags", "usage", "origin", "other", "summary", "aliases")
 
 _ASK_MEME_RE = re.compile(
     r"(?:是)?(?:什么梗|啥梗|什么来头|什么来历|什么出处|什么意思|啥意思|怎么用|怎么接|怎么玩|如何用)(?:啊|呀|呢|的|啊这是)?[？?。！!~～]*$"
@@ -154,6 +169,7 @@ class MemeWikiService:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "memes.db"
         self.feedback_path = self.data_dir / "feedback.json"
+        self._update_lock = asyncio.Lock()
 
     def _active_read_db(self) -> Path | None:
         if self.db_path.exists():
@@ -212,6 +228,8 @@ class MemeWikiService:
             "connected_feedback": bool(cred.get("token")),
             "feedback_expires_at": str(cred.get("expires_at") or ""),
             "submissions": (fb.get("submissions") or [])[:15],
+            "official_repo": _OFFICIAL_REPO,
+            "official_url": _OFFICIAL_REPO_URL,
         }
 
     def lookup_alias_exact(self, token: str) -> dict[str, Any] | None:
@@ -444,6 +462,157 @@ class MemeWikiService:
             conn.commit()
             return cur.rowcount > 0
 
+    @staticmethod
+    def _validate_official_db(path: Path) -> tuple[list[tuple[Any, ...]], dict[str, str]]:
+        with path.open("rb") as fh:
+            if fh.read(16) != b"SQLite format 3\x00":
+                raise ValueError("下载内容不是 SQLite 数据库")
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            check = conn.execute("PRAGMA quick_check").fetchone()
+            if not check or str(check[0]).lower() != "ok":
+                raise ValueError("官方词库完整性检查失败")
+            columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(memes)")}
+            missing = [name for name in _MEMEWIKI_COLUMNS if name not in columns]
+            if missing:
+                raise ValueError(f"官方词库表结构不兼容（缺少 {', '.join(missing)}）")
+            rows = [
+                tuple(row)
+                for row in conn.execute(
+                    "SELECT title,slug,tags,usage,origin,other,summary,aliases FROM memes"
+                )
+            ]
+            if not rows or any(not str(row[0] or "").strip() for row in rows):
+                raise ValueError("官方词库为空或存在空标题")
+            meta: dict[str, str] = {}
+            try:
+                meta = {str(row[0]): str(row[1] or "") for row in conn.execute("SELECT key,value FROM meta")}
+            except sqlite3.Error:
+                pass
+            return rows, meta
+        finally:
+            conn.close()
+
+    def _backup_local_db(self, db_file: Path) -> Path:
+        backup = self.data_dir / f"memes.db.bak-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+        try:
+            with sqlite3.connect(str(db_file), timeout=30) as src, sqlite3.connect(str(backup)) as dst:
+                src.backup(dst)
+        except Exception:
+            backup.unlink(missing_ok=True)
+            raise
+        return backup
+
+    def _prune_backups(self, keep: int = 5) -> None:
+        try:
+            backups = sorted(
+                self.data_dir.glob("memes.db.bak-*"),
+                key=lambda item: item.stat().st_mtime,
+                reverse=True,
+            )
+            for old in backups[max(1, int(keep)):]:
+                old.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _official_proxy_url(self) -> str:
+        surf = getattr(getattr(self.config.app, "plugins", None), "surf", None)
+        return str(getattr(surf, "proxy_url", "") or "").strip()
+
+    async def _download_official_db(self) -> bytes:
+        def _validate(candidate: str) -> tuple[bool, str]:
+            try:
+                parsed = urlparse(candidate)
+            except Exception:
+                return False, "official_source_invalid_url"
+            if parsed.scheme != "https" or (parsed.hostname or "").lower() not in _OFFICIAL_DB_HOSTS:
+                return False, "official_source_host_not_allowed"
+            return safe_http.validate_public_url(candidate, None)
+
+        errors: list[str] = []
+        for url, extra_headers in _OFFICIAL_DB_SOURCES:
+            headers = {"User-Agent": "SoulFlow-MemeWiki-Updater/1.0", **extra_headers}
+            try:
+                result = await safe_http.fetch(
+                    url,
+                    client_factory=lambda timeout: async_client(timeout=timeout, proxy_url=self._official_proxy_url()),
+                    headers=headers,
+                    timeout=60.0,
+                    max_bytes=_OFFICIAL_DB_MAX_BYTES,
+                    validate=_validate,
+                )
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+                continue
+            body = result.get("body") if isinstance(result, dict) else b""
+            if result.get("ok") and isinstance(body, (bytes, bytearray)) and body:
+                return bytes(body)
+            errors.append(str(result.get("error") or "download_failed"))
+        raise RuntimeError("; ".join(dict.fromkeys(errors))[:160] or "download_failed")
+
+    async def pull_official_update(self) -> dict[str, Any]:
+        """Download the upstream GitHub memes.db, then run SQLite work off the event loop."""
+        async with self._update_lock:
+            try:
+                raw = await self._download_official_db()
+            except Exception as exc:
+                return {"ok": False, "error": f"下载官方词库失败：{str(exc)[:160]}"}
+            return await asyncio.to_thread(self._apply_official_update, raw)
+
+    def _apply_official_update(self, raw: bytes) -> dict[str, Any]:
+        """Blocking validation/backup/merge body, always called via asyncio.to_thread."""
+        tmp = self.data_dir / f".official-memes-{uuid.uuid4().hex}.db"
+        try:
+            tmp.write_bytes(raw)
+            rows, official_meta = self._validate_official_db(tmp)
+        except Exception as exc:
+            tmp.unlink(missing_ok=True)
+            return {"ok": False, "error": f"官方词库校验失败：{str(exc)[:160]}"}
+        try:
+            db_file = self._ensure_writable_db()
+            if db_file is None:
+                raise RuntimeError("本地词库不可写")
+            with sqlite3.connect(str(db_file), timeout=30) as conn:
+                existing = {str(row[0]) for row in conn.execute("SELECT title FROM memes")}
+            official_titles = {str(row[0]) for row in rows}
+            added = len(official_titles - existing)
+            updated = len(official_titles & existing)
+            local_only = len(existing - official_titles)
+            total = len(existing | official_titles)
+            backup = self._backup_local_db(db_file)
+            with sqlite3.connect(str(db_file), timeout=30) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO memes "
+                    "(title,slug,tags,usage,origin,other,summary,aliases) VALUES (?,?,?,?,?,?,?,?)",
+                    rows,
+                )
+                conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+                meta_rows = [
+                    ("count", str(total)),
+                    ("source", f"github:{_OFFICIAL_REPO}/data/memes.db"),
+                    ("updated_at", time.strftime("%Y-%m-%d %H:%M:%S")),
+                ]
+                if official_meta.get("built_at"):
+                    meta_rows.append(("built_at", official_meta["built_at"]))
+                conn.executemany(
+                    "INSERT OR REPLACE INTO meta (key,value) VALUES (?,?)", meta_rows,
+                )
+                conn.commit()
+            self._prune_backups()
+            return {
+                "ok": True,
+                "added": added,
+                "updated": updated,
+                "local_only": local_only,
+                "total": total,
+                "built_at": official_meta.get("built_at") or "",
+                "backup": backup.name,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": f"写入本地词库失败：{str(exc)[:160]}"}
+        finally:
+            tmp.unlink(missing_ok=True)
     def _read_feedback(self) -> dict[str, Any]:
         if self.feedback_path.exists():
             try:

@@ -1700,6 +1700,17 @@
   },
   {
     "kind": "http",
+    "path": "/api/plugins/memewiki/update",
+    "methods": [
+      "POST"
+    ],
+    "name": "memewiki_update",
+    "signature": [],
+    "returns": "dict[str, Any]",
+    "endpoint": "memewiki_update"
+  },
+  {
+    "kind": "http",
     "path": "/api/plugins/memewiki/entries",
     "methods": [
       "GET"

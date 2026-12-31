@@ -76,7 +76,7 @@ def register_plugins_routes(ctx: RouterContext) -> None:
                 {
                     "id": "vision",
                     "name": "聊天图片理解与高精度再读",
-                    "description": "首轮廉价描述收到即读；截图里的数值/报错/聊天记录看不清时，可主动 vision_read 放大、按区域或逐字 OCR；不认识角色/出处时可配合 DeepSeek 官方搜图 (search_image) 以图搜图。",
+                    "description": "近期聊图主脑同窗直看，历史/未附图片按需批量速记（长截图与偷图候选即时速记）；细节看不清时可主动 vision_read 放大、按区域或逐字 OCR；不认识角色/出处时可配合 DeepSeek 官方搜图 (search_image) 以图搜图。",
                     "enabled": runtime.config.app.plugins.vision.enabled,
                     "can_toggle": True,
                     "cache": runtime.image_cache.status(),
@@ -106,7 +106,7 @@ def register_plugins_routes(ctx: RouterContext) -> None:
                 {
                     "id": "bilibili",
                     "name": "B 站刷视频与账号",
-                    "description": "支持扫码/Cookie 登录 B 站、刷热门与关注动态、搜索视频/UP 主、看 UP 主主页、读字幕和热评，长视频可丢后台异步看。",
+                    "description": "支持扫码/Cookie 登录 B 站（工具与互动通道共享同一账号）、刷热门与关注动态、搜索视频/UP 主、看 UP 主主页、读字幕和热评，长视频可丢后台异步看。",
                     "enabled": runtime.config.app.plugins.bilibili.enabled,
                     "can_toggle": True,
                     "account": runtime.bili_auth.status_dict(),
@@ -314,7 +314,10 @@ def register_plugins_routes(ctx: RouterContext) -> None:
     @app.post("/api/plugins/bilibili/login/poll")
     async def bilibili_qr_poll(payload: dict[str, Any]) -> dict[str, Any]:
         try:
-            return await runtime.bili_auth.poll_qr_login(str(payload.get("qrcode_key") or ""))
+            res = await runtime.bili_auth.poll_qr_login(str(payload.get("qrcode_key") or ""))
+            if res.get("state") == "logged_in":
+                runtime.bilibili_session.invalidate_auth_cache()
+            return res
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)[:200]) from exc
 
@@ -322,13 +325,16 @@ def register_plugins_routes(ctx: RouterContext) -> None:
     async def bilibili_cookie_import(payload: dict[str, Any]) -> dict[str, Any]:
         try:
             st = await runtime.bili_auth.import_cookie(str(payload.get("cookie") or ""))
+            runtime.bilibili_session.invalidate_auth_cache()
             return {"ok": True, "status": st}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)[:200]) from exc
 
     @app.post("/api/plugins/bilibili/logout")
     async def bilibili_logout() -> dict[str, Any]:
-        return {"ok": True, "status": runtime.bili_auth.logout()}
+        st = runtime.bili_auth.logout()
+        runtime.bilibili_session.invalidate_auth_cache()
+        return {"ok": True, "status": st}
 
     # --- MemeWiki (dsh-memewiki) ---
     @app.get("/api/plugins/memewiki/state")
@@ -353,6 +359,13 @@ def register_plugins_routes(ctx: RouterContext) -> None:
             mw.feedback_contact = str(payload["feedback_contact"] or "").strip()[:200]
         runtime.config.save_app(cfg)
         return {"ok": True, **runtime.memewiki.status_dict()}
+
+    @app.post("/api/plugins/memewiki/update")
+    async def memewiki_update() -> dict[str, Any]:
+        result = await runtime.memewiki.pull_official_update()
+        if not result.get("ok"):
+            return result
+        return {**result, "state": runtime.memewiki.status_dict()}
 
     @app.get("/api/plugins/memewiki/entries")
     async def memewiki_entries(q: str = "", limit: int = 30, offset: int = 0) -> dict[str, Any]:

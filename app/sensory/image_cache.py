@@ -93,6 +93,14 @@ class ImageCache:
         # A022：(image_id, max_edge, prefer_jpeg) -> (b64, mime, is_anim)。
         # 同一张图在同一回合会被 Planner(1280) 和 Talker(1024) 各编码一次，35~300ms 纯白做。
         self._prepared: OrderedDict[tuple[str, int, bool], tuple[str, str, bool]] = OrderedDict()
+        self._summary_requester: Any = None
+        self._metrics: dict[str, int] = {
+            "summary_lookups": 0,
+            "summary_hits": 0,
+            "summary_requests": 0,
+            "prepared_hits": 0,
+            "prepared_misses": 0,
+        }
         self._load()
         before = len(self._items)
         self._prune()
@@ -164,9 +172,28 @@ class ImageCache:
 
     def summary_for(self, image_id: str) -> str:
         """已有视觉存根（空串 = 还没有）。同 sha256 的图复用，不必再问一次 VLM。"""
+        self._metrics["summary_lookups"] += 1
         rec = self._items.get(str(image_id))
         raw = str(getattr(rec, "summary", "") or "").strip()
-        return "" if is_placeholder_summary(raw) else raw
+        out = "" if is_placeholder_summary(raw) else raw
+        if out:
+            self._metrics["summary_hits"] += 1
+        return out
+
+    def set_summary_requester(self, requester: Any) -> None:
+        """Register a background summary scheduler (the concrete scheduler lives in the QQ adapter)."""
+        self._summary_requester = requester if callable(requester) else None
+
+    def request_summary(self, image_id: str, stream_id: str = "") -> bool:
+        """Ask the background summarizer to describe an older/otherwise uncached image."""
+        requester = self._summary_requester
+        if not callable(requester):
+            return False
+        self._metrics["summary_requests"] += 1
+        try:
+            return bool(requester(str(image_id or "").strip(), str(stream_id or "")))
+        except Exception:
+            return False
 
     def prepare_for_model(
         self,
@@ -184,9 +211,11 @@ class ImageCache:
         if hit is not None:
             rec = self._items.get(str(image_id))
             if rec is not None:
+                self._metrics["prepared_hits"] += 1
                 self._prepared.move_to_end(key)
                 return rec, hit[0], hit[1], hit[2]
             self._prepared.pop(key, None)
+        self._metrics["prepared_misses"] += 1
         got = self.get(image_id)
         if got is None:
             return None
@@ -458,9 +487,17 @@ class ImageCache:
                 pass
 
     def status(self) -> dict[str, Any]:
+        summary_lookups = self._metrics["summary_lookups"]
+        summary_hits = self._metrics["summary_hits"]
+        prepared_lookups = self._metrics["prepared_hits"] + self._metrics["prepared_misses"]
         return {
             "count": len(self._items),
             "total_bytes": sum(r.size for r in self._items.values()),
             "max_files": self.max_files,
             "max_mb": self.max_bytes // (1024 * 1024),
+            "metrics": dict(self._metrics),
+            "summary_hit_rate": round(summary_hits / summary_lookups * 100.0, 1) if summary_lookups else 0.0,
+            "prepared_hit_rate": (
+                round(self._metrics["prepared_hits"] / prepared_lookups * 100.0, 1) if prepared_lookups else 0.0
+            ),
         }

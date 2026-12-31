@@ -22,15 +22,14 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
-from app.config import ConfigManager, mask_account, normalize_proxy_url
+from app.config import ConfigManager, mask_account
+from app.bilibili.session import BilibiliSession
+from app.bilibili.policy import channel_write_capability
+from app.bilibili.outbound import BilibiliOutbound
 from app.db.sqlite import Database
 from app.schemas import DeliveryReceipt, UnifiedMessageEvent
 from .base import ChannelAdapter, ChannelCapabilities, ChannelModeProfile, ChannelStatus
 
-_DEFAULT_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-)
 
 
 def _format_bili_dev_id() -> str:
@@ -65,6 +64,7 @@ class BilibiliChannelAdapter(ChannelAdapter):
         auth_manager: Any,
         db: Database | None = None,
         *,
+        session: BilibiliSession | None = None,
         on_event: Callable[[UnifiedMessageEvent], Awaitable[None]] | None = None,
         on_log: Callable[[str, str, str], None] | None = None,
         day_stream: Any = None,
@@ -72,6 +72,8 @@ class BilibiliChannelAdapter(ChannelAdapter):
     ) -> None:
         self.config = config
         self.auth_manager = auth_manager
+        self._session = session or BilibiliSession(config, auth_manager)
+        self._outbound = BilibiliOutbound(self._session)
         self.db = db
         self.on_event = on_event
         self.on_log = on_log
@@ -154,43 +156,15 @@ class BilibiliChannelAdapter(ChannelAdapter):
 
     def _get_auth_info(self) -> tuple[str, str, str]:
         """返回 (sessdata, bili_jct, my_uid)。绝不把明文写进日志。"""
-        cookies = self.auth_manager.get_cookies_dict() if self.auth_manager is not None else {}
-        sess = str(cookies.get("SESSDATA") or self.config.app.plugins.bilibili.sessdata or "").strip()
-        csrf = str(cookies.get("bili_jct") or "").strip()
-        my_uid = str(cookies.get("DedeUserID") or "").strip()
-        return sess, csrf, my_uid
+        return self._session.auth_info()
 
     def _headers(self, referer: str = "https://www.bilibili.com/") -> dict[str, str]:
-        sess, csrf, my_uid = self._get_auth_info()
-        parts: list[str] = []
-        if sess:
-            parts.append(f"SESSDATA={sess}")
-        if csrf:
-            parts.append(f"bili_jct={csrf}")
-        if my_uid:
-            parts.append(f"DedeUserID={my_uid}")
-        h = {
-            "User-Agent": _DEFAULT_UA,
-            "Referer": referer,
-            "Origin": "https://www.bilibili.com",
-        }
-        if parts:
-            h["Cookie"] = "; ".join(parts)
-        return h
+        return self._session.headers(referer)
 
     def _make_client(self) -> httpx.AsyncClient:
         if self._http_client_factory is not None:
             return self._http_client_factory()
-        b = self.config.app.plugins.bilibili
-        kw: dict[str, Any] = {
-            "timeout": float(b.request_timeout_sec or 12.0),
-            "follow_redirects": False,
-            "trust_env": False,
-        }
-        proxy = normalize_proxy_url(b.proxy_url)
-        if proxy:
-            kw["proxy"] = proxy
-        return httpx.AsyncClient(**kw)
+        return self._session.client()
 
     # ------------------------------------------------------------------ 持久化游标与防风控状态
     async def _load_state(self) -> None:
@@ -777,9 +751,10 @@ class BilibiliChannelAdapter(ChannelAdapter):
                 self._log("warn", f"B 站外发触发限流保护：{rate_reason}")
                 return DeliveryReceipt(ok=False, error=rate_reason)
 
-            if sid.startswith("bilibili:comment:"):
+            write_capability = channel_write_capability(sid)
+            if write_capability == "channel_comment_write":
                 return await self._send_comment_reply(sid, clean_text, csrf=csrf, meta=m)
-            if sid.startswith("bilibili:private:"):
+            if write_capability == "channel_dm_write":
                 receiver_uid = sid.split(":", 2)[2]
                 return await self._send_dm(receiver_uid, clean_text, csrf=csrf, my_uid=my_uid)
             return DeliveryReceipt(ok=False, error=f"unsupported_bilibili_stream:{sid}")
@@ -808,30 +783,19 @@ class BilibiliChannelAdapter(ChannelAdapter):
             return DeliveryReceipt(ok=False, error=f"thread_turn_cap({max_turns})")
 
         clipped = text[: self.capabilities.max_reply_chars].strip()
-        payload = {
-            "type": ctype,
-            "oid": oid,
-            "root": root_rpid,
-            "parent": parent_rpid,
-            "message": clipped,
-            "plat": 1,
-            "csrf": csrf,
-        }
         async with self._make_client() as client:
-            resp = await client.post(
-                "https://api.bilibili.com/x/v2/reply/add",
-                data=payload,
-                headers=self._headers("https://www.bilibili.com/"),
+            status_code, body, call_error = await self._outbound.post_comment_reply(
+                client,
+                comment_type=ctype, oid=oid, root_rpid=root_rpid, parent_rpid=parent_rpid,
+                message=clipped, csrf=csrf,
             )
-            if resp.status_code == 412:
+            if status_code == 412:
                 self._handle_bili_risk_code(412, "reply/add")
                 return DeliveryReceipt(ok=False, error="bilibili_http_412", retcode=412)
-            if resp.status_code != 200:
-                return DeliveryReceipt(ok=False, error=f"bilibili_http_{resp.status_code}", retcode=resp.status_code)
-            try:
-                body = resp.json()
-            except Exception:
-                return DeliveryReceipt(ok=False, error="bilibili_invalid_json", retcode=resp.status_code)
+            if status_code != 200:
+                return DeliveryReceipt(ok=False, error=f"bilibili_http_{status_code}", retcode=status_code)
+            if call_error == "invalid_json" or body is None:
+                return DeliveryReceipt(ok=False, error="bilibili_invalid_json", retcode=status_code)
             code = int(body.get("code", -1))
             if code != 0:
                 self._handle_bili_risk_code(code, "reply/add")
@@ -881,37 +845,19 @@ class BilibiliChannelAdapter(ChannelAdapter):
         elif cfg.dm_mutual_only:
             self._log("warn", "B 站出站私信拦截：白名单为空且开启了私信保护")
             return DeliveryReceipt(ok=False, error="dm_whitelist_empty")
-        payload = {
-            "msg[sender_uid]": my_uid,
-            "msg[receiver_id]": receiver_uid,
-            "msg[receiver_type]": 1,
-            "msg[msg_type]": 1,
-            "msg[msg_status]": 0,
-            "msg[content]": json.dumps({"content": text[:800]}, ensure_ascii=False),
-            "msg[timestamp]": int(time.time()),
-            "msg[new_face_version]": 0,
-            "msg[dev_id]": self._dev_id,
-            "from_firework": 0,
-            "build": 0,
-            "mobi_app": "web",
-            "csrf_token": csrf,
-            "csrf": csrf,
-        }
         async with self._make_client() as client:
-            resp = await client.post(
-                "https://api.vc.bilibili.com/web_im/v1/web_im/send_msg",
-                data=payload,
-                headers=self._headers("https://message.bilibili.com/"),
+            status_code, body, call_error = await self._outbound.post_dm(
+                client,
+                sender_uid=my_uid, receiver_uid=receiver_uid, message=text,
+                csrf=csrf, dev_id=self._dev_id,
             )
-            if resp.status_code == 412:
+            if status_code == 412:
                 self._handle_bili_risk_code(412, "dm/send_msg")
                 return DeliveryReceipt(ok=False, error="bilibili_http_412", retcode=412)
-            if resp.status_code != 200:
-                return DeliveryReceipt(ok=False, error=f"bilibili_http_{resp.status_code}", retcode=resp.status_code)
-            try:
-                body = resp.json()
-            except Exception:
-                return DeliveryReceipt(ok=False, error="bilibili_invalid_json", retcode=resp.status_code)
+            if status_code != 200:
+                return DeliveryReceipt(ok=False, error=f"bilibili_http_{status_code}", retcode=status_code)
+            if call_error == "invalid_json" or body is None:
+                return DeliveryReceipt(ok=False, error="bilibili_invalid_json", retcode=status_code)
             code = int(body.get("code", -1))
             if code != 0:
                 self._handle_bili_risk_code(code, "dm/send_msg")

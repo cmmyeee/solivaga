@@ -196,7 +196,7 @@ export const KNOB_GROUPS = [
 
 export const STAGE_LABELS = {
   planner: "① 主脑 Planner",
-  vision_first_pass: "② 入站看图",
+  vision_first_pass: "② 图片速记",
   vision_read: "③ 放大重读",
   consolidator: "④ 记忆整编",
   compaction_diary: "⑤ 日记压缩",

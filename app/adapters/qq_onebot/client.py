@@ -18,6 +18,7 @@ from fastapi import WebSocket
 
 from app.adapters.qq_onebot.cache import OneBotLazyCache
 from app.adapters.qq_onebot.media import OneBotMediaParser, _format_human_size
+from app.adapters.qq_onebot.image_summary import ImageSummaryBatcher
 from app.adapters.qq_onebot.qq_faces import format_qq_face, resolve_qq_face_id, text_to_onebot_segments
 from app.adapters.qq_onebot import media_outbound as _media_outbound
 from app.config import ConfigManager, mask_account
@@ -163,6 +164,7 @@ class QQOneBotAdapter:
         on_status: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         on_log: Callable[[str, str, str], None] | None = None,
         vision_describe: Callable[[bytes, str, str], Awaitable[str]] | None = None,
+        vision_describe_batch: Callable[[list[dict[str, Any]]], Awaitable[dict[str, str]]] | None = None,
         meme_vault: MemeVault | None = None,
         image_cache: Any = None,
     ) -> None:
@@ -173,8 +175,19 @@ class QQOneBotAdapter:
         self.on_status = on_status
         self.on_log = on_log
         self.vision_describe = vision_describe
+        self.vision_describe_batch = vision_describe_batch
         self.meme_vault = meme_vault
         self.image_cache = image_cache
+        self._summary_batcher = (
+            ImageSummaryBatcher(
+                summarize_one=self._summarize_image_one,
+                summarize_batch=self._summarize_image_batch if vision_describe_batch is not None else None,
+                on_summary=self._store_image_summary,
+                summary_lookup=(image_cache.summary_for if image_cache is not None and hasattr(image_cache, "summary_for") else None),
+            )
+            if image_cache is not None and (vision_describe is not None or vision_describe_batch is not None)
+            else None
+        )
 
         self.cache = OneBotLazyCache(
             ttl_sec=1800,
@@ -214,6 +227,53 @@ class QQOneBotAdapter:
         self._last_online_status_ts: float = 0.0
         self._online_status_fail: int = 0
         self._online_status_unsupported: bool = False
+
+    async def _summarize_image_one(self, job: dict[str, Any]) -> str:
+        if self.vision_describe is None:
+            return ""
+        return str(
+            await self.vision_describe(
+                job["raw"], str(job.get("mime") or "image/jpeg"), str(job.get("qq_summary") or ""),
+            )
+            or ""
+        )
+
+    async def _summarize_image_batch(self, jobs: list[dict[str, Any]]) -> dict[str, str]:
+        if self.vision_describe_batch is None:
+            return {}
+        return await self.vision_describe_batch(jobs)
+
+    def _store_image_summary(self, job: dict[str, Any], text: str) -> None:
+        if self.image_cache is not None and hasattr(self.image_cache, "update_summary"):
+            self.image_cache.update_summary(str(job.get("image_id") or ""), str(text or ""))
+
+    def request_image_summary(self, image_id: str, stream_id: str = "") -> bool:
+        """Queue an on-demand first-pass summary (called by prompt_context for older images)."""
+        if self._summary_batcher is None or self.image_cache is None:
+            return False
+        iid = str(image_id or "").strip()
+        if not iid:
+            return False
+        try:
+            if hasattr(self.image_cache, "summary_for") and str(self.image_cache.summary_for(iid) or "").strip():
+                return False
+            got = self.image_cache.get(iid) if hasattr(self.image_cache, "get") else None
+        except Exception:
+            return False
+        if not got:
+            return False
+        rec, raw = got
+        return self._summary_batcher.enqueue(
+            iid,
+            raw,
+            str(getattr(rec, "mime", "image/jpeg") or "image/jpeg"),
+            stream_id=str(stream_id or getattr(rec, "stream_id", "") or ""),
+        )
+
+    def summary_stats(self) -> dict[str, Any]:
+        if self._summary_batcher is None:
+            return {"enabled": False}
+        return {"enabled": True, **self._summary_batcher.stats()}
 
     def _should_namespace_msg_id(self) -> bool:
         if self._use_ephemeral_ids:
@@ -409,6 +469,7 @@ class QQOneBotAdapter:
             "groups_cached": len(self.cache.groups),
             "last_error": self.last_error,
             "risk_breaker": self.risk_breaker.status_dict(),
+            "image_summary": self.summary_stats(),
         }
 
     async def start(self) -> None:
@@ -449,6 +510,8 @@ class QQOneBotAdapter:
             t.cancel()
         if bg_pending:
             await asyncio.gather(*bg_pending, return_exceptions=True)
+        if self._summary_batcher is not None:
+            await self._summary_batcher.close()
         self._task = None
         await self._emit_status()
 
@@ -1562,8 +1625,9 @@ class QQOneBotAdapter:
                         pass
 
         # When local ImageCache is active, deliver immediately so Planner sees the actual image
-        # in the same multimodal window without blocking 10s on VLM prose; enrich cache asynchronously
-        # as a lightweight factual stub for older out-of-window turns & meme stealing.
+        # in the same multimodal window without blocking on VLM prose. Ordinary images are not
+        # eagerly summarized here: prompt_context requests a lazy background summary when an older,
+        # non-attached image actually needs one. Meme-steal candidates keep the old eager path.
         if self.image_cache is not None and cached_id:
             # A022：同一张图（同 sha256 = 同 image_id）之前已经存过档，别再花 9 秒问一次 VLM
             existing_summary = ""
@@ -1576,9 +1640,25 @@ class QQOneBotAdapter:
                     str(sub_type or "") == "1"
                     or "动画表情" in summary
                 )
+                memes_cfg = getattr(getattr(self.config.app, "plugins", None), "memes", None)
+                auto_steal_enabled = bool(
+                    self.meme_vault is not None
+                    and memes_cfg is not None
+                    and bool(getattr(memes_cfg, "enabled", False))
+                    and bool(getattr(memes_cfg, "auto_steal", False))
+                )
+                sticker_like = str(sub_type or "") == "1" or "动画表情" in summary
+                long_screenshot = bool(
+                    cached_w > 0
+                    and cached_h >= 1600
+                    and (cached_h / cached_w) >= 2.2
+                )
                 # 并发保护：同一张图在飞去重；群聊斗图积压（在飞后台任务 >= 3）时直接跳过非 @我 的动画表情背景 VLM，
                 # 防止斗图风暴堵死主脑网关，只保留普通静态图/截图走串行信号量补存根。
-                if cached_id in self._enrich_inflight:
+                # 长截图首轮必须能看到本地 OCR 速记，因此保留入站即时异步通道；普通图片仍按需懒加载。
+                if not (long_screenshot or (auto_steal_enabled and sticker_like)):
+                    pass
+                elif cached_id in self._enrich_inflight:
                     pass
                 elif is_group_sticker and len(self._bg_tasks) >= 3:
                     pass

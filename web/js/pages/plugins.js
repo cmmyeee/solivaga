@@ -40,15 +40,24 @@ export async function renderPlugins(root) {
               </div>
               <div style="margin:6px 0"><span class="badge ${p.enabled ? "green" : "red"}">${p.enabled ? "已启用" : "已关闭"}</span></div>
               <p style="margin:4px 0 10px"><small>${esc(p.description)}</small></p>
+              ${
+                p.id === "vision" && p.cache
+                  ? `<div class="row" style="gap:5px;flex-wrap:wrap;margin:0 0 8px">
+                      <span class="badge" title="本地图片缓存数量 / 上限">缓存 ${Number(p.cache.count || 0)}/${Number(p.cache.max_files || 0)}</span>
+                      <span class="badge accent" title="按需图片摘要缓存命中率">摘要命中 ${Number(p.cache.summary_hit_rate || 0)}%</span>
+                      <span class="badge" title="预处理图片缓存命中率">预处理命中 ${Number(p.cache.prepared_hit_rate || 0)}%</span>
+                    </div>`
+                  : ""
+              }
               <div class="row" style="flex-wrap:wrap;gap:5px">${(p.tools || [])
                 .map((t) => {
                   const ac = Boolean(t.autonomy_core);
                   const def = Boolean(t.deferred);
                   const suffix = ac ? " ·自主核心" : def ? " ·按需" : "";
                   const tip = ac
-                    ? `自主核心：自主窗口直发；聊天是否可用取决于通道/信任域限制${def ? "（允许时也可用 tool_discover 展开）" : ""}`
+                    ? `自主核心：自主窗口直发；聊天是否可用取决于通道/信任域限制${def ? "（允许时也可用 tool_discover / tool_invoke 按需调用）" : ""}`
                     : def
-                      ? "按需：仅当前场景与信任域允许时，可通过 tool_discover 展开"
+                      ? "按需：仅当前场景与信任域允许时，可通过 tool_discover 查参数并由 tool_invoke 执行"
                       : "常规工具：仅在当前场景与信任域允许时直发";
                   return `<code title="${esc(tip)}">${esc(t.name)}${suffix}</code>`;
                 })
@@ -441,11 +450,17 @@ export async function renderPlugins(root) {
     };
     bindMemeGridHandlers();
   } else if (state.pluginsTab === "network") {
+    const mwRepo = String(mwStateRes.official_repo || "thawline/dsh-memewiki");
+    const mwUrl = /^https:\/\//.test(String(mwStateRes.official_url || "")) ? String(mwStateRes.official_url) : "";
+    const mwBuilt = String(mwStateRes.built_at || "").trim();
+    const mwSourceHtml = mwUrl
+      ? `<a href="${esc(mwUrl)}" target="_blank" rel="noopener noreferrer">${esc(mwRepo)}</a>`
+      : esc(mwRepo);
     body.innerHTML = `
       <div class="grid-2">
         <div class="panel">
           <div class="panel-header">
-            <div><h2>📺 B 站登录 &amp; 联网搜索代理</h2><small>${biliAcc.logged_in ? `已登录: ${esc(biliAcc.uname || "")}` : "当前匿名模式"}</small></div>
+            <div><h2>📺 B 站登录 &amp; 联网搜索代理</h2><small>${biliAcc.logged_in ? `已登录: ${esc(biliAcc.uname || "")}` : "当前匿名模式"} · 工具与互动通道共享同一账号（切人格不切号）</small></div>
             ${toggleSwitchHtml("bili-en", Boolean(biliCfg.enabled), biliCfg.enabled ? "B站已开" : "已关")}
           </div>
           <div class="panel-body">
@@ -499,7 +514,7 @@ export async function renderPlugins(root) {
 
         <div class="panel">
           <div class="panel-header">
-            <div><h2>📖 梗百科 (${mwStateRes.total || 0}条)</h2><small>群聊问梗自动预取解释</small></div>
+            <div><h2>📖 梗百科 (${mwStateRes.total || 0}条)</h2><small>群聊问梗自动预取解释 · 官方库 ${mwSourceHtml}${mwBuilt ? ` · 构建 ${esc(mwBuilt)}` : ""}</small></div>
             ${toggleSwitchHtml("mw-en", Boolean(mwCfg.enabled ?? true))}
           </div>
           <div class="panel-body">
@@ -508,6 +523,7 @@ export async function renderPlugins(root) {
               ${toggleSwitchHtml("mw-troll-on", Boolean(mwCfg.troll_override), "调串子度")}
               <input id="mw-troll-lvl" type="number" min="0" max="100" style="width:72px" value="${Number(mwCfg.troll_level ?? 50)}" />
               <button class="btn small primary" id="mw-save-cfg">保存</button>
+              <button class="btn small tonal" id="mw-update-btn" title="从官方仓库 ${esc(mwRepo)} 拉取最新词库（保留本地独有词，自动备份旧库）">⬇️ 拉取官方更新</button>
             </div>
             <div class="row" style="margin-bottom:10px">
               <input id="mw-search-q" style="flex:1" placeholder="搜梗，如 薯条..." />
@@ -624,6 +640,23 @@ export async function renderPlugins(root) {
         }),
       });
       toast("已保存梗百科设置");
+    };
+    $("mw-update-btn").onclick = async () => {
+      const btn = $("mw-update-btn");
+      if (btn.disabled) return;
+      if (!window.confirm(`将从官方仓库 ${mwRepo} 拉取最新词库；官方词会更新，本地独有词保留，旧词库会自动备份。继续？`)) return;
+      btn.disabled = true;
+      btn.textContent = "更新中…";
+      try {
+        const res = await api("/api/plugins/memewiki/update", { method: "POST" });
+        if (res?.ok === false) throw new Error(res.error || "更新失败");
+        toast(`梗百科已更新：新增 ${Number(res.added) || 0}，更新 ${Number(res.updated) || 0}，本地保留 ${Number(res.local_only) || 0}，共 ${Number(res.total) || 0} 条`);
+        renderPlugins(root);
+      } catch (err) {
+        toast(`梗百科更新失败：${err.message || err}`);
+        btn.disabled = false;
+        btn.textContent = "⬇️ 拉取官方更新";
+      }
     };
     $("mw-search-btn").onclick = async () => {
       const res = await api(`/api/plugins/memewiki/entries?q=${encodeURIComponent($("mw-search-q").value.trim())}&limit=12`);

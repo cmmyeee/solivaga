@@ -2,7 +2,7 @@ import { esc, renderInlineMarkdown } from "../../md.js";
 import { $, api, cacheHitStats, fmtTime, toast } from "../api.js";
 import { EFFORT_LABELS, ROLE_META, STAGE_LABELS, state, triggerLabel } from "../state.js";
 import { renderLogs } from "./logs.js";
-import { renderPrompts } from "./prompts.js";
+import { renderPrompts } from "./prompts.js?v=164";
 
 // =========================================================================
 // UNIFIED MANUAL DEBUG TRIGGERS (Exposed in both #debug/live & ⚡ Drawer)
@@ -293,6 +293,16 @@ async function renderLiveControlTab(root, ctx) {
   const traces = (b.recent_thoughts || []).slice(0, 6);
   const qqTool = b.qq_chat_tool_rate || {};
   const qqToolPct = Number(qqTool.rate_pct || 0);
+  const imgSum = ob.image_summary || {};
+  const imgSumParts = [
+    `图速记 批${Number(imgSum.batch_requests || 0)}/单${Number(imgSum.single_requests || 0)}`,
+    `落${Number(imgSum.summaries_written || 0)}`,
+    `队${Number(imgSum.pending || 0)}`,
+  ];
+  if (Number(imgSum.fallback_requests || 0) > 0) imgSumParts.push(`回退${Number(imgSum.fallback_requests)}`);
+  if (Number(imgSum.failed || 0) > 0) imgSumParts.push(`败${Number(imgSum.failed)}`);
+  const imgSumText = imgSumParts.join(" · ");
+  const imgSumTip = `后台图片速记统计：批请求 ${Number(imgSum.batch_requests || 0)}（图 ${Number(imgSum.batch_images || 0)}） / 单图 ${Number(imgSum.single_requests || 0)} / 单图回退 ${Number(imgSum.fallback_requests || 0)} / 写入 ${Number(imgSum.summaries_written || 0)} / 排队 ${Number(imgSum.pending || 0)} / 失败 ${Number(imgSum.failed || 0)}`;
 
   const qqIssueBanner =
     ob.enabled && !ob.online
@@ -348,7 +358,7 @@ async function renderLiveControlTab(root, ctx) {
         <div class="metric-head"><span class="metric-label">近 50 轮 QQ 工具调用率</span><span class="badge accent">${Number(qqTool.with_tools || 0)}/${Number(qqTool.sampled || 0)}</span></div>
         <div class="metric-value">${esc(String(qqToolPct))}<span class="unit">%</span></div>
         <div class="metric-bar"><i style="width:${Math.min(100, qqToolPct)}%"></i></div>
-        <div class="metric-sub">按最近 50 轮 QQ 对话统计</div>
+        <div class="metric-sub" title="${esc(imgSumTip)}" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(imgSumText)}</div>
       </div>
     </div>
 

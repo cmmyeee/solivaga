@@ -591,6 +591,15 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                     continue
                 # 热窗口增量轮：前几轮已经直传看过或发过速记的旧图不再重复灌进 <context>
                 if is_hot_delta and iid in _hot_seen_imgs:
+                    if (
+                        iid not in _hot_retained_imgs
+                        and iid not in attached_ids
+                        and callable(getattr(cache, "request_summary", None))
+                    ):
+                        try:
+                            cache.request_summary(iid, stream.stream_id)
+                        except Exception:
+                            pass
                     continue
                 # 已附原图的一般不再重复速记（原图优先）；但整屏长截图的像素里正文只有十几像素高，
                 # 模型只能看清中间那张表情包——这类必须以速记里的转录为准，所以照样列出来。
@@ -628,6 +637,11 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                     tag = "（整屏截图·文字以速记为准）" if tall_shot else ""
                     older_notes.append(f"- #{iid}{tag}: {safe_cap}")
                     emitted_older_img_ids.add(iid)
+                elif callable(getattr(cache, "request_summary", None)):
+                    try:
+                        cache.request_summary(iid, stream.stream_id)
+                    except Exception:
+                        pass
         if older_notes and not (focus_imgs.mode == "text_only" and target_raw_txt.startswith("[引用:") and not target_has_vref):
             blocks.append(
                 "【前图速记】\n"

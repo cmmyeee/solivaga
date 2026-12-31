@@ -242,3 +242,24 @@ async def test_self_core_recovers_faster_from_negative_mood(tmp_path):
         assert st2.mood_valence >= -0.30
     finally:
         await db.close()
+
+
+def test_older_unattached_image_requests_lazy_summary_but_focus_image_does_not(tmp_path):
+    ic, ids = _cache(tmp_path, count=1)
+    calls: list[tuple[str, str]] = []
+    ic.set_summary_requester(lambda image_id, stream_id: calls.append((image_id, stream_id)) or True)
+    msgs = [
+        _msg("m1", f"[图片#{ids[0]}]", pid="p_1", ago=40_000),
+        _msg("m2", "今晚吃啥", pid="p_2", ago=10_000, at_bot=True),
+    ]
+    built = _planner(tmp_path, msgs, ic=ic, focus_msg_id="m2")
+    assert calls == [(ids[0], "qq:group:1")]
+    assert isinstance(built[-1]["content"], str)
+
+    calls.clear()
+    ic_focus, ids_focus = _cache(tmp_path / "focus", count=1)
+    ic_focus.set_summary_requester(lambda image_id, stream_id: calls.append((image_id, stream_id)) or True)
+    focus_msgs = [_msg("m1", f"[图片#{ids_focus[0]}] 这张图里啥", at_bot=True)]
+    built_focus = _planner(tmp_path, focus_msgs, ic=ic_focus, focus_msg_id="m1")
+    assert isinstance(built_focus[-1]["content"], list)
+    assert calls == [], "直接附原图的焦点消息不应再请求后台 VLM"

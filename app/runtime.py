@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import json
 import os
 from pathlib import Path
 import time
@@ -42,7 +43,8 @@ from app.memory.person_store import PersonStore
 from app.memory.recall import MemoryRecall
 from app.memory.self_note_store import SelfNoteStore
 from app.memory.vault import MemoryVault
-from app.plugins.bilibili_auth import BilibiliAuthManager
+from app.bilibili.auth import BilibiliAuthManager
+from app.bilibili.session import BilibiliSession
 from app.plugins.bilibili_tools import register_bilibili_tools
 from app.plugins.mcp_client import MCPClientManager
 from app.plugins.meme_tools import register_meme_tools
@@ -59,6 +61,16 @@ from app.sensory.image_cache import ImageCache
 from app.sensory.stream_manager import StreamManager
 from app.sensory.vision_clean import clean_screenshot_text, clean_vision_description
 from app.server.ws_hub import WSHub
+
+
+_VISION_BATCH_SYSTEM_PROMPT = (
+    "你是聊天图片的首轮速记员。你会收到一组按编号排列的聊天图片，请逐张看图，"
+    "用 25~90 字客观大白话记录看得见的画面事实与图中原文字；不要分析笑点、不要总结氛围、"
+    "不要编造未看见的内容，不要输出思考过程或 Markdown。\n"
+    "请严格只输出一个 JSON 对象，键为图片编号字符串（\"1\"、\"2\"...），值为对应图片的中文速记。"
+    "每张图都要有独立结果，不要把一张图的内容写到另一张图；看不清的文字写“…”；"
+    "如果某张图无法读取或没有可用画面，值写空字符串。"
+)
 
 
 class SoulFlowRuntime:
@@ -177,6 +189,7 @@ class SoulFlowRuntime:
         )
         self.planner = CognitivePlanner(self.config, self.router, self.tools)
         self.bili_auth = BilibiliAuthManager(self.config, data_dir / "bilibili_account.json")
+        self.bilibili_session = BilibiliSession(self.config, self.bili_auth)
         self.memewiki = MemeWikiService(self.config, data_dir / "memewiki")
         self.intentions = IntentionStore(mem_root)
 
@@ -191,9 +204,11 @@ class SoulFlowRuntime:
             on_status=self._on_onebot_status,
             on_log=self.add_log,
             vision_describe=self._describe_chat_image,
+            vision_describe_batch=self._describe_chat_images_batch,
             meme_vault=self.meme_vault,
             image_cache=self.image_cache,
         )
+        self.image_cache.set_summary_requester(self.qq_adapter.request_image_summary)
         self.channels = ChannelManager(
             db=self.db,
             on_log=self.add_log,
@@ -205,6 +220,7 @@ class SoulFlowRuntime:
             self.config,
             self.bili_auth,
             self.db,
+            session=self.bilibili_session,
             on_event=self._on_incoming_event,
             on_log=self.add_log,
             day_stream=self.day_stream,
@@ -317,6 +333,7 @@ class SoulFlowRuntime:
             self.tools,
             config=self.config,
             auth_manager=self.bili_auth,
+            session=self.bilibili_session,
             router=self.router,
             on_watch_complete=self.heartflow.on_bili_watch_finished,
         )
@@ -555,6 +572,125 @@ class SoulFlowRuntime:
                 f"图片视觉模型只返回了推理过程/噪声，已丢弃（前60字：{raw[:60]}）",
             )
         return desc
+
+    async def _describe_chat_images_batch(self, jobs: list[dict[str, Any]]) -> dict[str, str]:
+        """Background-only multi-image first-pass summary with a stable system prefix."""
+        if not isinstance(jobs, list) or not jobs:
+            return {}
+        role = ""
+        try:
+            if self.router.is_ready("vision"):
+                role = "vision"
+            elif self.router.is_ready("planner") and (
+                not hasattr(self.router, "supports_vision") or self.router.supports_vision("planner")
+            ):
+                role = "planner"
+        except Exception:
+            role = ""
+        if not role:
+            return {}
+
+        import base64
+        from app.plugins.vision_tools import _prepare_image_with_meta, probe_media_meta
+
+        edge = max(480, int(self.config.app.plugins.vision.first_pass_edge_px or 1536))
+        parts: list[dict[str, Any]] = [
+            {"type": "text", "text": "请分别总结以下图片，严格按编号返回 JSON。"},
+        ]
+        included: list[tuple[int, str]] = []
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            iid = str(job.get("image_id") or "").strip()
+            raw = job.get("raw") or b""
+            if not iid or not isinstance(raw, (bytes, bytearray)) or not raw:
+                continue
+            mime = str(job.get("mime") or "image/jpeg")
+            try:
+                media_kind, frames, _duration = probe_media_meta(bytes(raw), mime)
+                if media_kind in ("gif", "webp_anim", "video") or int(frames or 1) > 1:
+                    continue
+                if self._is_tall_screenshot(bytes(raw), int(frames or 1)):
+                    continue
+                prepared, out_mime, is_anim, total_frames = _prepare_image_with_meta(
+                    bytes(raw), max_edge=edge, prefer_jpeg=True,
+                )
+                if is_anim or int(total_frames or 1) > 1:
+                    continue
+            except Exception:
+                continue
+            index = len(included) + 1
+            hint = " ".join(str(job.get("qq_summary") or "").split())[:40]
+            label = f"\n【图片 {index}】" + (f" QQ原图备注：{hint}" if hint else "")
+            parts.append({"type": "text", "text": label})
+            parts.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:{out_mime};base64,{base64.b64encode(prepared).decode('ascii')}"},
+            })
+            included.append((index, iid))
+        if not included:
+            return {}
+        count = len(included)
+        parts.append({"type": "text", "text": f"\n请按编号返回 {count} 个结果；只输出 JSON 对象。"})
+        messages = [
+            {"role": "system", "content": _VISION_BATCH_SYSTEM_PROMPT},
+            {"role": "user", "content": parts},
+        ]
+        raw_effort = str(getattr(self.config.app.plugins.vision, "reasoning_effort", "high") or "").strip().lower()
+        v_effort: str | None = raw_effort if raw_effort in ("none", "low", "high", "max") else None
+        from app.llm.router import llm_stage
+
+        for attempt in range(2):
+            try:
+                with llm_stage("vision_first_pass"):
+                    resp = await self.router.complete(
+                        role,
+                        messages,
+                        temperature=0.1,
+                        max_tokens=min(8192, 1024 * count + 512),
+                        reasoning_effort=("none" if attempt else v_effort),
+                    )
+            except Exception:
+                if attempt == 0:
+                    continue
+                return {}
+            parsed = self._parse_vision_batch_json(str(resp.content or ""), count)
+            if parsed:
+                return {iid: parsed[str(index)] for index, iid in included if str(index) in parsed}
+        return {}
+
+    @staticmethod
+    def _parse_vision_batch_json(raw: str, expected: int) -> dict[str, str]:
+        text = str(raw or "").strip()
+        if text.startswith("```"):
+            code_lines = text.splitlines()
+            if code_lines and code_lines[0].strip().startswith("```"):
+                code_lines = code_lines[1:]
+            if code_lines and code_lines[-1].strip() == "```":
+                code_lines = code_lines[:-1]
+            text = "\n".join(code_lines).strip()
+        start = text.find("{")
+        end = text.rfind("}")
+        if start < 0 or end <= start:
+            return {}
+        try:
+            payload = json.loads(text[start:end + 1])
+        except Exception:
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        out: dict[str, str] = {}
+        for index in range(1, expected + 1):
+            value = payload.get(str(index))
+            if value is None:
+                value = payload.get(f"图片{index}")
+            if value is None:
+                value = payload.get(f"图{index}")
+            if isinstance(value, str):
+                clean = clean_vision_description(value, limit=130)
+                if clean:
+                    out[str(index)] = clean
+        return out
 
     async def _send_from_plugin(self, stream_id: str, text: str, reply_to_msg_id: str = "") -> dict[str, Any]:
         return await runtime_plugins.send_from_plugin(self, stream_id, text, reply_to_msg_id)

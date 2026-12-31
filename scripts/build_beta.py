@@ -39,7 +39,7 @@ DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soul
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
 DEFAULT_ANCHOR_SRC = REPO_ROOT / "anchor"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_CHANGELOG = "v1.2.26：Memory Recall V3.1（热增量纯向量峰值被动召回 + 代词指代改写 + 梗百科防误撞去重 + 增强 memory_search/chat_history_read 与工具重试）、QQ 感知与轻社交（语音转写/输入态/心情在线状态、[react:] 贴表情、4 个延迟资料/头像/群信息/社交工具）、Plugin SDK v2.1（富媒体外发 send_media + 入站链接预热 + 安全 ZIP 导入）、自主逛网链接与 B 站 UP 主页查询，以及随包默认关闭的网易云/多平台链接分享样板插件。"
+DEFAULT_CHANGELOG = "v1.2.27：入站图片速记按需分批化（近期聊图主脑直看，旧图/未附图片按需每流批量速记+单图回退+5分钟负缓存，保留长截图与表情包偷图即时路径）、梗百科官方 GitHub 一键增量拉取（保留本地独有词条+自动备份）、B 站统一域模块（app/bilibili 单会话共享登录/WBI/ticket/风控与权限矩阵，切换账号/退出自动清理票据缓存），以及 WebUI 视觉缓存/批速记指标与文案全面对齐。"
 
 EXCLUDE_RUNTIME_DIRS = {"__pycache__", ".agents"}
 EXCLUDE_RUNTIME_SUFFIXES = {".pyc", ".pyo", ".pdb"}

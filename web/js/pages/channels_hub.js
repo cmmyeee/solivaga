@@ -100,7 +100,7 @@ export async function renderChannelsHub(root, ctx) {
       <div class="panel-header">
         <div>
           <h2>📺 B 站双向互动配置（评论 @/回复 + 白名单私信）</h2>
-          <small>登录态：${biliHealth.logged_in ? `已登录 ${esc(biliHealth.account_name || biliHealth.account_masked || "")}${biliHealth.has_csrf ? " · CSRF 正常" : " · 缺少 bili_jct，请重新扫码"}` : "未登录（请先到「B站 · 联网 · 梗库」扫码登录）"} · 发送配额：本小时 ${biliRate.hour_sent}/${biliRate.hour_cap} · 今日 ${biliRate.day_sent}/${biliRate.day_cap}</small>
+          <small>登录态：${biliHealth.logged_in ? `已登录 ${esc(biliHealth.account_name || biliHealth.account_masked || "")}${biliHealth.has_csrf ? " · CSRF 正常" : " · 缺少 bili_jct，请重新扫码"}` : "未登录（请先到「B站 · 联网 · 梗库」扫码登录）"} · 与 B 站工具共享登录态（切人格不切号） · 发送配额：本小时 ${biliRate.hour_sent}/${biliRate.hour_cap} · 今日 ${biliRate.day_sent}/${biliRate.day_cap}</small>
         </div>
         <div class="row" style="gap:6px">
           <button class="btn small" id="bc-goto-login">扫码登录 B 站</button>

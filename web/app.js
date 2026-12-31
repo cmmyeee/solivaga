@@ -3,14 +3,14 @@ import { $, api, toast } from "./js/api.js";
 import { applyBrandingToShell, getBotName, loadBranding, openBrandingStudioModal, openWallpaperStudioModal } from "./js/branding.js";
 import { initDesktopShell } from "./js/desktop.js";
 import { initOnboarding, openOnboardingModal } from "./js/onboarding.js";
-import { renderBrain } from "./js/pages/brain.js";
-import { renderChannelsHub } from "./js/pages/channels_hub.js";
+import { renderBrain } from "./js/pages/brain.js?v=164";
+import { renderChannelsHub } from "./js/pages/channels_hub.js?v=164";
 import { renderChat } from "./js/pages/chat.js";
-import { renderDebugDrawer, renderDebugWorkbench } from "./js/pages/debug.js";
+import { renderDebugDrawer, renderDebugWorkbench } from "./js/pages/debug.js?v=164";
 import { renderHome } from "./js/pages/home.js";
 import { renderMCPHub } from "./js/pages/mcp_hub.js";
 import { renderMemory } from "./js/pages/memory.js";
-import { renderPlugins } from "./js/pages/plugins.js";
+import { renderPlugins } from "./js/pages/plugins.js?v=164";
 import { renderQQ } from "./js/pages/qq.js";
 import { PAGE_ALIASES, PAGE_CODES, PAGE_TITLES, WORKSPACE_SUBTABS, state } from "./js/state.js";
 

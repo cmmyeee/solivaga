@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 import app.plugins.bilibili_tools as bili_mod
+import app.bilibili.read_service as bili_read_mod
 import app.plugins.surf_tools as surf_mod
 from app.brain.prompt_builder import PromptBuilder
 from app.config import ConfigManager, SurfPluginConfig
@@ -520,7 +521,7 @@ async def test_bili_user_space_overview_by_mid_url_and_nickname(
 ) -> None:
     state: dict[str, Any] = {}
     _cfg, reg = _bili_registry(tmp_path, monkeypatch, _bili_event_handler(state))
-    monkeypatch.setattr(bili_mod, "is_public_http_url", lambda url, firewall=None: (True, ""))
+    monkeypatch.setattr(bili_read_mod, "is_public_http_url", lambda url, firewall=None: (True, ""))
     ctx = _ctx()
 
     numeric = await reg.execute("bili_user_space", {"target": "90001234"}, ctx)

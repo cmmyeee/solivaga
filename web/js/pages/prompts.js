@@ -6,7 +6,7 @@ const PROMPT_STAGE_TEXT = {
   persona_core: "① 主脑 Planner · 核心人格",
   planner_rules: "① 主脑 Planner · 说话标尺",
   planner_format: "① 主脑 Planner · 输出协议",
-  vision_first_pass: "② 入站看图 · 首轮速记",
+  vision_first_pass: "② 图片速记 · 按需批量/长图即时",
   vision_detail_scene: "③ 放大重读 · 精细视觉",
   vision_ocr: "③ 放大重读 · 纯文字 OCR",
   consolidator_side_products: "④ 记忆整编 · 人物与纠错",

@@ -15,7 +15,6 @@ from app.llm.router import llm_flow_scope
 from app.guard.quiet_hours import is_quiet_hour
 from app.plugins.registry import ToolContext
 from app.schemas import format_msg_time
-from .social_outcome import evaluate_pending_outcomes, looks_like_bot_template_message
 
 logger = __import__("logging").getLogger("app.brain.heartflow")
 
@@ -53,6 +52,29 @@ def autonomy_zero_token_reason(
     return ""
 
 
+def choose_autonomy_mode(auto_cfg: Any, *, quiet_active: bool, rng: Any = None) -> str:
+    """Pick a random autonomy mode with zero weights truly disabled."""
+    weights = [
+        ("explore", max(0.0, float(getattr(auto_cfg, "explore_prob", 0.5) or 0.0))),
+        (
+            "proactive",
+            0.0
+            if quiet_active
+            else max(0.0, float(getattr(auto_cfg, "proactive_chat_prob", 0.45) or 0.0)),
+        ),
+        ("incubate", 0.20),
+    ]
+    positive = [(name, weight) for name, weight in weights if weight > 0.0]
+    picker = rng or random
+    pick = picker.uniform(0.0, sum(weight for _, weight in positive))
+    acc = 0.0
+    for name, weight in positive:
+        acc += weight
+        if pick <= acc:
+            return name
+    return positive[-1][0]
+
+
 
 
 def is_sleep_consolidate_due(auto_cfg: Any, last_compiled_ms: int, now_dt: datetime | None = None) -> bool:
@@ -82,260 +104,52 @@ class AutonomyRunnerMixin:
 
     is_sleep_consolidate_due = staticmethod(is_sleep_consolidate_due)
 
-    @staticmethod
-    def _bubble_text(raw: Any, limit: int = 48) -> str:
-        """把 expressor_out（可能是 JSON 数组气泡）压成一行可读文本。"""
-        s = str(raw or "").strip()
-        if s.startswith("["):
-            try:
-                arr = json.loads(s)
-                if isinstance(arr, list):
-                    s = " / ".join(str(x).strip() for x in arr if str(x).strip())
-            except Exception as exc:
-                logger.debug("bubble_text JSON 解析失败：%s", type(exc).__name__)
-        s = " ".join(s.split())
-        return (s[:limit] + "…") if len(s) > limit else s
 
-    @staticmethod
-    def _signals_of(raw: Any, limit: int = 2) -> list[str]:
-        try:
-            arr = json.loads(str(raw or "[]"))
-        except Exception as exc:
-            logger.debug("_signals_of 降级：%s", type(exc).__name__)
-            return []
-        if not isinstance(arr, list):
-            return []
-        return [str(x) for x in arr if str(x).strip()][:limit]
+    async def _build_incubate_digest(self, now_ms: int) -> str:
+        """P2A：给 incubate 准备「刚散场的公开对话余温」。
 
-    async def _build_incubate_digest(self, now_ms: int) -> tuple[str, str]:
-        """P2A：给 incubate 准备「刚散场的公开对话余温」与近 24h 社交体感统计。
-
-        返回 (incubate_digest, recent_outcomes_block)。**严格只读公开群**（qq:group:*）：
-        私聊/网页的内容一个字节都不许进这段素材——它最终可能被写成一句要在群里说出口的话。
-
-        素材优先级：近 15 分钟～6 小时的高误差回合（|score| >= 0.40，最多 3 条）；
-        没有高误差回合时，退化成最近活跃的公开群消息摘要（最多 8 条）。
+        **严格只读公开群**（qq:group:*）：私聊/网页的内容一个字节都不许进这段素材。
+        直接从近 24h 活跃公开群 raw_messages 生成，最多 8 条。
         """
         db = getattr(self.streams, "db", None)
         if db is None:
-            return "", ""
+            return ""
         now = int(now_ms if now_ms is not None else time.time() * 1000)
-        lo = now - 6 * 3_600_000
-        hi = now - 15 * 60_000
-        lines: list[str] = []
-        rows: list[dict[str, Any]] = []
+        msgs: list[dict[str, Any]] = []
         from app.memory.scopes import scope_is_group
 
         try:
-            rows = await db.fetchall(
-                """SELECT o.stream_id, o.outcome_label, o.outcome_score, o.signals_json,
-                          o.created_at, t.expressor_out
-                   FROM turn_outcomes o
-                   LEFT JOIN thought_traces t ON t.trace_id = o.trace_id
-                   WHERE o.stream_id LIKE '%:group:%'
-                     AND o.created_at BETWEEN ? AND ?
-                     AND ABS(o.outcome_score) >= 0.40
-                   ORDER BY ABS(o.outcome_score) DESC, o.created_at DESC LIMIT 3""",
-                (lo, hi),
-            )
-        except Exception as exc:
-            self._log("debug", f"_build_incubate_digest 降级：{type(exc).__name__}")
-            rows = []
-        for r in rows or []:
-            sid = str(r.get("stream_id") or "")
-            if not scope_is_group(sid):
-                continue
-            ts = int(r.get("created_at") or 0)
-            stamp = datetime.fromtimestamp(ts / 1000).strftime("%H:%M") if ts > 0 else "--:--"
-            label = str(r.get("outcome_label") or "neutral")
-            score = float(r.get("outcome_score") or 0.0)
-            said = self._bubble_text(r.get("expressor_out"), limit=40)
-            if not said:
-                said = "（那次没留下原话）"
-            sig = self._signals_of(r.get("signals_json"))
-            tail = f"，信号：{'/'.join(sig)}" if sig else ""
-            lines.append(f"- [{stamp} · 公开群] 我说「{said}」之后体感 {label}({score:+.2f}){tail}")
-        if not lines:
-            msgs: list[dict[str, Any]] = []
-            try:
-                msgs = await db.fetchall(
-                    """SELECT m.stream_id, m.sender_name, m.content_text, m.created_at
-                       FROM raw_messages m
-                       JOIN chat_streams s ON s.stream_id = m.stream_id
-                       LEFT JOIN persons p ON p.person_id = m.person_id
-                       WHERE m.stream_id LIKE '%:group:%'
-                         AND s.chat_type = 'group' AND s.enabled = 1
-                         AND m.is_self = 0
-                         AND COALESCE(p.relationship, '') != 'bot'
-                         AND m.created_at BETWEEN ? AND ?
-                       ORDER BY m.created_at DESC LIMIT 8""",
-                    (lo, hi),
-                )
-            except Exception as exc:
-                self._log("debug", f"_build_incubate_digest 降级：{type(exc).__name__}")
-                msgs = []
-            for r in reversed(msgs or []):
-                sid = str(r.get("stream_id") or "")
-                if not scope_is_group(sid):
-                    continue
-                txt = " ".join(str(r.get("content_text") or "").split())[:60]
-                if not txt:
-                    continue
-                ts = int(r.get("created_at") or 0)
-                stamp = datetime.fromtimestamp(ts / 1000).strftime("%H:%M") if ts > 0 else "--:--"
-                who = str(r.get("sender_name") or "群友")[:12]
-                lines.append(f"- [{stamp} · 公开群] {who}：{txt}")
-
-        # 近 24h 社交体感统计：只统计公开群，避免把私聊里的互动节奏泄露成公开情报
-        stat_line = ""
-        try:
-            agg = await db.fetchall(
-                """SELECT outcome_label AS label, COUNT(*) AS c, AVG(outcome_score) AS avg_s
-                   FROM turn_outcomes
-                   WHERE stream_id LIKE '%:group:%' AND created_at >= ?
-                   GROUP BY outcome_label""",
+            msgs = await db.fetchall(
+                """SELECT m.stream_id, m.sender_name, m.content_text, m.created_at
+                   FROM raw_messages m
+                   JOIN chat_streams s ON s.stream_id = m.stream_id
+                   LEFT JOIN persons p ON p.person_id = m.person_id
+                   WHERE m.stream_id LIKE '%:group:%'
+                     AND s.chat_type = 'group' AND s.enabled = 1
+                     AND m.is_self = 0
+                     AND COALESCE(p.relationship, '') != 'bot'
+                     AND m.created_at >= ?
+                   ORDER BY m.created_at DESC LIMIT 8""",
                 (now - 24 * 3_600_000,),
             )
         except Exception as exc:
             self._log("debug", f"_build_incubate_digest 降级：{type(exc).__name__}")
-            agg = []
-        total = sum(int(r.get("c") or 0) for r in (agg or []))
-        if total > 0:
-            counts = {str(r.get("label") or "neutral"): int(r.get("c") or 0) for r in agg or []}
-            weighted = sum(float(r.get("avg_s") or 0.0) * int(r.get("c") or 0) for r in agg or [])
-            stat_line = (
-                f"近24小时我在公开群里说完话之后的反馈："
-                f"warm {counts.get('warm', 0)} / engaged {counts.get('engaged', 0)} / "
-                f"friction {counts.get('friction', 0)} / confused {counts.get('confused', 0)} / "
-                f"cold_drop {counts.get('cold_drop', 0)}（平均 {weighted / total:+.2f}）"
-            )
-        return "\n".join(lines), stat_line
-
-    def _remember_autonomy_day_stream(self, chosen_mode: str, decision: Any, ctx: Any) -> None:
-        """P2A：自主回合落幕时把「这轮真的看到了点什么」写进内在意识流。
-
-        只有两种情形才值得记：本轮真的成功用了 联网/看视频/记东西 类工具（且不是私聊目标），
-        或者 incubate 静下来想出的那句体会够长（>= 10 字）。异常一律只记日志。
-        """
-        if self.day_stream is None or chosen_mode not in ("explore", "proactive", "incubate"):
-            return
-        try:
-            thought = self._clean_day_stream_thought(getattr(decision, "thought", "") or "")
-            if not thought:
-                return
-            used: set[str] = set()
-            for call in getattr(ctx, "trace_calls", None) or []:
-                if not isinstance(call, dict) or not call.get("ok"):
-                    continue
-                blob = json.dumps(call.get("args") or {}, ensure_ascii=False)
-                # 目标是私聊/主人专属的记忆与搜索，绝不能变成全群可见的意识流
-                if ":private:" in blob or "private_confidential" in blob or "owner_only" in blob:
-                    continue
-                used.add(str(call.get("tool") or ""))
-            looked = bool(used & {"web_search", "web_read", "bili_search", "remember"})
-            if chosen_mode == "incubate":
-                if len(thought) < 10:
-                    return
-            elif not looked:
-                return
-            self.day_stream.append(
-                kind="incubate" if chosen_mode == "incubate" else "explore",
-                text=thought,
-                source_stream="autonomy:self",
-                visibility="public_safe",
-            )
-        except Exception as exc:
-            self._log("warn", f"意识流写入跳过（autonomy）：{type(exc).__name__}")
-
-    @staticmethod
-    def _clean_day_stream_thought(raw: Any) -> str:
-        """去掉 JSON / meta 前缀，压成一行，便于当一条意识流用。"""
-        s = " ".join(str(raw or "").split()).strip()
-        if not s:
-            return ""
-        s = re.sub(r"^(?:thought|reason|内心|念头)\s*[:：]\s*", "", s)
-        if s[:1] in "{[":
-            try:
-                obj = json.loads(s)
-            except Exception as exc:
-                logger.debug("_clean_day_stream_thought 降级：%s", type(exc).__name__)
-                obj = None
-            if isinstance(obj, dict):
-                s = " ".join(
-                    str(obj.get(k) or "") for k in ("thought", "reason", "summary") if obj.get(k)
-                ).strip()
-            elif isinstance(obj, list):
-                s = " / ".join(str(x).strip() for x in obj if str(x).strip())
-        s = re.sub(r"^(?:thought|reason)\s*[:：]\s*", "", s)
-        return " ".join(s.split()).strip()
-
-    def _remember_social_outcomes(self, written: list[dict[str, Any]]) -> None:
-        """P2A：把公开群里「刚才那句接偏了 / 聊得挺投机」沉淀成群聊余温。"""
-        if not written or self.day_stream is None:
-            return
-        for row in written:
-            try:
-                sid = str(row.get("stream_id") or "")
-                if not sid.startswith("qq:group:"):
-                    continue
-                label = str(row.get("outcome_label") or "")
-                score = float(row.get("outcome_score") or 0.0)
-                signals = [str(s) for s in (row.get("signals") or []) if str(s).strip()]
-                if label == "friction":
-                    hint = ",".join(signals[:2]) or "没人接话"
-                    text = f"刚才群里那句接偏了（{hint}），先缓一下别硬圆"
-                elif label == "warm" and score >= 0.65:
-                    text = f"刚才群里聊得挺投机（+{score:.2f}），气氛不错"
-                else:
-                    continue
-                self.day_stream.append(
-                    kind="social",
-                    text=text,
-                    source_stream=sid,
-                    visibility="public_safe",
-                )
-            except Exception as exc:
-                self._log("warn", f"意识流写入跳过（social）：{type(exc).__name__}")
+            msgs = []
+        lines: list[str] = []
+        for row in reversed(msgs or []):
+            sid = str(row.get("stream_id") or "")
+            if not scope_is_group(sid):
                 continue
+            txt = " ".join(str(row.get("content_text") or "").split())[:60]
+            if not txt:
+                continue
+            ts = int(row.get("created_at") or 0)
+            stamp = datetime.fromtimestamp(ts / 1000).strftime("%H:%M") if ts > 0 else "--:--"
+            who = str(row.get("sender_name") or "群友")[:12]
+            lines.append(f"- [{stamp} · 公开群] {who}：{txt}")
+        return "\n".join(lines)
 
-    async def evaluate_social_outcomes_once(
-        self, *, now_ms: int | None = None, limit: int = 20
-    ) -> list[dict[str, Any]]:
-        """给「说满 3 分钟、还没评过」的发言补社交反馈分（零 LLM，纯 SQL + 规则）。
 
-        单独抽成公开方法而不是塞进循环里，是为了让测试和后续 WebUI 手动触发都能直接调。
-        """
-        db = getattr(self.streams, "db", None)
-        if db is None:
-            return []
-        bot_pids: set[str] = set()
-        try:
-            bot_rows = await db.fetchall(
-                "SELECT person_id, platform_uid FROM persons WHERE LOWER(COALESCE(relationship, '')) = 'bot'"
-            )
-            for r in bot_rows or []:
-                pid = str(r.get("person_id") or "").strip()
-                if pid:
-                    bot_pids.add(pid)
-            cfg_bot_uids = {str(u).strip() for u in (self.config.app.onebot.bot_ids or []) if str(u).strip()}
-            if cfg_bot_uids:
-                q_marks = ",".join("?" for _ in cfg_bot_uids)
-                uid_rows = await db.fetchall(
-                    f"SELECT person_id FROM persons WHERE platform_uid IN ({q_marks})",
-                    tuple(cfg_bot_uids),
-                )
-                for r in uid_rows or []:
-                    pid = str(r.get("person_id") or "").strip()
-                    if pid:
-                        bot_pids.add(pid)
-        except Exception as exc:
-            self._log("debug", f"社交反馈 bot 列表读取失败：{type(exc).__name__}")
-        written = await evaluate_pending_outcomes(
-            db, now_ms=now_ms, limit=limit, bot_person_ids=bot_pids
-        )
-        # P2A：顺带把公开群里的「余温」写进内在意识流；失败绝不影响评分结果本身。
-        self._remember_social_outcomes(written)
-        return written
 
     async def _consolidate_loop(self) -> None:
         await asyncio.sleep(20)
@@ -345,15 +159,9 @@ class AutonomyRunnerMixin:
                     _idle_sec = max(300, min(int(getattr(self.config.app.memory, "thread_idle_close_sec", 900) or 900), 900))
                     res = await self.consolidator.run_cycle(min_idle_sec=_idle_sec)
                     await self._emit("memory_consolidated", res)
+                    self._notify_memories_written(res)
             except Exception as exc:
                 self._log("error", f"记忆巩固轮次异常：{type(exc).__name__}: {exc}")
-            # 顺带补评社交反馈：只读 trace/消息，不调模型，失败也绝不能拖累巩固轮。
-            try:
-                written = await self.evaluate_social_outcomes_once()
-                if written:
-                    self._log("info", f"社交反馈补评 {len(written)} 条")
-            except Exception as exc:
-                self._log("error", f"社交反馈评估异常：{type(exc).__name__}: {exc}")
             _cons_iv = int(getattr(self.config.app.memory, "consolidate_interval_sec", 1800) or 1800)
             await asyncio.sleep(max(300, min(_cons_iv, 7200)))
 
@@ -421,18 +229,8 @@ class AutonomyRunnerMixin:
 
         chosen_mode = mode if mode in {"explore", "self_evolve", "proactive", "incubate"} else "auto"
         if chosen_mode == "auto":
-            # 自我演化收口到安静的低频睡眠整合循环（或手动点击触发），不再在高频自主摸鱼里随机抽签改 SELF.md。
-            weights = [
-                ("explore", max(0.05, auto_cfg.explore_prob)),
-                ("proactive", 0.05 if quiet_active else max(0.05, auto_cfg.proactive_chat_prob)),
-                ("incubate", 0.20),
-            ]
-            pick, acc = random.uniform(0, sum(w for _, w in weights)), 0.0
-            for label, w in weights:
-                acc += w
-                if pick <= acc:
-                    chosen_mode = label
-                    break
+            # 自我演化仍不参与随机抽签；零权重现在真正关闭对应模式。
+            chosen_mode = choose_autonomy_mode(auto_cfg, quiet_active=quiet_active)
 
         if not force and self._urgent_Waiters > 0:
             return {"decision": "skipped", "reason": "urgent_chat_active"}
@@ -479,14 +277,22 @@ class AutonomyRunnerMixin:
                         "last_spoke_rel": format_msg_time(st.last_spoke_at, now_ms) if st.last_spoke_at else "从未发言",
                     })
 
+                # explore 可以在静默中浏览，但只有允许主动发话时才保留外发候选窗口。
+                if (
+                    chosen_mode == "explore"
+                    and not force
+                    and float(getattr(auto_cfg, "proactive_chat_prob", 0.0) or 0.0) <= 0.0
+                ):
+                    candidates = []
+
                 # P2A：反刍是「静下来想」，默认不往任何 QQ 群直接发消息；
                 # 只有控制台/API 手动 force 触发时才允许它挑窗口说话。
                 if chosen_mode == "incubate" and not force:
                     candidates = []
                 try:
-                    incubate_digest, recent_outcomes_block = await self._build_incubate_digest(now_ms)
+                    incubate_digest = await self._build_incubate_digest(now_ms)
                 except Exception as exc:
-                    incubate_digest, recent_outcomes_block = "", ""
+                    incubate_digest = ""
                     self._log("warn", f"反刍素材构建失败：{type(exc).__name__}")
                 skip_reason = autonomy_zero_token_reason(
                     chosen_mode,
@@ -545,12 +351,12 @@ class AutonomyRunnerMixin:
                     recent_chat_topics = []
                 live_query = " ".join(recent_chat_topics[:4])[:160] or "近况 念头"
                 recall_bundle = await self.recall.gather(
-                    chat_type="group" if has_group_cand else "web",
+                    chat_type="group" if has_group_cand else "autonomy",
                     participant_ids=[],
                     query_text=live_query,
-                    is_owner_context=not has_group_cand,
+                    is_owner_context=False,
                     focus_text=live_query,
-                    stream_id=first_group_sid if has_group_cand else "web:main",
+                    stream_id=first_group_sid if has_group_cand else "autonomy:self",
                 )
                 recent_traces = await self.streams.recent_traces(limit=12)
                 recent_proactive_lines: list[str] = []
@@ -628,19 +434,20 @@ class AutonomyRunnerMixin:
                     mode_hint=chosen_mode,
                     quiet_hours_active=quiet_active,
                     recent_proactive_lines=recent_proactive_lines,
-                    recent_outcomes_block=recent_outcomes_block,
                     incubate_digest=incubate_digest,
                     recent_chat_topics=recent_chat_topics,
                 )
 
                 ctx = ToolContext(
                     stream_id="autonomy:self",
-                    platform="web" if not has_group_cand else "qq",
-                    chat_type="web" if not has_group_cand else "group",
+                    platform="autonomy",
+                    chat_type="group" if has_group_cand else "autonomy",
                     sender_uid="SELF",
                     person_id="SELF",
-                    is_owner=not has_group_cand,
+                    is_owner=False,
+                    trust_tier="group_social" if has_group_cand else "",
                     trigger_type="proactive",
+                    autonomy_mode=chosen_mode,
                     proactive_dedup_keys=proactive_dedup_keys,
                     proactive_dedup_texts=proactive_dedup_texts,
                 )
@@ -658,10 +465,6 @@ class AutonomyRunnerMixin:
                         planner_out="preempted_by_incoming_chat",
                     )
                     return {"decision": "preempted", "reason": "incoming_chat_message", "tool_calls": ctx.trace_calls}
-
-                # P2A：本轮独处/反刍真的「看到了点什么」才写进内在意识流（0 额外 LLM 调用，
-                # 异常只记日志，绝不影响这一轮自己的决策与投递）。
-                self._remember_autonomy_day_stream(chosen_mode, decision, ctx)
 
                 auto_injected_notes = {str(n.get("note_id") or "") for n in recall_bundle.self_notes}
                 auto_used_notes = [x for x in decision.used_self_note_ids if x in auto_injected_notes]
@@ -887,18 +690,6 @@ class AutonomyRunnerMixin:
                 except Exception as exc:
                     self._log("warn", f"B站记忆写入 V2 事件池失败 ({bvid}): {type(exc).__name__}: {exc}")
 
-            # P2A：只有公开群看完的视频才写进意识流；私聊/网页看过的内容绝不外溢（防火墙再挡一道）
-            if st.chat_type == "group" and self.day_stream is not None:
-                try:
-                    self.day_stream.append(
-                        kind="bili",
-                        text=f"刚看完B站《{title}》：{summary}"[:90],
-                        tags=[title[:12]],
-                        source_stream=sid,
-                        visibility="public_safe",
-                    )
-                except Exception as exc:
-                    self._log("warn", f"意识流写入跳过（bili）：{type(exc).__name__}")
             if not self._running:
                 return
             await self.process_stream_turn(

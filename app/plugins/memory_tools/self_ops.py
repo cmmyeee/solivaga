@@ -12,9 +12,13 @@ from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
 from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault, VaultSecurityError
-from app.schemas import VisibilityScope
+from app.policy import episode_visibility_for, policy_for, privacy_mode_from_config
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
-from .common import build_env, _BAD_MEMORY_RE
+from .common import (
+    _BAD_MEMORY_RE,
+    build_env,
+    check_self_mutation_allowed,
+)
 
 def build_self_ops_handlers(env):
     config = env.config
@@ -34,24 +38,20 @@ def build_self_ops_handlers(env):
     intentions = env.intentions
     on_memory_mutated = env.on_memory_mutated
     _notify_memory_mutated = env._notify_memory_mutated
-    _v2_memory_enabled = env._v2_memory_enabled
     _private_self_policy = env._private_self_policy
     _known_person_names = env._known_person_names
     _bot_self_name = env._bot_self_name
     _private_self_write_check = env._private_self_write_check
     _write_knowledge_memory = env._write_knowledge_memory
     _memory_visible_here = env._memory_visible_here
-    _legacy_visible_here = env._legacy_visible_here
     _try_write_knowledge_memory = env._try_write_knowledge_memory
 
     async def handle_self_note_add(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         act = str(args.get("action") or "add").strip().lower()
-        trusted_writer = bool(
-            ctx.is_owner or ctx.platform == "web" or str(ctx.stream_id).startswith("autonomy:")
-        )
+        policy = policy_for(ctx)
         if act == "list":
-            if not trusted_writer:
-                return {"ok": False, "error": "权限不足：仅主人或自主反思可查看全部自我笔记"}
+            if not policy.can_read_self_layer:
+                return {"ok": False, "error": "权限限制：当前场景不可查看全部自我笔记"}
             lim = max(1, min(40, int(args.get("limit") or 15)))
             rows = await self_notes.list_active(limit=lim, exclude_sources=("dsh_evolution",))
             items = [
@@ -64,9 +64,9 @@ def build_self_ops_handlers(env):
                 for r in rows
             ]
             return {"ok": True, "count": len(items), "items": items}
+        if gate := check_self_mutation_allowed(ctx, action=f"self_note_add({act})"):
+            return gate
         if act == "update":
-            if not trusted_writer:
-                return {"ok": False, "error": "权限不足：仅主人或自主反思可修改/删除自我笔记"}
             nid = str(args.get("note_id") or "").strip()
             if not nid:
                 return {"ok": False, "error": "需要提供 note_id（可先用 action='list' 查看）"}
@@ -81,7 +81,7 @@ def build_self_ops_handlers(env):
             if not txt:
                 return {"ok": False, "error": "update 需要提供新的 narrative 内容"}
             _gate = await _private_self_write_check(
-                txt, trusted=trusted_writer, private_window=str(ctx.chat_type or "") == "private"
+                txt, trusted=policy.can_mutate_self, private_window=str(ctx.chat_type or "") == "private"
             )
             if _gate is not None:
                 return _gate
@@ -92,8 +92,6 @@ def build_self_ops_handlers(env):
                 return {"ok": False, "error": str(exc)}
             return {"ok": ok, "action": "update", "note_id": nid, "narrative": txt[:200]}
         if act == "delete":
-            if not trusted_writer:
-                return {"ok": False, "error": "权限不足：仅主人或自主反思可修改/删除自我笔记"}
             nid = str(args.get("note_id") or "").strip()
             if not nid:
                 return {"ok": False, "error": "需要提供 note_id（可先用 action='list' 查看）"}
@@ -107,13 +105,11 @@ def build_self_ops_handlers(env):
             ok = await self_notes.delete_note(nid)
             return {"ok": ok, "action": "delete", "note_id": nid}
         if act == "milestone":
-            if not trusted_writer:
-                return {"ok": False, "error": "权限不足：仅主人或自主反思可记录成长时间线节点"}
             if self_timeline is None or not hasattr(self_timeline, "append_self_milestone"):
                 return {"ok": False, "error": "成长时间线未初始化"}
             txt = str(args.get("narrative") or "").strip()
             _gate = await _private_self_write_check(
-                txt, trusted=trusted_writer, private_window=str(ctx.chat_type or "") == "private"
+                txt, trusted=policy.can_mutate_self, private_window=str(ctx.chat_type or "") == "private"
             )
             if _gate is not None:
                 return _gate
@@ -124,7 +120,7 @@ def build_self_ops_handlers(env):
             return {"ok": False, "error": "需要提供 narrative 内容"}
         # 这条 add 分支以前完全没有门禁（也不写 origin_scope），是绕过隐私档位的整条旁路
         _gate = await _private_self_write_check(
-            txt, trusted=trusted_writer, private_window=str(ctx.chat_type or "") == "private"
+            txt, trusted=policy.can_mutate_self, private_window=str(ctx.chat_type or "") == "private"
         )
         if _gate is not None:
             return _gate
@@ -134,7 +130,7 @@ def build_self_ops_handlers(env):
                 weight=float(args.get("weight") or 1.0),
                 source_stream=ctx.stream_id,
                 max_active=config.app.memory.max_active_self_notes,
-                merge_similar=trusted_writer,
+                merge_similar=policy.can_mutate_self,
                 trigger=str(args.get("trigger") or "").strip(),
                 evidence=[str(x) for x in (args.get("evidence_msg_ids") or [])][:8],
                 origin_scope=ctx.stream_id,
@@ -154,19 +150,12 @@ def build_self_ops_handlers(env):
         now = int(time.time() * 1000)
         dt = datetime.fromtimestamp(now / 1000)
         rel_ref = f"archive/{dt.strftime('%Y-%m')}/{dt.strftime('%Y-%m-%d')}_note_{uuid.uuid4().hex[:8]}.md"
-        # R5: 先算 V2 可见域，再反推 front-matter scope，保证事件池与档案文件单一事实来源
-        from app.memory.scopes import stream_visibility
-
-        if ctx.chat_type == "web" or ctx.platform == "web":
-            _mem_cfg = getattr(getattr(config, "app", None), "memory", None)
-            strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", False)) if _mem_cfg is not None else False
-            note_vis = "owner_only" if strict_priv else stream_visibility(ctx.stream_id or "web:main")
-        elif ctx.chat_type == "private":
-            note_vis = f"private:{ctx.person_id}" if ctx.person_id else "owner_only"
-        else:
-            note_vis = stream_visibility(ctx.stream_id) if ctx.stream_id else "owner_only"
+        # R5: 统一 policy 先算 V2 可见域，再反推 front-matter scope。
+        note_vis = episode_visibility_for(
+            ctx, privacy_mode=privacy_mode_from_config(config)
+        )
         if note_vis == "owner_only":
-            scope: VisibilityScope = "owner_secret"
+            scope: str = "owner_secret"
         elif note_vis.startswith("private:"):
             scope = "private_confidential"
         else:
@@ -181,8 +170,7 @@ def build_self_ops_handlers(env):
             },
             f"# {fuzzy_label}\n\n{detail}",
         )
-        ptr_id: str | None = None
-        # V2：只写入统一事件池，不再往 V1 memory_pointers 双写
+        # V2：只写入统一事件池。
         mem_id, mem_err = await _try_write_knowledge_memory(
             topic=fuzzy_label,
             fact=detail,
@@ -195,7 +183,6 @@ def build_self_ops_handlers(env):
         )
         payload: dict[str, Any] = {
             "ok": True,
-            "pointer_id": ptr_id,
             "ref": rel_ref,
             "scope": scope,
             "memory_id": mem_id,
@@ -213,13 +200,17 @@ def build_self_ops_handlers(env):
         act = str(args.get("action") or "add").strip().lower()
         if self_model is None:
             return {"ok": False, "error": "自我模型未初始化，persona_evolve 已收拢到 self_model_edit"}
+        policy = policy_for(ctx)
         if act == "list":
+            if not policy.can_read_self_layer:
+                return {"ok": False, "error": "权限限制：当前场景不可读取自我模型"}
             st = self_model.state_dict()
             return {"ok": True, "version": st.get("version"), "markdown": st.get("markdown"), "beliefs": st.get("beliefs") or []}
-        trusted_writer = bool(ctx.is_owner or ctx.chat_type == "web" or str(ctx.stream_id).startswith("autonomy:"))
+        if act in ("approve_proposal", "reject_proposal"):
+            return {"ok": False, "error": "人格提案已统一走 growth_proposals，请在「成长提案」中审阅"}
+        if gate := check_self_mutation_allowed(ctx, action=f"persona_evolve({act})"):
+            return gate
         if act == "rollback":
-            if not trusted_writer:
-                return {"ok": False, "error": "权限不足：仅主人或自主反思可回滚自我模型版本"}
             if proposal_store is not None and bool(getattr(getattr(config.app, "growth", None), "proposal_review_required", True)):
                 return {"ok": False, "error": "PR 提案审阅制已开启，请在 WebUI 回滚快照或提交提案"}
             try:
@@ -231,9 +222,6 @@ def build_self_ops_handlers(env):
             except KeyError as exc:
                 return {"ok": False, "error": str(exc)}
             return {"ok": True, **st}
-        if act in ("approve_proposal", "reject_proposal"):
-            return {"ok": False, "error": "人格提案已统一走 growth_proposals，请在「成长提案」中审阅"}
-
         target_cat = str(args.get("category") or "identity").strip()
         trait_txt = str(args.get("trait") or "").strip()
         _cat_to_sec = {
@@ -247,7 +235,7 @@ def build_self_ops_handlers(env):
         }
         mapped_sec = _cat_to_sec.get(target_cat, "identity")
         _gate = await _private_self_write_check(
-            trait_txt, trusted=trusted_writer, private_window=str(ctx.chat_type or "") == "private"
+            trait_txt, trusted=policy.can_mutate_self, private_window=str(ctx.chat_type or "") == "private"
         )
         if _gate is not None:
             return _gate
@@ -278,7 +266,7 @@ def build_self_ops_handlers(env):
                 private_self_policy=await _private_self_policy(),
                 known_names=await _known_person_names(),
                 self_name=_bot_self_name(),
-                trusted_private=bool(ctx.is_owner),
+                trusted_private=policy.surface == "owner_private",
             )
             return {"ok": bool(res.get("ok", True)), **res}
         if act in ("remove", "retire"):
@@ -296,8 +284,10 @@ def build_self_ops_handlers(env):
 
     async def handle_self_model_edit(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         act = str(args.get("action") or "view").strip().lower()
-        trusted_writer = bool(ctx.is_owner or ctx.chat_type == "web" or str(ctx.stream_id).startswith("autonomy:"))
+        policy = policy_for(ctx)
         if act == "view":
+            if not policy.can_read_self_layer:
+                return {"ok": False, "error": "权限限制：当前场景不可查看自我模型"}
             st = self_model.state_dict()
             return {
                 "ok": True,
@@ -316,8 +306,8 @@ def build_self_ops_handlers(env):
                     for b in (st.get("beliefs") or [])
                 ],
             }
-        if not trusted_writer:
-            return {"ok": False, "error": "权限限制：群聊非主人场景不可直接修改活体自我模型 SELF.md，请先用 remember(pool=self_note) 记入短期草稿。"}
+        if gate := check_self_mutation_allowed(ctx, action=f"self_model_edit({act})"):
+            return gate
         if act == "milestone":
             if self_timeline is None:
                 return {"ok": False, "error": "成长时间线未初始化"}
@@ -326,7 +316,7 @@ def build_self_ops_handlers(env):
                 return {"ok": False, "error": "milestone 需提供 statement"}
             # 成长时间线是注入所有窗口的静态前缀，私域原文写进去同样是外泄
             _gate = await _private_self_write_check(
-                txt, trusted=trusted_writer, private_window=str(ctx.chat_type or "") == "private"
+                txt, trusted=policy.can_mutate_self, private_window=str(ctx.chat_type or "") == "private"
             )
             if _gate is not None:
                 return _gate
@@ -399,7 +389,7 @@ def build_self_ops_handlers(env):
                 private_self_policy=await _private_self_policy(),
                 known_names=await _known_person_names(),
                 self_name=_bot_self_name(),
-                trusted_private=bool(ctx.is_owner),
+                trusted_private=policy.surface == "owner_private",
             )
             if not res.get("changed"):
                 return {"ok": False, "error": f"未生效（可能被安全护栏拦截、章节已锁定或内容重复）: {res.get('skipped')}"}

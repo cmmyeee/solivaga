@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 from app.config import ConfigManager
+from app.policy import policy_for
 from app.sensory.image_cache import CachedImage, ImageCache
 from app.sensory.vision_clean import clean_vision_description
 
@@ -444,7 +445,7 @@ class VisionReader:
         return self.config.app.plugins.vision
 
     def _visible_to(self, ctx: ToolContext, rec: CachedImage) -> bool:
-        if ctx.platform == "web" or ctx.is_owner:
+        if policy_for(ctx).can_use_owner_tools:
             return True
         vis_fn = getattr(rec, "visible_in_stream", None)
         if callable(vis_fn):
@@ -457,7 +458,7 @@ class VisionReader:
 
         from PIL import Image
 
-        from app.plugins.stream_vision.ocr import _run_windows_ocr_sync
+        from app.sensory.ocr import _run_windows_ocr_sync
 
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
             tmp = Path(tf.name)

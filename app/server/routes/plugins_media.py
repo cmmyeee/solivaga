@@ -65,15 +65,6 @@ def register_plugins_routes(ctx: RouterContext) -> None:
         return {
             "plugins": [
                 {
-                    "id": "stream_vision",
-                    "name": "StreamVision 连续视觉",
-                    "description": "32×18 块差分 + 三带稳定 OCR + 场景峰值与视觉工作记忆，看不清时才按需 sv_frame 识图，自主选择调用。",
-                    "enabled": runtime.config.app.plugins.stream_vision.enabled,
-                    "can_toggle": True,
-                    "armed": runtime.stream_vision.armed,
-                    "tools": grouped.get("stream_vision", []),
-                },
-                {
                     "id": "vision",
                     "name": "聊天图片理解与高精度再读",
                     "description": "近期聊图主脑同窗直看，历史/未附图片按需批量速记（长截图与偷图候选即时速记）；细节看不清时可主动 vision_read 放大、按区域或逐字 OCR；不认识角色/出处时可配合 DeepSeek 官方搜图 (search_image) 以图搜图。",
@@ -259,12 +250,6 @@ def register_plugins_routes(ctx: RouterContext) -> None:
             res = await runtime.external_plugins.set_enabled(plugin_id, enabled)
             return {"ok": bool(res.get("ok")), "plugin_id": plugin_id, "enabled": enabled, "plugin": res.get("plugin"), "error": res.get("error", "")}
         cfg = runtime.config.app
-        if plugin_id == "stream_vision":
-            cfg.plugins.stream_vision.enabled = enabled
-            runtime.config.save_app(cfg)
-            if not enabled:
-                await runtime.stream_vision.disarm()
-            return {"ok": True, "plugin_id": plugin_id, "enabled": enabled}
         if plugin_id == "surf":
             cfg.plugins.surf.enabled = enabled
             runtime.config.save_app(cfg)
@@ -353,10 +338,6 @@ def register_plugins_routes(ctx: RouterContext) -> None:
             mw.troll_override = bool(payload["troll_override"])
         if "troll_level" in payload:
             mw.troll_level = max(0, min(100, int(payload["troll_level"])))
-        if "submit_nickname" in payload and str(payload["submit_nickname"]).strip():
-            mw.submit_nickname = str(payload["submit_nickname"]).strip()[:40]
-        if "feedback_contact" in payload:
-            mw.feedback_contact = str(payload["feedback_contact"] or "").strip()[:200]
         runtime.config.save_app(cfg)
         return {"ok": True, **runtime.memewiki.status_dict()}
 
@@ -386,10 +367,6 @@ def register_plugins_routes(ctx: RouterContext) -> None:
         if not ok:
             raise HTTPException(status_code=404, detail="词条不存在")
         return {"ok": True}
-
-    @app.post("/api/plugins/memewiki/feedback/claim")
-    async def memewiki_feedback_claim() -> dict[str, Any]:
-        return await runtime.memewiki.claim_feedback_credential()
 
     @app.get("/api/memory/routes")
     async def list_memory_routes(limit: int = 40, pool: str = "") -> dict[str, Any]:

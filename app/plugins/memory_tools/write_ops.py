@@ -12,9 +12,16 @@ from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
 from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault, VaultSecurityError
-from app.schemas import VisibilityScope
+from app.policy import episode_visibility_for, policy_for, privacy_mode_from_config
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
-from .common import _bigrams, _extract_bvids, _BAD_MEMORY_RE, build_env
+from .common import (
+    _BAD_MEMORY_RE,
+    _bigrams,
+    _extract_bvids,
+    build_env,
+    check_self_mutation_allowed,
+    is_privileged_memory_writer,
+)
 
 def build_write_ops_handlers(env):
     config = env.config
@@ -34,14 +41,12 @@ def build_write_ops_handlers(env):
     intentions = env.intentions
     on_memory_mutated = env.on_memory_mutated
     _notify_memory_mutated = env._notify_memory_mutated
-    _v2_memory_enabled = env._v2_memory_enabled
     _private_self_policy = env._private_self_policy
     _known_person_names = env._known_person_names
     _bot_self_name = env._bot_self_name
     _private_self_write_check = env._private_self_write_check
     _write_knowledge_memory = env._write_knowledge_memory
     _memory_visible_here = env._memory_visible_here
-    _legacy_visible_here = env._legacy_visible_here
     _try_write_knowledge_memory = env._try_write_knowledge_memory
 
     async def handle_remember(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
@@ -90,8 +95,8 @@ def build_write_ops_handlers(env):
         # 自检发现的越权面：verified_fact_save 本来对群聊隐藏，而 remember 在群聊可见——
         # 若不设闸，群友就能借 pool=knowledge 往全局知识库投毒（跨群生效）。这里只做权限判定，
         # 不判断内容：知识池 = 主人 / 网页端 / 自主反思，其余窗口一律改投 episode 或 skip。
-        trusted_writer = bool(ctx.is_owner or ctx.platform == "web" or str(ctx.stream_id).startswith("autonomy:"))
-        if pool == "knowledge" and not trusted_writer:
+        can_write_knowledge = is_privileged_memory_writer(ctx)
+        if pool == "knowledge" and not can_write_knowledge:
             return {
                 "ok": False,
                 "pool": "knowledge",
@@ -129,23 +134,14 @@ def build_write_ops_handlers(env):
             return await _log_route(fact_res)
 
         if pool == "episode":
-            from app.memory.scopes import stream_visibility
-
-            if ctx.chat_type == "web" or ctx.platform == "web":
-                # 严格群隐私模式下把 Web 主窗口记为 owner_only（绝不外溢到群聊）；
-                # 关闭严格群隐私时写 stream:web:*：群聊与主人私聊可互通记忆，B站公开评论区(public_square)仍物理隔离。
-                _mem_cfg = getattr(getattr(config, "app", None), "memory", None)
-                strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", False)) if _mem_cfg is not None else False
-                vis = "owner_only" if strict_priv else stream_visibility(ctx.stream_id or "web:main")
-                scope_name = "chat"
-            elif ctx.chat_type == "private":
-                vis = f"private:{ctx.person_id}" if ctx.person_id else "owner_only"
-                scope_name = "private"
-            elif str(ctx.stream_id).startswith("autonomy:"):
-                vis = "owner_only"
+            privacy_mode = privacy_mode_from_config(config)
+            surface = policy_for(ctx).surface
+            vis = episode_visibility_for(ctx, privacy_mode=privacy_mode)
+            if surface in ("autonomy_solo", "autonomy_evolve"):
                 scope_name = "autonomy"
+            elif ctx.chat_type == "private":
+                scope_name = "private"
             else:
-                vis = stream_visibility(ctx.stream_id) if ctx.stream_id else "owner_only"
                 scope_name = "chat"
             ep_summary = clip_memory_summary(content, MAX_MEMORY_SUMMARY_CHARS)
             # 10 分钟同窗口同摘要去重，避免模型连续多次调 remember(pool=episode) 写重复条
@@ -193,20 +189,21 @@ def build_write_ops_handlers(env):
                 "hint": "这条只当'这里发生过的事'用；要当我自己的转变，另记 self_note。",
             })
 
-        # 独处逛网/主动探索（proactive）不允许直接写全局自我笔记 self_note（P2-09），
-        # 避免把外部热点或一时脑洞直接刻进人格层；仅证据复盘（self_evolve）或直聊/主人窗口允许写入。
-        if str(ctx.stream_id or "") == "autonomy:self" and str(ctx.trigger_type or "") != "self_evolve":
+        if self_note_gate := check_self_mutation_allowed(ctx, action="remember(pool=self_note)"):
             return {
-                "ok": False,
+                **self_note_gate,
                 "pool": "self_note",
-                "error": "独处浏览阶段不直接写自我笔记(self_note)：外部新知请改投 pool='knowledge'，后续想跟进改投 pool='intention'；自我结论由每日复盘统一整理。",
+                "error": str(self_note_gate.get("error") or "")
+                + " 外部新知请改投 pool='knowledge'，之后想继续跟进请改投 pool='intention'。",
             }
+
+        policy = policy_for(ctx)
 
         # 自我层是所有窗口共用的全局前缀：私域/非主人窗口往里写之前必须过隐私档位，
         # 否则群友或陌生人私聊的一句话会出现在每个群的系统提示里（人格投毒 + 私域外泄）。
         _gate = await _private_self_write_check(
             content,
-            trusted=bool(ctx.is_owner or ctx.platform == "web" or str(ctx.stream_id).startswith("autonomy:")),
+            trusted=policy.can_mutate_self,
             private_window=str(ctx.chat_type or "") == "private",
         )
         if _gate is not None:
@@ -220,7 +217,7 @@ def build_write_ops_handlers(env):
                 weight=float(args.get("weight") or 1.0),
                 source_stream=ctx.stream_id,
                 max_active=config.app.memory.max_active_self_notes,
-                merge_similar=bool(ctx.is_owner or ctx.platform == "web" or str(ctx.stream_id).startswith("autonomy:")),
+                merge_similar=policy.can_mutate_self,
                 trigger=str(args.get("trigger") or "").strip(),
                 evidence=[str(x) for x in (args.get("evidence_msg_ids") or [])][:8],
                 origin_scope=ctx.stream_id,
@@ -260,31 +257,20 @@ def build_write_ops_handlers(env):
         new_bvids = _extract_bvids(f"{topic} {fact} {source} {keywords}")
         bv_suffix = f" {' '.join(sorted(new_bvids))}" if new_bvids else ""
         merged_keywords = f"{keywords} 已核实 {category} {source[:80]}{bv_suffix}".strip()[:320]
-        # Same-source (same BV id) re-titled content used to slip past the label-only similarity check
-        # and pile up 3~4 duplicate strength=1.0 pointers that crowded out chat memories.
-        v2_on = await _v2_memory_enabled()
-        # V2 单写：不再新建 V1 指针，同源合并索引改由 archive/kb/*.md 自身承担；历史指针仍作只读候选。
-        candidates: list[tuple[str, str, str, str]] = []
-        for p in await indexer.list_pointers(limit=400):
-            # 已核实事实永远是 public_shared；不要合并进私聊机密指针（会把别人档案的正文
-            # 覆写掉、并把 frontmatter 的 scope 降级成公开）。
-            if p.visibility_scope != "public_shared":
+        # Same-source (same BV id) re-titled content used to slip past the label-only similarity check.
+        # V2 单写：同源合并索引由 archive/kb/*.md 自身承担。
+        candidates: list[tuple[str, str, str]] = []
+        for kb_ref in vault.list_files("archive/kb")[:400]:
+            try:
+                kb_meta, _kb_unused = vault.read_markdown(kb_ref, max_chars=0)
+            except Exception:
+                continue
+            if str(kb_meta.get("visibility_scope") or "public_shared") != "public_shared":
                 continue
             candidates.append(
-                (str(p.fuzzy_label or ""), str(p.keywords or ""), str(p.file_ref or ""), str(p.pointer_id or ""))
+                (str(kb_meta.get("label") or ""), str(kb_meta.get("keywords") or ""), kb_ref)
             )
-        if v2_on:
-            for kb_ref in vault.list_files("archive/kb")[:400]:
-                try:
-                    kb_meta, _kb_unused = vault.read_markdown(kb_ref, max_chars=0)
-                except Exception:
-                    continue
-                if str(kb_meta.get("visibility_scope") or "public_shared") != "public_shared":
-                    continue
-                candidates.append(
-                    (str(kb_meta.get("label") or ""), str(kb_meta.get("keywords") or ""), kb_ref, "")
-                )
-        for p_label, p_keywords, p_ref, p_pid in candidates:
+        for p_label, p_keywords, p_ref in candidates:
             if not p_ref:
                 continue
             p_topic = p_label.replace("[已核实]", "").strip()
@@ -347,39 +333,28 @@ def build_write_ops_handlers(env):
                 stream_id=ctx.stream_id,
                 raw_ref=p_ref,
             )
-            if p_pid and not v2_on:
-                await indexer.update_pointer(
-                    p_pid,
-                    fuzzy_label=label if overwrite else p_label,
-                    keywords=merged_keywords,
-                    importance=0.85,
-                )
             return {
                 "ok": True,
                 "deduped": True,
                 "merged": not overwrite,
                 "same_source": same_source,
                 "updated": overwrite,
-                "pointer_id": p_pid or None,
                 "ref": p_ref,
                 "label": label if overwrite else p_label,
                 "memory_id": mem_id,
                 **({"memory_error": mem_err} if mem_err else {}),
             }
-        if v2_on:
-            # V2 单写：事实档案落稳定路径 archive/kb/，同源合并靠目录扫描而不是 V1 指针
-            slug_src = " ".join(sorted(new_bvids)) if new_bvids else topic
-            slug = "".join(ch for ch in slug_src if ch.isalnum())[:32] or "fact"
-            rel_ref = f"archive/kb/{slug}.md"
-            try:
-                vault.read_markdown(rel_ref, max_chars=0)
-                rel_ref = f"archive/kb/{slug}-{uuid.uuid4().hex[:6]}.md"
-            except FileNotFoundError:
-                pass
-            except Exception:
-                rel_ref = f"archive/kb/{slug}-{uuid.uuid4().hex[:6]}.md"
-        else:
-            rel_ref = f"archive/{dt.strftime('%Y-%m')}/{dt.strftime('%Y-%m-%d')}_fact_{uuid.uuid4().hex[:8]}.md"
+        # V2 单写：事实档案落稳定路径 archive/kb/，同源合并靠目录扫描。
+        slug_src = " ".join(sorted(new_bvids)) if new_bvids else topic
+        slug = "".join(ch for ch in slug_src if ch.isalnum())[:32] or "fact"
+        rel_ref = f"archive/kb/{slug}.md"
+        try:
+            vault.read_markdown(rel_ref, max_chars=0)
+            rel_ref = f"archive/kb/{slug}-{uuid.uuid4().hex[:6]}.md"
+        except FileNotFoundError:
+            pass
+        except Exception:
+            rel_ref = f"archive/kb/{slug}-{uuid.uuid4().hex[:6]}.md"
         detail_md = (
             f"# {label}\n\n"
             f"- 分类: {category}\n"
@@ -411,10 +386,8 @@ def build_write_ops_handlers(env):
             stream_id=ctx.stream_id,
             raw_ref=rel_ref,
         )
-        ptr_id: str | None = None
         return {
             "ok": True,
-            "pointer_id": ptr_id,
             "ref": rel_ref,
             "label": label,
             "memory_id": mem_id,

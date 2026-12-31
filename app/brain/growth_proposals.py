@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
+import hashlib
 import json
 import re
 import time
@@ -38,6 +40,78 @@ def _safe_stream_label(stream_id: str) -> str:
     if scope_is_private(s):
         return "private:***"
     return _DIGITS_MASK_RE.sub("***", s)
+
+
+def _norm_text(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip())
+
+
+def _proposal_fingerprint(kind: str, payload: dict[str, Any] | None) -> str:
+    """Hash *effective normalized* proposal payload for pending dedupe."""
+    data = payload if isinstance(payload, dict) else {}
+    if kind == "self_belief":
+        deltas: list[list[str]] = []
+        for item in data.get("deltas") or []:
+            if not isinstance(item, dict):
+                continue
+            deltas.append(
+                [
+                    str(item.get("op") or "add").strip().lower(),
+                    str(item.get("section") or "identity").strip().lower(),
+                    _norm_text(item.get("statement"))[:200],
+                    str(item.get("belief_id") or "").strip(),
+                ]
+            )
+        synthesis: dict[str, str] = {}
+        raw_synthesis = data.get("synthesis_sections")
+        if isinstance(raw_synthesis, dict):
+            for key in sorted(str(k) for k in raw_synthesis):
+                text = _norm_text(raw_synthesis.get(key))
+                if text:
+                    synthesis[key] = text
+        retire = sorted(
+            {
+                str(x).strip()
+                for x in (data.get("retire_note_ids") or [])
+                if str(x).strip()
+            }
+        )
+        canonical: Any = {
+            "kind": kind,
+            "deltas": deltas,
+            "synthesis_sections": synthesis,
+            "retire_note_ids": retire,
+            "_source_scope": str(data.get("_source_scope") or "").strip(),
+        }
+    elif kind in ("skill_create", "skill_update"):
+        from app.skills.store import normalize_skill_id
+
+        raw_tiers = data.get("allowed_tiers")
+        if isinstance(raw_tiers, str):
+            raw_tiers = [raw_tiers]
+        valid_tiers = {"owner_private", "trusted_dm", "group_social", "public_square"}
+        if isinstance(raw_tiers, (list, tuple, set)):
+            tiers = sorted(
+                {str(x).strip().lower() for x in raw_tiers if str(x).strip().lower() in valid_tiers}
+            )
+        else:
+            tiers = []
+        if not tiers:
+            tiers = ["group_social", "owner_private", "trusted_dm"]
+        canonical = {
+            "kind": kind,
+            "skill_id": normalize_skill_id(str(data.get("skill_id") or "")),
+            "name": _norm_text(data.get("name"))[:64],
+            "description": _norm_text(data.get("description"))[:200],
+            "when_to_use": _norm_text(data.get("when_to_use"))[:160],
+            "body": str(data.get("body") or "").strip(),
+            "allowed_tiers": tiers,
+            "status": str(data.get("status") or "active").strip().lower(),
+        }
+    else:
+        canonical = {"kind": kind, "payload": data}
+    blob = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def _parse_strict_bool(val: Any) -> bool | None:
@@ -288,6 +362,9 @@ class GrowthProposalStore:
         self.broadcast = broadcast
         # 原子在途集合：单进程事件循环内同步占坑，兼容既有 growth_proposals CHECK 约束
         self._in_flight_proposals: set[str] = set()
+        # Serialize the final pending lookup + insert only; never hold this
+        # across evidence checks or the adversarial Critic LLM call.
+        self._submit_lock = asyncio.Lock()
 
     def _log(self, level: str, msg: str) -> None:
         if self.on_log is not None:
@@ -354,6 +431,20 @@ class GrowthProposalStore:
         row = await self.db.fetchone("SELECT COUNT(*) AS c FROM growth_proposals WHERE status = 'pending'")
         return int((row or {}).get("c") or 0)
 
+    async def _find_pending_by_fingerprint(
+        self, kind: str, fingerprint: str
+    ) -> dict[str, Any] | None:
+        rows = await self.db.fetchall(
+            "SELECT * FROM growth_proposals WHERE kind = ? AND status = 'pending' "
+            "ORDER BY created_at DESC, rowid DESC",
+            (kind,),
+        )
+        for row in rows or []:
+            prop = self._row_to_dict(row)
+            if _proposal_fingerprint(kind, prop.get("payload") or {}) == fingerprint:
+                return prop
+        return None
+
     async def submit_proposal(
         self,
         *,
@@ -391,6 +482,18 @@ class GrowthProposalStore:
             payload = {**payload, "deltas": clean_deltas}
             if scope:
                 payload["_source_scope"] = scope
+
+        # Duplicate pending check happens after sanitization but before evidence
+        # verification and the adversarial Critic LLM call.
+        fingerprint = _proposal_fingerprint(kind, payload)
+        existing = await self._find_pending_by_fingerprint(kind, fingerprint)
+        if existing is not None:
+            return {
+                "ok": True,
+                "deduped": True,
+                "proposal_id": existing["proposal_id"],
+                "proposal": existing,
+            }
 
         # 2. 真实人类证据核验（反查 raw_messages，剔除 bot 自己与其他 bot 消息）
         ev_ids = list(evidence_msg_ids or [])
@@ -456,23 +559,39 @@ class GrowthProposalStore:
         status = "pending" if critic_res["passed"] else "auto_rejected"
         reject_reason = "" if critic_res["passed"] else str(critic_res.get("reason") or "Critic 驳回")
 
-        await self._insert_row(
-            proposal_id=pid,
-            kind=kind,
-            title=title[:120],
-            summary=summary[:300],
-            payload=payload,
-            evidence=ev_check["verified"],
-            evidence_count=ev_count,
-            evidence_days=ev_days,
-            critic_verdict=critic_res["verdict"],
-            critic_notes=str(critic_res.get("reason") or "")[:200],
-            critic_risk=str(critic_res.get("risk") or "low"),
-            source=source,
-            status=status,
-            reject_reason=reject_reason,
-            now=now,
-        )
+        async def _insert_once() -> dict[str, Any] | None:
+            await self._insert_row(
+                proposal_id=pid,
+                kind=kind,
+                title=title[:120],
+                summary=summary[:300],
+                payload=payload,
+                evidence=ev_check["verified"],
+                evidence_count=ev_count,
+                evidence_days=ev_days,
+                critic_verdict=critic_res["verdict"],
+                critic_notes=str(critic_res.get("reason") or "")[:200],
+                critic_risk=str(critic_res.get("risk") or "low"),
+                source=source,
+                status=status,
+                reject_reason=reject_reason,
+                now=now,
+            )
+            return None
+
+        if status == "pending":
+            async with self._submit_lock:
+                existing = await self._find_pending_by_fingerprint(kind, fingerprint)
+                if existing is not None:
+                    return {
+                        "ok": True,
+                        "deduped": True,
+                        "proposal_id": existing["proposal_id"],
+                        "proposal": existing,
+                    }
+                await _insert_once()
+        else:
+            await _insert_once()
         prop = await self.get(pid)
         if status == "pending":
             self._log("info", f"新增待审成长提案 ({pid} · {kind}): {title[:60]}")
@@ -590,6 +709,14 @@ class GrowthProposalStore:
                     known_names=known_names,
                     self_name=self_name,
                 )
+                if not apply_result.get("ok", True) or not apply_result.get("changed", False):
+                    return {
+                        "ok": False,
+                        "error": "提案未产生实际变更（"
+                        + ",".join(str(x) for x in (apply_result.get("skipped") or []))
+                        + "），保持待审状态",
+                        "apply_result": apply_result,
+                    }
                 retire_nids = [str(x).strip() for x in (payload.get("retire_note_ids") or []) if str(x).strip()]
                 if retire_nids and self_notes_store is not None:
                     for nid in retire_nids[:6]:
@@ -645,7 +772,11 @@ class GrowthProposalStore:
                 await self.broadcast("growth_proposal_update", {"action": "approved", "proposal": updated})
             except Exception:
                 pass
-        return {"ok": True, "proposal": updated, "apply_result": apply_result}
+        result: dict[str, Any] = {"ok": True, "proposal": updated, "apply_result": apply_result}
+        if kind == "self_belief":
+            result["applied"] = apply_result.get("applied") or []
+            result["skipped"] = apply_result.get("skipped") or []
+        return result
 
     async def reject_proposal(self, proposal_id: str, *, reason: str = "") -> dict[str, Any]:
         if proposal_id in self._in_flight_proposals:

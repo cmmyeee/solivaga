@@ -11,14 +11,18 @@ from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
 from app.brain.self_model import sanitize_private_self_text
-from app.memory.vault import MemoryVault, VaultSecurityError
-from app.schemas import VisibilityScope
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
-from .common import _bigrams, _extract_bvids, _BAD_MEMORY_RE, build_env
+from .common import (
+    _BAD_MEMORY_RE,
+    _bigrams,
+    _extract_bvids,
+    build_env,
+    check_self_mutation_allowed,
+    is_privileged_memory_writer,
+)
 
 def build_memory_mutations_handlers(env):
     config = env.config
-    vault = env.vault
     indexer = env.indexer
     self_notes = env.self_notes
     artifacts = env.artifacts
@@ -34,39 +38,18 @@ def build_memory_mutations_handlers(env):
     intentions = env.intentions
     on_memory_mutated = env.on_memory_mutated
     _notify_memory_mutated = env._notify_memory_mutated
-    _v2_memory_enabled = env._v2_memory_enabled
     _private_self_policy = env._private_self_policy
     _known_person_names = env._known_person_names
     _bot_self_name = env._bot_self_name
     _private_self_write_check = env._private_self_write_check
     _write_knowledge_memory = env._write_knowledge_memory
     _memory_visible_here = env._memory_visible_here
-    _legacy_visible_here = env._legacy_visible_here
     _try_write_knowledge_memory = env._try_write_knowledge_memory
 
     async def handle_memory_forget(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-        pid = str(args.get("pointer_id") or "").strip()
-        ref = str(args.get("ref") or "").strip()
-        ep_id = str(args.get("episode_id") or "").strip()
         note_id = str(args.get("note_id") or "").strip()
         pat_id = str(args.get("pattern_id") or "").strip()
         mem_id = str(args.get("memory_id") or "").strip()
-
-        if pid and ("/" in pid or pid.endswith(".md")) and not ref:
-            ref = pid
-            pid = ""
-        if pid.startswith("mem_") and not mem_id:
-            mem_id = pid
-            pid = ""
-        if pid.startswith("ep_") and not ep_id:
-            ep_id = pid
-            pid = ""
-        if pid.startswith("sn_") and not note_id:
-            note_id = pid
-            pid = ""
-        if pid.startswith("exp_") and not pat_id:
-            pat_id = pid
-            pid = ""
 
         if mem_id:
             unit = await indexer.get_memory(mem_id)
@@ -87,25 +70,9 @@ def build_memory_mutations_handlers(env):
                 if ok
                 else {"ok": False, "error": f"未找到记忆事件 {mem_id}"}
             )
-        if ep_id:
-            row = await indexer.db.fetchone(
-                "SELECT episode_id, visibility_scope, source_stream FROM hot_episodes WHERE episode_id = ?",
-                (ep_id,),
-            )
-            if not row:
-                return {"ok": False, "error": f"未找到热记忆 {ep_id}"}
-            if not _legacy_visible_here(str(row.get("visibility_scope") or ""), str(row.get("source_stream") or ""), ctx):
-                return {"ok": False, "error": "隐私保护：该 24h 热记忆不在当前窗口的可见范围内，无法清理。"}
-            ok = await indexer.delete_hot_episode(ep_id)
-            if ok:
-                _notify_memory_mutated([ep_id], stream_id=ctx.stream_id, reason="memory_forget:episode")
-            return {"ok": ok, "episode_id": ep_id} if ok else {"ok": False, "error": f"未找到热记忆 {ep_id}"}
-        trusted_writer = bool(
-            ctx.is_owner or ctx.platform == "web" or str(ctx.stream_id).startswith("autonomy:")
-        )
         if note_id and self_notes is not None:
-            if not trusted_writer:
-                return {"ok": False, "error": "权限不足：仅主人或自主反思可删除近况备忘"}
+            if gate := check_self_mutation_allowed(ctx, action="memory_forget(note_id)"):
+                return gate
             existing_sn = await self_notes.db.fetchone(
                 "SELECT note_id, source_stream FROM self_notes WHERE note_id = ?", (note_id,)
             )
@@ -118,8 +85,8 @@ def build_memory_mutations_handlers(env):
                 _notify_memory_mutated([note_id], stream_id=ctx.stream_id, reason="memory_forget:self_note")
             return {"ok": ok, "note_id": note_id} if ok else {"ok": False, "error": f"未找到近况备忘 {note_id}"}
         if pat_id:
-            if not trusted_writer:
-                return {"ok": False, "error": "权限不足：仅主人或自主反思可删除全局群梗/语感"}
+            if gate := check_self_mutation_allowed(ctx, action="memory_forget(pattern_id)"):
+                return gate
             row = await indexer.db.fetchone("SELECT pattern_id FROM expression_patterns WHERE pattern_id = ?", (pat_id,))
             if not row:
                 return {"ok": False, "error": f"未找到群梗/语感 {pat_id}"}
@@ -127,38 +94,10 @@ def build_memory_mutations_handlers(env):
             _notify_memory_mutated([pat_id], stream_id=ctx.stream_id, reason="memory_forget:expression")
             return {"ok": True, "pattern_id": pat_id}
 
-        if not pid and ref:
-            # 兼容旧习惯：直接拿 memory_search 的 ref 来遗忘时按档案地址反查
-            matched = await indexer.find_pointer_ids_by_ref(ref)
-            if len(matched) == 1:
-                pid = matched[0]
-            elif len(matched) > 1:
-                return {
-                    "ok": False,
-                    "error": f"该 ref 对应 {len(matched)} 条记忆线索，请改用 pointer_id 指定：{', '.join(matched[:5])}",
-                }
-        if not pid:
-            return {
-                "ok": False,
-                "error": "缺少目标 ID：请传 memory_id（整理后事件）、pointer_id（长期记忆）、episode_id（24h热记忆）、note_id（近况）或 pattern_id（群梗语感）；不确定可先调 memory_search。",
-            }
-        ptr_row = await indexer.db.fetchone(
-            "SELECT pointer_id, visibility_scope, source_stream FROM memory_pointers WHERE pointer_id = ?",
-            (pid,),
-        )
-        if ptr_row and not _legacy_visible_here(
-            str(ptr_row.get("visibility_scope") or ""), str(ptr_row.get("source_stream") or ""), ctx
-        ):
-            return {"ok": False, "error": "隐私保护：该记忆线索不在当前窗口的可见范围内，无法清理。"}
-        deleted_ref = await indexer.delete_pointer(pid)
-        if not deleted_ref:
-            return {
-                "ok": False,
-                "pointer_id": pid,
-                "error": f"未找到 pointer_id={pid} 对应的记忆线索（可能已被遗忘），请用 memory_search 重新确认。",
-            }
-        _notify_memory_mutated([pid, str(deleted_ref)], stream_id=ctx.stream_id, reason="memory_forget:pointer")
-        return {"ok": True, "pointer_id": pid, "deleted_ref": deleted_ref}
+        return {
+            "ok": False,
+            "error": "缺少目标 ID：请传 memory_id（整理后事件）、note_id（近况）或 pattern_id（群梗语感）；不确定可先调 memory_search。",
+        }
 
     async def handle_memory_correct(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         target_id = str(args.get("target_id") or "").strip()
@@ -166,20 +105,13 @@ def build_memory_mutations_handlers(env):
         if not raw_type:
             if target_id.startswith("mem_"):
                 raw_type = "memory"
-            elif target_id.startswith("ep_"):
-                raw_type = "hot_episode"
-            elif target_id.startswith("ptr_"):
-                raw_type = "pointer"
             elif target_id.startswith("sn_"):
                 raw_type = "self_note"
             elif target_id.startswith("exp_"):
                 raw_type = "expression"
             else:
-                # V1 runtime engine is retired; untyped IDs default to the V2 unified memory pool.
+                # Untyped IDs default to the V2 unified memory pool.
                 raw_type = "memory"
-        elif target_id.startswith("mem_") and raw_type == "hot_episode":
-            # 容错：V2 引擎下模型误把 mem_xxx 传成 hot_episode 时自动对齐到 memories 表
-            raw_type = "memory"
         target_type = raw_type
         action = str(args.get("action") or "replace").strip().lower()
         match_query = str(args.get("match_query") or "").strip()
@@ -232,80 +164,9 @@ def build_memory_mutations_handlers(env):
                 "summary": clipped_text,
             }
 
-        if target_type == "hot_episode":
-            ep_id = target_id
-            if not ep_id and match_query:
-                q_toks = [t for t in to_search_tokens(match_query).split() if len(t) >= 2]
-                for ep in await indexer.list_hot_episodes(limit=60):
-                    if not _legacy_visible_here(ep.visibility_scope, ep.source_stream, ctx):
-                        continue
-                    low = ep.summary.lower()
-                    if (q_toks and any(t in low for t in q_toks)) or match_query.lower() in low:
-                        ep_id = ep.episode_id
-                        break
-            if not ep_id:
-                return {"ok": False, "error": "未找到匹配的 24h 热记忆"}
-            ep_row = await indexer.db.fetchone(
-                "SELECT episode_id, visibility_scope, source_stream FROM hot_episodes WHERE episode_id = ?",
-                (ep_id,),
-            )
-            if not ep_row:
-                return {"ok": False, "error": f"热记忆不存在: {ep_id}"}
-            if not _legacy_visible_here(
-                str(ep_row.get("visibility_scope") or ""), str(ep_row.get("source_stream") or ""), ctx
-            ):
-                return {"ok": False, "error": "隐私保护：该 24h 热记忆不在当前窗口的可见范围内，无法改写。"}
-            if action == "delete":
-                ok = await indexer.delete_hot_episode(ep_id)
-                if ok:
-                    _notify_memory_mutated([ep_id], stream_id=ctx.stream_id, reason="memory_correct:hot_episode_delete")
-                return {"ok": ok, "target_type": "hot_episode", "action": "delete", "episode_id": ep_id}
-            ok = await indexer.update_hot_episode(ep_id, summary=corrected_text)
-            if ok:
-                _notify_memory_mutated([ep_id], stream_id=ctx.stream_id, reason="memory_correct:hot_episode_replace")
-            return {"ok": ok, "target_type": "hot_episode", "action": "replace", "episode_id": ep_id, "summary": corrected_text}
-
-        if target_type == "pointer":
-            ptr_id = target_id
-            if not ptr_id and match_query:
-                hits = await indexer.search_pointers(match_query, limit=6)
-                for h in hits:
-                    if _legacy_visible_here(h.visibility_scope, h.source_stream, ctx):
-                        ptr_id = h.pointer_id
-                        break
-            if not ptr_id:
-                return {"ok": False, "error": "未找到匹配的长期记忆线索"}
-            row = await indexer.db.fetchone("SELECT * FROM memory_pointers WHERE pointer_id = ?", (ptr_id,))
-            if not row:
-                return {"ok": False, "error": f"记忆线索不存在: {ptr_id}"}
-            # 与 memory / hot_episode 分支一致的隐私闸门：禁止跨窗口改写他人私聊机密线索
-            if not _legacy_visible_here(
-                str(row.get("visibility_scope") or ""), str(row.get("source_stream") or ""), ctx
-            ):
-                return {"ok": False, "error": "隐私保护：该记忆线索不在当前窗口的可见范围内，无法改写。"}
-            if action == "delete":
-                dref = await indexer.delete_pointer(ptr_id)
-                if dref:
-                    _notify_memory_mutated([ptr_id, str(dref)], stream_id=ctx.stream_id, reason="memory_correct:pointer_delete")
-                return {"ok": bool(dref), "target_type": "pointer", "action": "delete", "pointer_id": ptr_id, "deleted_ref": dref}
-            try:
-                meta, old_body = vault.read_markdown(row["file_ref"], max_chars=0)
-            except Exception:
-                meta, old_body = (
-                    {"event_date": row["event_date"], "source_stream": row["source_stream"], "visibility_scope": row["visibility_scope"]},
-                    "",
-                )
-            new_label = corrected_text[:36]
-            old_section = f"\n\n## 更正前记录\n\n{old_body.strip()[:1200]}\n" if str(old_body or "").strip() else ""
-            vault.write_markdown(row["file_ref"], meta, f"# {new_label}\n\n## 更正后记录\n\n{corrected_text}\n{old_section}")
-            ok = await indexer.update_pointer(ptr_id, fuzzy_label=new_label, keywords=corrected_text[:120])
-            if ok:
-                _notify_memory_mutated([ptr_id, str(row.get("file_ref") or "")], stream_id=ctx.stream_id, reason="memory_correct:pointer_replace")
-            return {"ok": ok, "target_type": "pointer", "action": "replace", "pointer_id": ptr_id, "fuzzy_label": new_label}
-
         if target_type == "expression":
-            if not (ctx.is_owner or ctx.platform == "web" or str(ctx.stream_id).startswith("autonomy:")):
-                return {"ok": False, "error": "权限不足：自我备忘与语感库仅主人或自主反思可改写"}
+            if gate := check_self_mutation_allowed(ctx, action="memory_correct(expression)"):
+                return gate
             pat_id = target_id
             if not pat_id and match_query:
                 rows = await indexer.db.fetchall("SELECT pattern_id, situation, style_sample FROM expression_patterns ORDER BY created_at DESC LIMIT 80")
@@ -325,8 +186,8 @@ def build_memory_mutations_handlers(env):
             return {"ok": True, "target_type": "expression", "action": "replace", "pattern_id": pat_id, "style_sample": corrected_text[:60]}
 
         if target_type == "self_note" and self_notes is not None:
-            if not (ctx.is_owner or ctx.platform == "web" or str(ctx.stream_id).startswith("autonomy:")):
-                return {"ok": False, "error": "权限不足：自我备忘与语感库仅主人或自主反思可改写"}
+            if gate := check_self_mutation_allowed(ctx, action="memory_correct(self_note)"):
+                return gate
             nid = target_id
             if not nid and match_query:
                 for n in await self_notes.list_active(limit=30):
@@ -393,7 +254,7 @@ def build_memory_mutations_handlers(env):
 
         is_bot_arg = args.get("is_bot")
         has_is_bot = isinstance(is_bot_arg, bool)
-        is_privileged = bool(ctx.is_owner or ctx.platform == "web" or str(ctx.stream_id).startswith("autonomy:"))
+        is_privileged = is_privileged_memory_writer(ctx)
         cur_rel = str(rec.relationship or "").strip().lower()
 
         if has_is_bot and is_bot_arg and cur_rel == "owner":
@@ -408,7 +269,7 @@ def build_memory_mutations_handlers(env):
             allow_third_party_bot_tag = False
             if has_is_bot and is_bot_arg and cur_rel in ("", "stranger", "acquaintance") and ctx.stream_id:
                 try:
-                    from app.brain.social_outcome import looks_like_bot_template_message
+                    from app.memory.bot_aliases import looks_like_bot_template_message
 
                     recent_target = await indexer.db.fetchall(
                         "SELECT content_text FROM raw_messages WHERE stream_id = ? AND person_id = ? ORDER BY created_at DESC LIMIT 6",

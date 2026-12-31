@@ -22,7 +22,6 @@ RUNTIME_DEPS = [
     "aiosqlite>=0.20.0",
     "pyyaml>=6.0.2",
     "numpy>=2.1.0",
-    "mss>=10.0.0",
     "pillow>=11.0.0",
     "qrcode>=7.4",
     "imageio-ffmpeg>=0.5.1",
@@ -103,7 +102,7 @@ def _install_runtime_deps(python_exe: Path) -> None:
             "-c",
             (
                 "import fastapi, uvicorn, httpx, websockets, pydantic, aiosqlite, "
-                "yaml, numpy, mss, PIL, qrcode, imageio_ffmpeg; print('PORTABLE_PYTHON_OK')"
+                "yaml, numpy, PIL, qrcode, imageio_ffmpeg; print('PORTABLE_PYTHON_OK')"
             ),
         ]
     )

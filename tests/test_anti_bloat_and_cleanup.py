@@ -88,6 +88,8 @@ async def test_onebot_recall_marks_passive_notice_and_still_erases_original(tmp_
         now = int(time.time() * 1000)
         rt.config.app.onebot.group_enabled = True
         rt.config.app.onebot.allowed_groups = ["10001"]
+        # 这个用例手工写入 ob_77702；external 模式保持历史无会话前缀的消息 ID。
+        rt.config.app.onebot.engine_mode = "external"
         await rt.heartflow.on_incoming_event(
             UnifiedMessageEvent(
                 msg_id="ob_77701",

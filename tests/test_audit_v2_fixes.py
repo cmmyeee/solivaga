@@ -15,7 +15,6 @@ from app.brain.planner import CognitivePlanner, _dumps_capped_trace
 from app.brain.reflection import SelfReflectionEngine
 from app.brain.self_core import MOOD_LABEL_DECAY_MIN, SelfCore
 from app.brain.self_model import MAX_BELIEFS, SelfModelStore
-from app.brain.social_outcome import _target_person_id
 from app.brain.bubble_text import sanitize_bubbles
 from app.brain.thread_graph import parse_msg_reference
 from app.config import ConfigManager
@@ -527,33 +526,6 @@ def test_p2_05_hot_session_invalidated_when_exchange_missing():
 # ---------------------------------------------------------------------------
 # A1: 长期状态 (P2-03, P2-06, P2-01, P2-09)
 # ---------------------------------------------------------------------------
-
-
-async def test_p2_03_plain_text_trace_attributes_target_person_from_reply_to(tmp_path: Path):
-    db = Database(tmp_path / "so.sqlite")
-    await db.connect()
-    try:
-        sid = "qq:group:77"
-        now = int(time.time() * 1000)
-        await db.execute(
-            """INSERT INTO raw_messages (msg_id, stream_id, sender_name, person_id, is_self, content_text, created_at)
-               VALUES (?, ?, '触发者', 'p_trig', 0, '冒泡一下', ?),
-                      (?, ?, '被回复者', 'p_other', 0, '今天吃啥好呢', ?)""",
-            ("ob_trig", sid, now - 5000, "ob_other", sid, now - 2000),
-        )
-        # 新版纯文本单计划 trace 带 "to": "ob_other"
-        planner_out = _dumps_capped_trace({"to": "ob_other", "reply": ["吃麻辣烫吧"]})
-        pid = await _target_person_id(
-            db,
-            stream_id=sid,
-            trace_ts=now,
-            followups=[],
-            planner_out=planner_out,
-            trigger_msg_id="ob_trig",
-        )
-        assert pid == "p_other"
-    finally:
-        await db.close()
 
 
 async def test_p2_06_busy_group_with_25_pre_messages_still_enters_reflection(tmp_path: Path):

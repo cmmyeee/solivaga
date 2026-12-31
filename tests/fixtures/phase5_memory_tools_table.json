@@ -420,7 +420,7 @@
    "properties": {
     "target_type": {
      "type": "string",
-     "description": "memory|hot_episode|pointer|self_note|expression"
+     "description": "memory|self_note|expression"
     },
     "action": {
      "type": "string",
@@ -518,26 +518,17 @@
  },
  {
   "name": "memory_forget",
-  "description": "清理过期或错误记忆（传对应 ID 或 ref）。",
+  "description": "清理过期或错误记忆（传对应 ID）。",
   "parameters": {
    "type": "object",
    "properties": {
     "memory_id": {
      "type": "string"
     },
-    "pointer_id": {
-     "type": "string"
-    },
-    "episode_id": {
-     "type": "string"
-    },
     "note_id": {
      "type": "string"
     },
     "pattern_id": {
-     "type": "string"
-    },
-    "ref": {
      "type": "string"
     }
    }

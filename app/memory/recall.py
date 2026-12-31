@@ -5,10 +5,9 @@ from dataclasses import dataclass, field
 from typing import Any
 from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
-from app.schemas import HotEpisode, MemoryPointer, MemoryUnit, PersonRecord
+from app.schemas import MemoryUnit, PersonRecord
 from .indexer import MemoryIndexer, strip_chat_noise_tags
 from .person_store import PersonStore
-from .rel_state import load_rel_hints_for_stream
 from .scopes import is_owner_surface, scope_is_public_thread
 from .self_note_store import SelfNoteStore
 
@@ -25,10 +24,6 @@ _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 @dataclass
 class RecallBundle:
     persons: list[PersonRecord] = field(default_factory=list)
-    # Legacy V1 fields are kept so old callers/tests keep a stable bundle shape; gather() always leaves them empty.
-    hot_episodes: list[HotEpisode] = field(default_factory=list)
-    fuzzy_pointers: list[MemoryPointer] = field(default_factory=list)
-    core_highlights: list[MemoryPointer] = field(default_factory=list)
     self_notes: list[dict[str, Any]] = field(default_factory=list)       # L4 evolving self-narrative
     recalled_refs: list[str] = field(default_factory=list)
     person_facts: dict[str, list[str]] = field(default_factory=dict)     # L1/L2 curated stable per-person facts
@@ -37,7 +32,6 @@ class RecallBundle:
     memory_evidence: dict[str, list[dict[str, str]]] = field(default_factory=dict)  # 原话铁证（防整编摘要幻觉）
     person_bot_rules: dict[str, list[str]] = field(default_factory=dict)  # `bot_meta` 槽位，与人物生平分离
     effective_query: str = ""                                            # 指代消解后的真实检索词（审计用）
-    person_rel_hints: dict[str, str] = field(default_factory=dict)       # 按 (person, stream) 隔离的近期关系态提示
 
 
 _CORE_CHARS_RE = re.compile(r"[a-zA-Z0-9\u4e00-\u9fff]+")
@@ -388,23 +382,8 @@ class MemoryRecall:
             except Exception:
                 memory_evidence = {}
 
-        # 关系态只读「当前窗口」的 (person_id, stream_id) 行：私聊里攒的 warmth/friction
-        # 绝不跨到群聊窗口。没有 db 的轻量单测/异常一律降级成空提示，不影响其它召回层。
-        rel_hints: dict[str, str] = {}
-        db = getattr(self.indexer, "db", None)
-        if db is not None and stream_id and not is_public_square:
-            try:
-                rel_hints = await load_rel_hints_for_stream(
-                    db, stream_id=stream_id, persons=person_records
-                )
-            except Exception:
-                rel_hints = {}
-
         bundle = RecallBundle(
             persons=person_records,
-            hot_episodes=[],
-            fuzzy_pointers=[],
-            core_highlights=[],
             self_notes=notes_out,
             recalled_refs=[m.memory_id for m in picked_memories],
             person_facts=person_facts_map,
@@ -412,6 +391,5 @@ class MemoryRecall:
             memory_evidence=memory_evidence,
             person_bot_rules=bot_rules,
             effective_query=eff_query,
-            person_rel_hints=rel_hints,
         )
         return bundle

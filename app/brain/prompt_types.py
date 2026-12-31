@@ -97,7 +97,6 @@ class PromptRuntimeEnv:
     visual_entities: Any = None
     self_timeline: Any = None
     self_model: Any = None
-    day_stream: Any = None
     meme_vault: Any = None
 
 

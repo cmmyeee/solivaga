@@ -270,21 +270,9 @@ async function renderLiveControlTab(root, ctx) {
   const m = state.modelsCfg || { providers: [], roles: {} };
   const cacheStats = cacheHitStats((state.usage || {}).items || []);
 
-  const [gInfo, dayStream] = await Promise.all([
-    api("/api/guard/status").catch(() => ({ pending_profile_approvals: [] })),
-    api("/api/brain/day_stream?limit=8").catch(() => null),
-  ]);
+  const gInfo = await api("/api/guard/status").catch(() => ({ pending_profile_approvals: [] }));
 
   const apps = gInfo.pending_profile_approvals || [];
-
-  const dsEntries = (dayStream && dayStream.entries) || [];
-  const DS_KIND = {
-    explore: ["独处所见", "accent"],
-    bili: ["视频", "gold"],
-    social: ["群聊余温", "amber"],
-    incubate: ["反刍", "green"],
-    thought: ["随想", ""],
-  };
 
   const val = Number(st.mood_valence ?? 0);
   const valSign = val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2);
@@ -464,34 +452,6 @@ async function renderLiveControlTab(root, ctx) {
     <div class="grid-2">
       <section class="panel">
         <div class="panel-header">
-          <h3>近 24 小时意识流 (${dsEntries.length})</h3>
-          <button class="btn xs tonal" type="button" data-dbg-act="incubate">触发反刍</button>
-        </div>
-        <div class="panel-body stack" style="max-height:290px;overflow:auto;gap:6px">
-          ${
-            dsEntries.length
-              ? dsEntries
-                  .map((e) => {
-                    const meta = DS_KIND[e.kind] || ["记录", ""];
-                    return `<div class="ds-item">
-                      <div class="ds-item-main">
-                        <div class="ds-item-text">${esc(e.text || "")}</div>
-                        <div class="ds-item-meta">
-                          <span class="badge ${meta[1]}">${esc(meta[0])}</span>
-                          <small>${fmtTime(e.ts)}${e.source_stream ? ` · ${esc(e.source_stream)}` : ""}</small>
-                        </div>
-                      </div>
-                      <button class="btn xs danger" type="button" data-ds-del="${esc(e.id)}">删</button>
-                    </div>`;
-                  })
-                  .join("")
-              : `<div class="empty-state" style="padding:18px">今日尚无意识流记录</div>`
-          }
-        </div>
-      </section>
-
-      <section class="panel">
-        <div class="panel-header">
           <h3>最近思考脉络 (${traces.length})</h3>
           <a class="btn xs" href="#debug" data-page="debug" data-subtab="traces">全部轨迹与日志 →</a>
         </div>
@@ -548,13 +508,6 @@ async function renderLiveControlTab(root, ctx) {
         body: JSON.stringify({ action: "reset_hot_sessions", stream_id: sid }),
       });
       toast(`已重置 ${sid} 热窗口`);
-      ctx.renderPage();
-    };
-  });
-  root.querySelectorAll("[data-ds-del]").forEach((btn) => {
-    btn.onclick = async () => {
-      await api(`/api/brain/day_stream/${encodeURIComponent(btn.dataset.dsDel)}`, { method: "DELETE" });
-      toast("已移除意识流条目");
       ctx.renderPage();
     };
   });

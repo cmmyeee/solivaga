@@ -177,7 +177,7 @@ async def test_qq_anti_risk_disk_cache_and_action_failure_without_attach_state(t
 
 
 async def test_attach_injection_mode_is_removed_and_normalized_to_forward():
-    """Anchor/OneBot only: the legacy QQ desktop-injection mode has no runtime surface."""
+    """OneBot only: the legacy QQ desktop-injection mode has no runtime surface."""
     from pathlib import Path
     from app.adapters.qq_onebot.client import QQOneBotAdapter
     from app.config import OneBotConfig

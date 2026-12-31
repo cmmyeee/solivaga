@@ -10,12 +10,11 @@ from app.db.sqlite import to_search_tokens
 from app.memory.compaction import select_kv_stable_tail_start
 from app.memory.indexer import clip_memory_summary
 from app.memory.person_store import clean_person_aliases
-from app.memory.scopes import scope_is_group, scope_is_private, scope_is_public_thread
+from app.memory.scopes import scope_is_private, scope_is_public_thread
 from app.schemas import format_time_gap
 from .prompt_types import PromptRuntimeEnv, TurnPromptInput
 from .prompt_static import (
     build_planner_system_prompt,
-    day_stream_block,
     self_days_online_hint,
 )
 from .prompt_dialogue import (
@@ -380,7 +379,6 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
             meta += ", 他群名片:" + escape_xml_delimiters("/".join(other_cards))
         safe_facts = [escape_xml_delimiters(f) for f in p_facts]
         fact_suffix = f" | 记住: {'；'.join(safe_facts)}" if safe_facts else ""
-        # 不再注入 social_outcome 用 Python 正则算出来的括号态度指令 stance_hint，只给客观关系与事实。
         person_lines.append(
             f"- {escape_xml_delimiters(cur_name)}(id={p.person_id}, {meta}): {gist}{fact_suffix}"
         )
@@ -455,6 +453,8 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
         blocks.append(
             "【没闭环的事】\n"
             + intentions_snapshot.strip()
+            + "\n（可用 intention_manage 的 action=complete/abandon 闭环；"
+            "evolution_idea 仅作备忘参考，不自动生成成长提案。）"
         )
     if not is_hot_delta and not is_public_thread and sn_lines:
         sn_title = (
@@ -735,23 +735,6 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                     + "\n".join(g_lines)
                 )
 
-    # P2A 内在意识流：只进 <context>，绝不碰 <history>（KV-Cache 前缀一个字节都不变）；
-    # 群聊与公开广场（B站评论等）均不注入 day_stream，防止群聊余温/视频记录越域进入公开评论区。
-    ds_block = ""
-    if not (is_hot_delta or stream.chat_type in ("group", "public_thread") or scope_is_public_thread(stream.stream_id)):
-        ds_filter = None
-        if (
-            stream.chat_type == "private"
-            and not is_owner_context
-            and bool(getattr(config.app.memory, "strict_group_privacy", False))
-        ):
-            # 严格群隐私下，A 群产生的 day_stream 余温不能跑到非主人的 B 私聊里；
-            # 主人私聊与 Web 保留完整意识流余温，避免同一大脑在群聊与主人私聊之间割裂。
-            ds_filter = lambda src: not scope_is_group(src)
-        ds_block = day_stream_block(env.day_stream, source_filter=ds_filter)
-    if ds_block:
-        blocks.append(ds_block)
-
     # ── 客观事实区：只呈现「本轮目标 + 显式工程事实」，不再用正则/词表/线程箭头替模型判断语义 ──
     anchor_parts: list[str] = []
     turn_facts: list[str] = []
@@ -812,8 +795,6 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     if anchor_parts:
         blocks.append("\n".join(anchor_parts))
     turn_block = "\n".join(turn_facts)
-    # 默认关闭静态 dialogue_demos（改用节奏色板 + 动态 <turn> 防回声自检，避免模型克隆固定句式）；
-    # 若用户在配置中显式开启 dialogue_demos_enabled=True，仍兼容按原格式注入。
     system_content, system_hash = build_planner_system_prompt(
         config, self_model=env.self_model, self_timeline=env.self_timeline, meme_vault=env.meme_vault
     )

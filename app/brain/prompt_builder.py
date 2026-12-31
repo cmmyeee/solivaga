@@ -20,7 +20,6 @@ from .prompt_dialogue import (
     trigger_label,
 )
 from .prompt_static import (
-    day_stream_block,
     render_self_existence_block,
     resolve_planner_model_name,
     self_days_online_hint,
@@ -38,7 +37,6 @@ class PromptBuilder:
         visual_entities: Any = None,
         self_timeline: Any = None,
         self_model: Any = None,
-        day_stream: Any = None,
         meme_vault: Any = None,
     ) -> None:
         self.config = config
@@ -46,7 +44,6 @@ class PromptBuilder:
         self.visual_entities = visual_entities
         self.self_timeline = self_timeline
         self.self_model = self_model
-        self.day_stream = day_stream
         self.meme_vault = meme_vault
 
     def _runtime_env(self) -> PromptRuntimeEnv:
@@ -56,13 +53,8 @@ class PromptBuilder:
             visual_entities=self.visual_entities,
             self_timeline=self.self_timeline,
             self_model=self.self_model,
-            day_stream=self.day_stream,
             meme_vault=self.meme_vault,
         )
-
-    # Compatibility helpers used by older callers/tests; real work lives in prompt_static.
-    def _day_stream_block(self) -> str:
-        return day_stream_block(self.day_stream)
 
     def _resolve_planner_model_name(self) -> str:
         return resolve_planner_model_name(self.config)
@@ -159,8 +151,6 @@ class PromptBuilder:
         mode_hint: str = "auto",
         quiet_hours_active: bool = False,
         recent_proactive_lines: list[str] | None = None,
-        day_stream_block: str = "",
-        recent_outcomes_block: str = "",
         incubate_digest: str = "",
         recent_chat_topics: list[str] | None = None,
     ) -> list[dict[str, Any]]:
@@ -175,8 +165,6 @@ class PromptBuilder:
             mode_hint=mode_hint,
             quiet_hours_active=quiet_hours_active,
             recent_proactive_lines=recent_proactive_lines,
-            day_stream_block=day_stream_block,
-            recent_outcomes_block=recent_outcomes_block,
             incubate_digest=incubate_digest,
             recent_chat_topics=recent_chat_topics,
         )

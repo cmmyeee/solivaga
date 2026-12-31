@@ -3,17 +3,14 @@ import { $, api, closeModal, openImageLightbox, readFileAsDataUrl, showModal, to
 import { state } from "../state.js";
 
 export async function renderPlugins(root) {
-  const [plgRes, svData, appCfg, biliStatusRes, memeRes, mwStateRes] = await Promise.all([
+  const [plgRes, appCfg, biliStatusRes, memeRes, mwStateRes] = await Promise.all([
     api("/api/plugins"),
-    api("/api/plugins/stream_vision"),
     api("/api/config/app"),
     api("/api/plugins/bilibili/status"),
     api("/api/memes"),
     api("/api/plugins/memewiki/state").catch(() => ({ ok: false, total: 0 })),
   ]);
   state.appCfg = appCfg;
-  const info = svData.info || {};
-  const svCfg = svData.config || {};
   const surfCfg = (appCfg.plugins || {}).surf || {};
   const biliCfg = (appCfg.plugins || {}).bilibili || {};
   const memeCfg = (appCfg.plugins || {}).memes || {};
@@ -664,52 +661,6 @@ export async function renderPlugins(root) {
         (res.items || [])
           .map((it) => `<div class="item-box"><div><strong>${esc(it.title)}</strong><div class="md-prose" style="font-size:12px">${renderInlineMarkdown((it.usage || it.summary || "").slice(0, 160))}</div></div></div>`)
           .join("") || `<div class="empty-state">无结果</div>`;
-    };
-  } else {
-    body.innerHTML = `
-      <div class="grid-2">
-        <div class="panel">
-          <div class="panel-header">
-            <div><h2>🖥 StreamVision 桌面视觉</h2><small>用于看电脑屏幕/视频窗口；群聊发图已走主脑同窗直看</small></div>
-            ${toggleSwitchHtml("sv-enable-sw", Boolean(svCfg.enabled), svCfg.enabled ? "已开启" : "已关闭")}
-          </div>
-          <div class="panel-body">
-            <div class="row" style="margin-bottom:10px">
-              <button class="btn primary small" id="sv-arm-btn">${info.armed ? "⏹ 停止观察" : "▶ 启动观察"}</button>
-              <button class="btn small" id="sv-sample-btn">📷 采一帧</button>
-              <button class="btn small" id="sv-ocr-btn">🔤 OCR</button>
-            </div>
-            <div class="svg-stage">${svData.last_svg ? `<img src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svData.last_svg)}" alt="StreamVision preview" style="max-width:100%;max-height:100%" />` : `<small style="color:#94a3b8">暂无桌面采样</small>`}</div>
-            <div class="row" style="margin-top:10px">
-              ${toggleSwitchHtml("sv-public-sw", Boolean(svCfg.allow_in_public_groups), "允许公开群读屏")}
-              <input id="sv-blacklist" style="flex:1" placeholder="隐私窗口黑名单（逗号分隔）" value="${esc((svCfg.blacklist_window_keywords || []).join(", "))}" />
-              <button class="btn small primary" id="sv-save-cfg">保存</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    $("sv-enable-sw").onchange = async (e) => {
-      await api("/api/plugins/stream_vision/control", { method: "POST", body: JSON.stringify({ action: e.target.checked ? "enable" : "disable" }) });
-      renderPlugins(root);
-    };
-    $("sv-arm-btn").onclick = async () => {
-      await api("/api/plugins/stream_vision/control", { method: "POST", body: JSON.stringify({ action: info.armed ? "disarm" : "arm" }) });
-      renderPlugins(root);
-    };
-    $("sv-sample-btn").onclick = async () => {
-      await api("/api/plugins/stream_vision/control", { method: "POST", body: JSON.stringify({ action: "sample_once" }) });
-      renderPlugins(root);
-    };
-    $("sv-ocr-btn").onclick = async () => {
-      await api("/api/plugins/stream_vision/control", { method: "POST", body: JSON.stringify({ action: "scan_text" }) });
-      renderPlugins(root);
-    };
-    $("sv-save-cfg").onclick = async () => {
-      const kw = $("sv-blacklist").value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
-      await api("/api/plugins/stream_vision/control", { method: "POST", body: JSON.stringify({ action: "update_settings", allow_in_public_groups: $("sv-public-sw").checked, blacklist_window_keywords: kw }) });
-      toast("视觉隐私已保存");
     };
   }
 }

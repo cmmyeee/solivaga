@@ -11,7 +11,6 @@ import pytest
 
 from app.adapters.qq_onebot.client import QQOneBotAdapter
 from app.adapters.qq_onebot.media import OneBotMediaParser
-from app.brain.day_stream import is_public_safe_entry
 from app.brain.heartflow import typing_sleep_remaining
 from app.brain.planner import CognitivePlanner
 from app.config import ConfigManager
@@ -20,7 +19,6 @@ from app.guard.content_firewall import ContentFirewall
 from app.llm.gateway import LLMError
 from app.memory.indexer import MemoryIndexer
 from app.memory.person_store import PersonStore
-from app.memory.rel_state import update_person_rel_state
 from app.memory.self_note_store import SelfNoteStore
 from app.memory.vault import MemoryVault
 from app.plugins.memory_tools import register_memory_tools
@@ -48,13 +46,6 @@ def test_typing_sleep_remaining_uses_matching_ms_units() -> None:
     elapsed_sec = 0.5
     remain = typing_sleep_remaining(sampled_typing_sec * 1000.0, elapsed_sec * 1000.0) / 1000.0
     assert abs(remain - 2.0) < 0.01
-
-
-def test_day_stream_firewall_checks_tags() -> None:
-    assert is_public_safe_entry("今天看到一只可爱小猫", tags=["猫咪", "日常"]) is True
-    assert is_public_safe_entry("今天看到一只可爱小猫", tags=["私聊里说的"]) is False
-    assert is_public_safe_entry("今天看到一只可爱小猫", tags=["sk-abcdef123456"]) is False
-    assert is_public_safe_entry("今天看到一只可爱小猫", tags=["123456789"]) is False
 
 
 def test_surf_blocks_cgnat_ip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -216,27 +207,6 @@ async def test_list_active_slots_filters_private_facts_from_group(tmp_path: Path
         contents = [r["content"] for r in group_slots]
         assert "喜欢冰美式" in contents
         assert "偷偷想换工作" not in contents
-    finally:
-        await db.close()
-
-
-async def test_rel_state_cold_drop_does_not_add_friction(tmp_path: Path) -> None:
-    db = Database(tmp_path / "brain.sqlite")
-    await db.connect()
-    try:
-        await db.execute(
-            "INSERT INTO persons (person_id, platform, platform_uid, display_name, relationship, profile_ref, last_seen_at, updated_at) "
-            "VALUES ('p_bob', 'qq', '30002', 'Bob', 'friend', 'persons/bob.md', 1, 1)"
-        )
-        r = await update_person_rel_state(
-            db,
-            person_id="p_bob",
-            stream_id="qq:group:1",
-            outcome_score=-0.25,
-            outcome_label="cold_drop",
-            now_ms=10_000,
-        )
-        assert r["friction"] == 0.0
     finally:
         await db.close()
 

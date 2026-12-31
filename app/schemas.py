@@ -123,35 +123,6 @@ class ChatStreamState(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
 
 
-class HotEpisode(BaseModel):
-    episode_id: str
-    summary: str
-    source_stream: str
-    visibility_scope: VisibilityScope = "public_shared"
-    participants: list[str] = Field(default_factory=list)
-    emotion_tag: str = "neutral"
-    importance: float = 0.5
-    archived: bool = False
-    created_at: int
-
-
-class MemoryPointer(BaseModel):
-    pointer_id: str
-    fuzzy_label: str
-    keywords: str
-    file_ref: str
-    source_stream: str
-    visibility_scope: VisibilityScope = "public_shared"
-    participants: list[str] = Field(default_factory=list)
-    importance: float = 0.5
-    strength: float = 1.0
-    open_count: int = 0
-    event_date: str
-    created_at: int
-    last_opened_at: int
-    score: float = 0.0
-
-
 class PersonFact(BaseModel):
     """V2 细粒度分槽事实（`person_facts` 一行）。"""
 

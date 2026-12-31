@@ -2,15 +2,12 @@ import { esc } from "../../md.js";
 import { $, api, toast, toggleSwitchHtml } from "../api.js";
 import { state } from "../state.js";
 
-const anchorBase = "/api/backends/anchor";
-const anchorApi = (path, opts) => api(anchorBase + path, opts);
 const engineBase = "/api/qq/engine";
 const engineApi = (path, opts) => api(engineBase + path, opts);
 
 const ENGINE_MODES = [
   { id: "napuketto", label: "内置 QQ 引擎 (推荐)" },
   { id: "external", label: "外部 OneBot v11" },
-  { id: "anchor", label: "旧版兼容 (Anchor)" },
 ];
 
 // 登录码有效期倒计时：QQ 扫码码约 2 分钟失效。
@@ -81,19 +78,14 @@ export async function renderQQ(root) {
   const ob = cfg.onebot || {};
   const g = cfg.guard || {};
   const npkCfg = (cfg.plugins && cfg.plugins.napuketto) || {};
-  const activeMode = ["napuketto", "external", "anchor"].includes(ob.engine_mode) ? ob.engine_mode : "anchor";
-  if (!["napuketto", "external", "anchor"].includes(state.qqEngineViewMode)) {
+  const activeMode = ["napuketto", "external"].includes(ob.engine_mode) ? ob.engine_mode : "napuketto";
+  if (!["napuketto", "external"].includes(state.qqEngineViewMode)) {
     state.qqEngineViewMode = activeMode;
   }
   const viewMode = state.qqEngineViewMode;
 
-  const engInfo = await (
-    viewMode === "anchor"
-      ? anchorApi("").catch(() => null)
-      : engineApi(`?mode=${encodeURIComponent(viewMode)}`).catch(() => null)
-  );
+  const engInfo = await engineApi(`?mode=${encodeURIComponent(viewMode)}`).catch(() => null);
   state.qqEngineInfo = engInfo;
-  if (viewMode === "anchor") state.anchorInfo = engInfo;
 
   const obStatus = gStat.onebot || {};
   const probe = state.probeResult;
@@ -101,7 +93,7 @@ export async function renderQQ(root) {
   const engHttpPort = (engInfo && engInfo.http_port) || (viewMode === "napuketto" ? npkCfg.http_port || 3000 : 3000);
   const engSelf = (engInfo && engInfo.engine && engInfo.engine.self) || {};
   const issues = (engInfo && engInfo.issues) || [];
-  const isManaged = viewMode === "napuketto" || viewMode === "anchor";
+  const isManaged = viewMode === "napuketto";
   const needSwitch = Boolean(
     isManaged &&
       engInfo &&
@@ -109,7 +101,7 @@ export async function renderQQ(root) {
       ((ob.ws_url && engInfo.ws_url && ob.ws_url !== engInfo.ws_url) || activeMode !== viewMode),
   );
   const topBannerCls = obStatus.online ? "ok" : needSwitch ? "warn" : ob.enabled ? "warn" : "info";
-  const modeDisplayName = viewMode === "napuketto" ? "内置 QQ 引擎" : viewMode === "external" ? "外部 OneBot v11" : "旧版 Anchor";
+  const modeDisplayName = viewMode === "napuketto" ? "内置 QQ 引擎" : "外部 OneBot v11";
   const topBannerTitle = obStatus.online
     ? `QQ 已连线 · ${esc(obStatus.self_nickname || engSelf.nickname || obStatus.account_id_masked || "")} (${esc(activeMode)} · ${esc(obStatus.connection_mode || ob.connection_mode)} → ${esc(ob.ws_url || "")})`
     : needSwitch
@@ -240,41 +232,6 @@ export async function renderQQ(root) {
     `;
   };
 
-  const renderAnchorCard = () => {
-    const anchor = engInfo;
-    return `
-      <div class="panel" style="margin-bottom:16px">
-        <div class="panel-header">
-          <div>
-            <h2>⚓ 锚 Anchor 协议端 (${esc((anchor && anchor.version) || "2.5")})</h2>
-            <small>本机旧版兼容模式（公开版不再内置打包） · HTTP :${esc(engHttpPort)} / WS :${esc(engPort)}</small>
-          </div>
-          <div class="row" style="flex-wrap:wrap;gap:6px">
-            ${activeMode !== "anchor" ? `<button class="btn small tonal" id="qq-set-active-mode">✅ 设为当前引擎</button>` : `<span class="badge green">当前生效</span>`}
-            <button class="btn small" id="anchor-detect-btn">🔍 检测</button>
-            <button class="btn small tonal" id="anchor-connect-btn">🔌 接入引擎</button>
-            <button class="btn small primary" id="anchor-launch-btn">🚀 启动锚引擎</button>
-            <button class="btn small danger" id="anchor-stop-btn">⏹ 停止锚</button>
-          </div>
-        </div>
-        <div class="panel-body">
-          ${
-            anchor
-              ? `<div class="row" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
-                  <span class="badge ${anchor.installed ? "green" : "red"}">${anchor.installed ? `已安装 (${esc(anchor.install_dir)})` : "未安装"}</span>
-                  <span class="badge ${anchor.engine_online ? "green" : "amber"}">${anchor.engine_online ? `在线 · ${esc(engSelf.nickname || engSelf.user_id_masked || "就绪")}` : `状态: ${esc(anchor.login_phase || "未启动")}`}</span>
-                  ${anchor.engine_online ? `<span class="badge ${(anchor.engine && anchor.engine.clients > 0) ? "green" : "amber"}">WS 客户端: ${esc((anchor.engine && anchor.engine.clients) ?? 0)}</span>` : ""}
-                </div>
-                <label class="row" style="font-size:12px;gap:6px;margin-bottom:8px"><input type="checkbox" id="anchor-kill-desktop-qq" /> 启动锚时顺便关闭桌面 QQ</label>
-                ${issues.length ? `<div class="list-stack" style="max-height:110px;margin-bottom:8px">${issues.map((msg) => `<div class="item-box"><small>${esc(msg)}</small></div>`).join("")}</div>` : ""}
-                ${renderQrCard(anchor, `${anchorBase}/qr?mode=anchor`, "Anchor")}`
-              : `<small>获取锚 Anchor 状态失败</small>`
-          }
-        </div>
-      </div>
-    `;
-  };
-
   root.innerHTML = `
     <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
       <div class="ak-seg-bar" role="tablist" aria-label="QQ 协议引擎模式">
@@ -296,7 +253,7 @@ export async function renderQQ(root) {
       ${needSwitch ? `<button class="btn small primary" id="qq-quick-switch-btn">🔌 立即接入 ${esc(engInfo.ws_url)}</button>` : ""}
     </div>
 
-    ${viewMode === "napuketto" ? renderNapukettoCard() : viewMode === "external" ? renderExternalCard() : renderAnchorCard()}
+    ${viewMode === "napuketto" ? renderNapukettoCard() : renderExternalCard()}
 
     ${probe ? `<div class="panel panel-body" style="margin-bottom:16px"><strong>本地开放端口探测结果：</strong> <code>${esc((probe.open_local_ports || []).join(", ") || "无")}</code>${Array.isArray(probe.advice) && probe.advice.length ? `<div style="margin-top:6px">${probe.advice.map((a) => `<div><small>• ${esc(a)}</small></div>`).join("")}</div>` : ""}</div>` : ""}
 
@@ -429,25 +386,25 @@ export async function renderQQ(root) {
   }
 
   // Auto-poll QR / login readiness for managed engines
-  if (state._anchorQrTimer) {
-    clearInterval(state._anchorQrTimer);
-    state._anchorQrTimer = null;
+  if (state._qqQrTimer) {
+    clearInterval(state._qqQrTimer);
+    state._qqQrTimer = null;
   }
   if (isManaged && engInfo && !engInfo.engine_online && engInfo.serve_alive) {
     let lastUrl = engInfo.qr_url || "";
     const pollMode = viewMode;
-    const qrImgUrlBase = pollMode === "anchor" ? `${anchorBase}/qr?mode=anchor` : `${engineBase}/qr?mode=napuketto`;
-    state._anchorQrTimer = setInterval(async () => {
+    const qrImgUrlBase = `${engineBase}/qr?mode=${encodeURIComponent(pollMode)}`;
+    state._qqQrTimer = setInterval(async () => {
       if (state.page !== "channels" || state.channelsTab !== "qq" || state.qqEngineViewMode !== pollMode) {
-        clearInterval(state._anchorQrTimer);
-        state._anchorQrTimer = null;
+        clearInterval(state._qqQrTimer);
+        state._qqQrTimer = null;
         return;
       }
       try {
-        const latest = pollMode === "anchor" ? await anchorApi("") : await engineApi(`?mode=${pollMode}`);
+        const latest = await engineApi(`?mode=${pollMode}`);
         if (latest.engine_online) {
-          clearInterval(state._anchorQrTimer);
-          state._anchorQrTimer = null;
+          clearInterval(state._qqQrTimer);
+          state._qqQrTimer = null;
           try {
             await engineApi("/connect", { method: "POST", body: JSON.stringify({ mode: pollMode }) });
             toast(`${modeDisplayName} 已上线并自动接入！`);
@@ -590,46 +547,6 @@ export async function renderQQ(root) {
       await engineApi("/connect", { method: "POST", body: JSON.stringify({ mode: "external" }) });
       toast("已切换外部模式并触发重连");
       setTimeout(() => renderQQ(root), 600);
-    };
-  }
-
-  // Legacy Anchor actions (preserved for local compatibility)
-  if ($("anchor-detect-btn")) {
-    $("anchor-detect-btn").onclick = async () => {
-      state.anchorInfo = await anchorApi("");
-      renderQQ(root);
-    };
-  }
-  if ($("anchor-connect-btn")) {
-    $("anchor-connect-btn").onclick = async () => {
-      try {
-        await anchorApi("/connect", { method: "POST" });
-        toast("已接入锚 Anchor");
-        setTimeout(() => renderQQ(root), 600);
-      } catch (e) {
-        toast(e.message || "接入失败", true);
-      }
-    };
-  }
-  if ($("anchor-launch-btn")) {
-    $("anchor-launch-btn").onclick = async () => {
-      const stopDesktop = Boolean($("anchor-kill-desktop-qq") && $("anchor-kill-desktop-qq").checked);
-      if (!confirm(`确认启动「锚 Anchor」吗？${stopDesktop ? "（将先关闭桌面 QQ）" : ""}`)) return;
-      toast("正在启动锚 Anchor...");
-      try {
-        const res = await anchorApi("/launch", { method: "POST", body: JSON.stringify({ confirm: true, stop_desktop_qq: stopDesktop }) });
-        toast(res.qr_needed ? "锚已启动，请扫描二维码登录" : "锚已上线并接入！");
-        setTimeout(() => renderQQ(root), 800);
-      } catch (e) {
-        toast("启动失败: " + (e.message || e), true);
-      }
-    };
-  }
-  if ($("anchor-stop-btn")) {
-    $("anchor-stop-btn").onclick = async () => {
-      await anchorApi("/stop", { method: "POST" });
-      toast("已停止锚进程");
-      setTimeout(() => renderQQ(root), 500);
     };
   }
 

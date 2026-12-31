@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from app.adapters.anchor import qr_is_stale
+from app.adapters.qr import qr_is_stale
 from app.adapters import napuketto_kernel_patches
 from app.config import ConfigManager, mask_account
 from app.utils.fs import atomic_write_text

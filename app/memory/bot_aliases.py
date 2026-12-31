@@ -84,3 +84,43 @@ class AliasRegex:
 
     def sub(self, repl, text: str, *args, **kwargs):
         return self._get().sub(repl, text, *args, **kwargs)
+
+
+# QQ 功能/游戏机器人常见固定模板特征（用于识别未手动标注 relationship='bot' 的群内工具/猜谜机器人）
+_BOT_TEMPLATE_MSG_RE = re.compile(
+    r"(?:"
+    r"还没有进行中的对局"
+    r"|本群共享一局"
+    r"|还剩\s*\d+\s*次机会"
+    r"|本局结束[，,]?\s*答案是"
+    r"|猜中了[！!]?\s*答案就是"
+    r"|需要\s*@\s*我才会回应"
+    r"|不带\s*@\s*的消息不会理会"
+    r"|点蓝字填入输入框"
+    r"|发\s*/结束\s*可揭晓"
+    r"|抓到一只新猪猪"
+    r"|今天已经抽过了"
+    r"|累计抽猪"
+    r"|不需要@就可以玩"
+    r"|幽幽子菜单"
+    r"|主人大人开播了"
+    r"|主人大人下播了"
+    r")"
+)
+
+# QQ reply text embeds the quoted original ahead of the actual reply. Matching that
+# prefix would misclassify a human replying to a bot template as the bot itself.
+_BOT_QUOTE_PREFIX_RE = re.compile(
+    r"^\[引用:(?P<qid>[^\]\s“\"']+)(?:\s*\([^)\]]+\))?(?:\s*[“\"'](?P<snippet>.*?)[”\"'])?\]\s*",
+    re.DOTALL,
+)
+
+
+def looks_like_bot_template_message(text: str) -> bool:
+    s = str(text or "").strip()
+    while True:
+        m = _BOT_QUOTE_PREFIX_RE.match(s)
+        if not m:
+            break
+        s = s[m.end() :].strip()
+    return bool(s and _BOT_TEMPLATE_MSG_RE.search(s))

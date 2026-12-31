@@ -78,10 +78,8 @@ def register_health_desktop_routes(ctx: RouterContext) -> None:
             "pid": os.getpid(),
             "code_dir": str(runtime.config.code_dir),
             "data_dir": str(runtime.config.root_dir),
-            "anchor_dir": str(runtime.config.anchor_dir),
             "napuketto_dir": str(getattr(runtime.config, "napuketto_dir", runtime.config.root_dir / "napuketto")),
-            "qq_engine_mode": str(getattr(runtime.config.app.onebot, "engine_mode", "anchor") or "anchor"),
-            "anchor_launched_by_us": bool(getattr(runtime, "_anchor_launched_by_us", False)),
+            "qq_engine_mode": str(getattr(runtime.config.app.onebot, "engine_mode", "napuketto") or "napuketto"),
             "qq_engine_launched_by_us": str(getattr(runtime, "_qq_engine_launched_by_us", "") or ""),
             "slots": slot_state,
             "update_manifest_url": str(settings_data.get("update_manifest_url") or ""),
@@ -196,8 +194,6 @@ def register_health_desktop_routes(ctx: RouterContext) -> None:
             raise HTTPException(status_code=400, detail=f"不支持的桌面操作: {action}")
         target_endpoint = "quit" if action == "quit_app" else action
         forward_payload: dict[str, Any] = {"action": action}
-        if action == "quit_app":
-            forward_payload["stop_anchor"] = True
         if os.environ.get("SOULFLOW_ALLOW_EXPLICIT_UPDATE_PATH") == "1":
             for k in ("zip_path", "manifest_url"):
                 if k in payload and payload[k] is not None:
@@ -227,9 +223,6 @@ def register_health_desktop_routes(ctx: RouterContext) -> None:
     async def desktop_shutdown(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
         if os.environ.get("SOULFLOW_DESKTOP") != "1":
             raise HTTPException(status_code=400, detail="仅桌面托管模式支持此接口")
-        stop_anchor = payload.get("stop_anchor")
-        if isinstance(stop_anchor, bool):
-            app.state.stop_anchor_on_exit = stop_anchor
         cb = getattr(app.state, "request_shutdown", None)
         if callable(cb):
             asyncio.get_running_loop().call_later(0.05, cb)

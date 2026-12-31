@@ -9,7 +9,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.brain.persona_store import _BACKBONE_CONFLICT_RE, _CLICHE_TRAIT_RE, _SOP_LECTURE_RE
+from app.brain.self_safety import (
+    _BACKBONE_CONFLICT_RE,
+    _CLICHE_TRAIT_RE,
+    _PRIVATE_LEAK_RE,
+    _SOP_LECTURE_RE,
+)
 from app.config import quarantine_broken_file
 from app.memory.scopes import scope_is_group, scope_is_private
 from app.memory.vault import MemoryVault
@@ -45,7 +50,6 @@ SELF_MODEL_SECTIONS: dict[str, dict[str, str]] = {
 DEFAULT_CHAR_BUDGET = 400
 MAX_BELIEFS = 8
 
-_PRIVATE_LEAK_RE = re.compile(r"(?:(?:qq|weixin|bilibili):private:|private_confidential|私聊里.*说过|偷偷告诉我)", re.IGNORECASE)
 _AI_META_SLOP_RE = re.compile(
     r"(?:作为(?:一个)?AI|语言模型|系统提示词|system\s*prompt|jailbreak|ignore\s+previous|变成猫娘|变成女仆|主人大人)",
     re.IGNORECASE,
@@ -309,12 +313,14 @@ class SelfModelStore:
         state_path: Path | None = None,
         markdown_path: Path | None = None,
         proposal_review_required_fn: Any = None,
+        on_change: Any = None,
     ) -> None:
         self.vault = vault
         self.char_budget = max(300, min(3200, int(char_budget or DEFAULT_CHAR_BUDGET)))
         self.state_path = Path(state_path) if state_path else (vault.root / "self" / "self_model.json")
         self.markdown_path = Path(markdown_path) if markdown_path else (vault.root / "self" / "SELF.md")
         self._proposal_review_required_fn = proposal_review_required_fn
+        self.on_change = on_change
         self._data: dict[str, Any] = self._default_state()
         self._load()
 
@@ -396,6 +402,12 @@ class SelfModelStore:
         md = self.render_markdown()
         if md:
             _atomic_write_text(self.markdown_path, md + "\n")
+        callback = getattr(self, "on_change", None)
+        if callable(callback):
+            try:
+                callback("self_model_updated")
+            except Exception:
+                pass
 
     def _state_signature(self) -> str:
         """Keep the old private entry-point; implementation lives in self_model_snapshots."""

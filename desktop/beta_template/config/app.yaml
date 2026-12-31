@@ -36,7 +36,7 @@ growth:
 
 onebot:
   enabled: true
-  # QQ 协议引擎模式：napuketto (MIT 开源托管) | external (外部自备 OneBot v11) | anchor (本机旧版兼容)
+  # QQ 协议引擎模式：napuketto (MIT 开源托管) | external (外部自备 OneBot v11)
   engine_mode: "napuketto"
   connection_mode: "forward"
   ws_url: "ws://127.0.0.1:3001"
@@ -60,9 +60,3 @@ plugins:
     manage_lifecycle: true
     # 填好 Bot QQ 号并开启 QQ 通道后，桌面启动时自动托管内置 QQ 引擎，退出软件时同步关闭。
     auto_start: true
-  anchor:
-    install_dir: ""
-    http_port: 3000
-    ws_port: 3001
-    manage_lifecycle: true
-    auto_start: false

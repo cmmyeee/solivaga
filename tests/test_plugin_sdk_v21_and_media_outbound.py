@@ -75,7 +75,6 @@ async def test_qq_send_media_capability_matrix_and_size_limits(tmp_path: Path, m
     samples = _media_samples()
     supported = {
         "napuketto": {"image", "voice", "video", "file"},
-        "anchor": {"image", "voice"},
         "external": {"image"},
     }
     for engine, kinds in supported.items():
@@ -160,7 +159,7 @@ async def test_qq_send_media_file_uses_upload_action_and_local_media_root(tmp_pa
 
 
 async def test_qq_send_media_reply_retry_and_message_id_validation(tmp_path: Path):
-    _cm, adapter, actions = _make_adapter(tmp_path / "reply", "anchor")
+    _cm, adapter, actions = _make_adapter(tmp_path / "reply", "napuketto")
 
     async def flaky_request(action, params, **_kwargs):
         actions.append((action, params))

@@ -820,11 +820,11 @@ async def test_planner_cot_exhaustion_rescue_and_delta_slimming(tmp_path: Path):
     1. Planner rescues empty content when reasoning_content exhausts max_tokens (no silent vanishing).
     2. HotSession delta turns skip already-sent style_hint, sticker_hint, visual cheatsheet, and unchanged global notes.
     3. MemeVault.looks_like_meme rejects UI table banners & negated CoT strings.
-    4. Bot-template messages trigger bot situational awareness without hardcoded round caps, and skip person_rel_state.
+    4. Bot-template messages trigger bot situational awareness without hardcoded round caps.
     """
     from app.brain.planner import CognitivePlanner
     from app.brain.prompt_builder import PromptBuilder
-    from app.brain.social_outcome import evaluate_pending_outcomes, looks_like_bot_template_message
+    from app.memory.bot_aliases import looks_like_bot_template_message
     from app.config import ConfigManager
     from app.plugins.registry import ToolContext
     from app.plugins.meme_vault import MemeVault
@@ -940,7 +940,7 @@ async def test_planner_cot_exhaustion_rescue_and_delta_slimming(tmp_path: Path):
     assert vault.looks_like_meme(description="一张搞笑表情包", width=300, height=300) is True
     assert vault.looks_like_meme(sub_type="1", description="任意图", width=1181, height=95) is True
 
-    # 4. Bot template detection + no hardcoded pingpong cap + social_outcome excludes bot from person_rel_state
+    # 4. Bot template detection + no hardcoded pingpong cap
     assert looks_like_bot_template_message("[@我] 还没有进行中的对局，先发 /猜人格 开一局。") is True
     assert looks_like_bot_template_message("[@我] 还剩 4 次机会。") is True
     assert looks_like_bot_template_message("哈哈你猜得真准") is False
@@ -1000,28 +1000,6 @@ async def test_planner_cot_exhaustion_rescue_and_delta_slimming(tmp_path: Path):
         )
         assert probe_ev.person_id == bot_p.person_id
         assert not hasattr(rt.heartflow, "_should_suppress_pingpong")
-        # Record a spoke trace targeting the bot and verify evaluate_pending_outcomes skips person_rel_state
-        await rt.db.execute(
-            """INSERT INTO thought_traces
-               (trace_id, stream_id, trigger_type, trigger_msg_id, planner_out, expressor_out, decision, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                "tr_bot_game_1",
-                "qq:group:77",
-                "at_mention",
-                "b_0",
-                json.dumps({"speech_plan": {"mention_person_id": bot_p.person_id}}, ensure_ascii=False),
-                json.dumps(["@梅菲斯特 李箱·LCB 罪人"], ensure_ascii=False),
-                "spoke",
-                now - 299_500,
-            ),
-        )
-        await evaluate_pending_outcomes(rt.db, now_ms=now, limit=10)
-        rel_row = await rt.db.fetchone(
-            "SELECT * FROM person_rel_state WHERE person_id = ? AND stream_id = ?",
-            (bot_p.person_id, "qq:group:77"),
-        )
-        assert rel_row is None
     finally:
         await rt.stop()
 
@@ -1029,11 +1007,10 @@ async def test_planner_cot_exhaustion_rescue_and_delta_slimming(tmp_path: Path):
 async def test_autonomous_bot_tagging_and_person_impression_revision(tmp_path: Path):
     """Verify:
     1. Planner's person_note_update can self-mark/unmark bots (with safety guards against owner/friends)
-       and clears stale person_rel_state when marked as bot.
+       and preserves a stable bot tag.
     2. Planner can doubt & revise/delete V2 personality & trait facts immediately via person_note_update.
     3. Consolidator can auto-mark/unmark bots and revise short_gist/V2 facts when given revise_reason.
     """
-    from app.memory.rel_state import update_person_rel_state
     from app.plugins.registry import ToolContext
     from app.runtime import SoulFlowRuntime
     from app.schemas import UnifiedMessageEvent
@@ -1048,11 +1025,6 @@ async def test_autonomous_bot_tagging_and_person_impression_revision(tmp_path: P
         await rt.persons.update_impression(friend_p.person_id, relationship="friend", short_gist="爱开玩笑的熟人")
         bot_p = await rt.persons.upsert_seen("qq", "10003", "梅菲斯特")
 
-        # Seed a polluted rel_state on Mephistopheles and a bot-template message in the group
-        await update_person_rel_state(
-            rt.db, person_id=bot_p.person_id, stream_id="qq:group:88",
-            outcome_score=0.6, outcome_label="warm", now_ms=now,
-        )
         await rt.streams.ingest_message(
             UnifiedMessageEvent(
                 msg_id="m_bot_1", stream_id="qq:group:88", platform="qq", chat_type="group", chat_name="测试群",
@@ -1061,7 +1033,7 @@ async def test_autonomous_bot_tagging_and_person_impression_revision(tmp_path: P
             )
         )
 
-        # 1a. Non-owner friend turn can mark a bot-template stranger as is_bot=True, clearing rel_state
+        # 1a. Non-owner friend turn can mark a bot-template stranger as is_bot=True
         ctx_friend = ToolContext(
             stream_id="qq:group:88", platform="qq", chat_type="group",
             sender_uid="10002", person_id=friend_p.person_id, is_owner=False,
@@ -1079,7 +1051,6 @@ async def test_autonomous_bot_tagging_and_person_impression_revision(tmp_path: P
         assert marked_bot.relationship == "bot"
         assert marked_bot.short_gist != "群内边狱公司猜谜机器人"
         assert await rt.db.fetchall("SELECT * FROM person_facts WHERE person_id = ?", (bot_p.person_id,)) == []
-        assert await rt.db.fetchone("SELECT * FROM person_rel_state WHERE person_id = ?", (bot_p.person_id,)) is None
 
         # 1b. Safety guard: non-owner cannot mark owner or friend as bot
         res_owner = await rt.tools.execute(
@@ -1799,7 +1770,7 @@ async def test_person_fact_revisions_stay_coherent_across_scopes_and_keep_old_fa
 
 
 def test_bot_template_heuristic_ignores_quoted_bot_text():
-    from app.brain.social_outcome import looks_like_bot_template_message
+    from app.memory.bot_aliases import looks_like_bot_template_message
 
     assert looks_like_bot_template_message("还剩 4 次机会。") is True
     assert looks_like_bot_template_message("刚才没人回复我，本局结束，答案是李箱") is True

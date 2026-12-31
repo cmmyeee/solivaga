@@ -365,7 +365,7 @@ async def test_onebot_client_retries_get_msg_on_unavailable_image_and_skips_vide
         assert "[视频]" in captured[-1].content_text
         assert "图片加载失败" not in captured[-1].content_text
     finally:
-        await rt.stop(stop_anchor=False)
+        await rt.stop()
 
 
 def test_repeater_blocks_unavailable_image_and_fullwidth_brackets():

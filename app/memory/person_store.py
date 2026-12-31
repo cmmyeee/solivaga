@@ -500,7 +500,6 @@ class PersonStore(PersonFactsMixin):
             return None
         now = int(time.time() * 1000)
         new_name = (display_name or rec.display_name).strip()[:48]
-        old_rel = str(rec.relationship or "").strip().lower()
         new_rel = relationship or rec.relationship
         new_gist = (short_gist if short_gist is not None else rec.short_gist).strip()[:240]
 
@@ -512,12 +511,6 @@ class PersonStore(PersonFactsMixin):
             """,
             (new_name, new_rel, new_gist, now, person_id),
         )
-        # 一旦标成群内机器人，顺手清掉之前误记在它身上的人际关系态（warmth/friction），避免把 Bot 当熟人
-        if str(new_rel or "").strip().lower() == "bot" and old_rel != "bot":
-            try:
-                await self.db.execute("DELETE FROM person_rel_state WHERE person_id = ?", (person_id,))
-            except Exception:
-                pass
         rec.display_name = new_name
         rec.relationship = new_rel
         rec.short_gist = new_gist
@@ -707,31 +700,7 @@ class PersonStore(PersonFactsMixin):
                 "UPDATE memories SET visibility = ?, updated_at = ? WHERE visibility = ?",
                 (f"private:{dst_id}", now, f"private:{src_id}"),
             )
-            # 5. 迁移关系态（同窗口已有 target 则跳过）
-            src_rels = await self.db.fetchall(
-                "SELECT * FROM person_rel_state WHERE person_id = ?",
-                (src_id,),
-            )
-            for rl in src_rels or []:
-                await self.db.execute(
-                    """INSERT OR IGNORE INTO person_rel_state(
-                           person_id, stream_id, warmth, friction, stance_hint,
-                           recent_turns, last_outcome_label, last_interaction_at, updated_at
-                       ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        dst_id,
-                        rl["stream_id"],
-                        rl["warmth"],
-                        rl["friction"],
-                        rl["stance_hint"],
-                        rl["recent_turns"],
-                        rl["last_outcome_label"],
-                        rl["last_interaction_at"],
-                        now,
-                    ),
-                )
-            await self.db.execute("DELETE FROM person_rel_state WHERE person_id = ?", (src_id,))
-            # 6. 更新目标人物摘要与别名，最后删除源人物主行
+            # 5. 更新目标人物摘要与别名，最后删除源人物主行
             merged_gist = dst.short_gist or src.short_gist
             await self.db.execute(
                 """UPDATE persons

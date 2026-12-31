@@ -528,54 +528,6 @@
   },
   {
     "kind": "http",
-    "path": "/api/memory/pointers/{pointer_id}",
-    "methods": [
-      "PATCH"
-    ],
-    "name": "patch_pointer",
-    "signature": [
-      [
-        "pointer_id",
-        "POSITIONAL_OR_KEYWORD",
-        false,
-        "str"
-      ],
-      [
-        "body",
-        "POSITIONAL_OR_KEYWORD",
-        false,
-        "PointerPatchBody"
-      ]
-    ],
-    "returns": "dict[str, Any]",
-    "endpoint": "patch_pointer"
-  },
-  {
-    "kind": "http",
-    "path": "/api/memory/hot_episodes/{episode_id}",
-    "methods": [
-      "PATCH"
-    ],
-    "name": "patch_hot_episode",
-    "signature": [
-      [
-        "episode_id",
-        "POSITIONAL_OR_KEYWORD",
-        false,
-        "str"
-      ],
-      [
-        "body",
-        "POSITIONAL_OR_KEYWORD",
-        false,
-        "HotEpisodePatchBody"
-      ]
-    ],
-    "returns": "dict[str, Any]",
-    "endpoint": "patch_hot_episode"
-  },
-  {
-    "kind": "http",
     "path": "/api/memory/compaction/diaries/{diary_id}",
     "methods": [
       "DELETE"
@@ -775,35 +727,6 @@
     ],
     "returns": "dict[str, Any]",
     "endpoint": "merge_persons_api"
-  },
-  {
-    "kind": "http",
-    "path": "/api/plugins/stream_vision",
-    "methods": [
-      "GET"
-    ],
-    "name": "get_stream_vision",
-    "signature": [],
-    "returns": "dict[str, Any]",
-    "endpoint": "get_stream_vision"
-  },
-  {
-    "kind": "http",
-    "path": "/api/plugins/stream_vision/control",
-    "methods": [
-      "POST"
-    ],
-    "name": "control_stream_vision",
-    "signature": [
-      [
-        "body",
-        "POSITIONAL_OR_KEYWORD",
-        false,
-        "StreamVisionControlBody"
-      ]
-    ],
-    "returns": "dict[str, Any]",
-    "endpoint": "control_stream_vision"
   },
   {
     "kind": "http",
@@ -1077,66 +1000,6 @@
   },
   {
     "kind": "http",
-    "path": "/api/brain/social_outcomes",
-    "methods": [
-      "GET"
-    ],
-    "name": "social_outcomes",
-    "signature": [
-      [
-        "limit",
-        "POSITIONAL_OR_KEYWORD",
-        true,
-        "int"
-      ],
-      [
-        "days",
-        "POSITIONAL_OR_KEYWORD",
-        true,
-        "int"
-      ]
-    ],
-    "returns": "dict[str, Any]",
-    "endpoint": "social_outcomes"
-  },
-  {
-    "kind": "http",
-    "path": "/api/brain/day_stream",
-    "methods": [
-      "GET"
-    ],
-    "name": "day_stream_list",
-    "signature": [
-      [
-        "limit",
-        "POSITIONAL_OR_KEYWORD",
-        true,
-        "int"
-      ]
-    ],
-    "returns": "dict[str, Any]",
-    "endpoint": "day_stream_list"
-  },
-  {
-    "kind": "http",
-    "path": "/api/brain/day_stream/{entry_id}",
-    "methods": [
-      "DELETE"
-    ],
-    "name": "day_stream_delete",
-    "signature": [
-      [
-        "entry_id",
-        "POSITIONAL_OR_KEYWORD",
-        false,
-        "str"
-      ]
-    ],
-    "returns": "dict[str, Any]",
-    "endpoint": "day_stream_delete"
-  },
-  {
-    "kind": "http",
     "path": "/api/brain/llm_flows",
     "methods": [
       "GET"
@@ -1175,35 +1038,6 @@
     "signature": [],
     "returns": "dict[str, Any]",
     "endpoint": "clear_llm_flows"
-  },
-  {
-    "kind": "http",
-    "path": "/api/config/dialogue_demos",
-    "methods": [
-      "GET"
-    ],
-    "name": "get_dialogue_demos",
-    "signature": [],
-    "returns": "dict[str, Any]",
-    "endpoint": "get_dialogue_demos"
-  },
-  {
-    "kind": "http",
-    "path": "/api/config/dialogue_demos",
-    "methods": [
-      "PUT"
-    ],
-    "name": "put_dialogue_demos",
-    "signature": [
-      [
-        "payload",
-        "POSITIONAL_OR_KEYWORD",
-        true,
-        "Any"
-      ]
-    ],
-    "returns": "dict[str, Any]",
-    "endpoint": "put_dialogue_demos"
   },
   {
     "kind": "http",
@@ -1777,17 +1611,6 @@
   },
   {
     "kind": "http",
-    "path": "/api/plugins/memewiki/feedback/claim",
-    "methods": [
-      "POST"
-    ],
-    "name": "memewiki_feedback_claim",
-    "signature": [],
-    "returns": "dict[str, Any]",
-    "endpoint": "memewiki_feedback_claim"
-  },
-  {
-    "kind": "http",
     "path": "/api/memory/routes",
     "methods": [
       "GET"
@@ -1993,68 +1816,6 @@
     ],
     "returns": "dict[str, Any]",
     "endpoint": "qq_engine_qq_update"
-  },
-  {
-    "kind": "http",
-    "path": "/api/backends/anchor",
-    "methods": [
-      "GET"
-    ],
-    "name": "anchor_state",
-    "signature": [],
-    "returns": "dict[str, Any]",
-    "endpoint": "anchor_state"
-  },
-  {
-    "kind": "http",
-    "path": "/api/backends/anchor/qr",
-    "methods": [
-      "GET"
-    ],
-    "name": "anchor_qr_image",
-    "signature": [],
-    "returns": "Response",
-    "endpoint": "anchor_qr_image"
-  },
-  {
-    "kind": "http",
-    "path": "/api/backends/anchor/stop",
-    "methods": [
-      "POST"
-    ],
-    "name": "anchor_stop",
-    "signature": [],
-    "returns": "dict[str, Any]",
-    "endpoint": "anchor_stop"
-  },
-  {
-    "kind": "http",
-    "path": "/api/backends/anchor/connect",
-    "methods": [
-      "POST"
-    ],
-    "name": "anchor_connect",
-    "signature": [],
-    "returns": "dict[str, Any]",
-    "endpoint": "anchor_connect"
-  },
-  {
-    "kind": "http",
-    "path": "/api/backends/anchor/launch",
-    "methods": [
-      "POST"
-    ],
-    "name": "anchor_launch",
-    "signature": [
-      [
-        "body",
-        "POSITIONAL_OR_KEYWORD",
-        false,
-        "AnchorActionBody"
-      ]
-    ],
-    "returns": "dict[str, Any]",
-    "endpoint": "anchor_launch"
   },
   {
     "kind": "http",

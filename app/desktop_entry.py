@@ -111,8 +111,7 @@ def build_desktop_app() -> FastAPI:
         try:
             yield
         finally:
-            stop_anchor = getattr(app_inst.state, "stop_anchor_on_exit", None)
-            await runtime.stop(stop_anchor=stop_anchor)
+            await runtime.stop()
 
     app = create_app(runtime)
     app.router.lifespan_context = lifespan
@@ -149,9 +148,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--code-dir", required=True)
     parser.add_argument("--data-dir", required=True)
     parser.add_argument("--app-root", default="")
-    parser.add_argument("--anchor-home", default="")
+    # 旧桌面壳仍可能传这两个参数；保留为无操作以保证热更后的 sidecar 启动兼容。
+    parser.add_argument("--anchor-home", default="", help=argparse.SUPPRESS)
     parser.add_argument("--version", default="1.0.0")
-    parser.add_argument("--no-anchor-autostart", action="store_true")
+    parser.add_argument("--no-anchor-autostart", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     code_dir = Path(args.code_dir).resolve()
@@ -174,11 +174,6 @@ def main(argv: list[str] | None = None) -> int:
     os.environ["SOULFLOW_APP_VERSION"] = resolved_ver
     if args.app_root:
         os.environ["SOULFLOW_APP_ROOT"] = str(Path(args.app_root).resolve())
-    if args.anchor_home:
-        os.environ["ANCHOR_HOME"] = str(Path(args.anchor_home).resolve())
-    if args.no_anchor_autostart:
-        os.environ["SOULFLOW_DISABLE_ANCHOR_AUTOSTART"] = "1"
-
     if str(code_dir) not in sys.path:
         sys.path.insert(0, str(code_dir))
 

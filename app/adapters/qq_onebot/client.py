@@ -601,7 +601,7 @@ class QQOneBotAdapter:
                 if ob.connection_mode == "forward":
                     err_text = (
                         f"{err_text}｜连不上 {ob.ws_url}：请确认 OneBot v11 协议端已启动"
-                        "（Napuketto / 外部 OneBot v11 如 NapCat·Lagrange / 锚 Anchor），并核对 Access Token"
+                        "（Napuketto / 外部 OneBot v11 如 NapCat·Lagrange），并核对 Access Token"
                     )
                 self.last_error = err_text[:260]
                 self._reject_all_pending(RuntimeError(f"OneBot 连接断开: {self.last_error}"))
@@ -976,11 +976,6 @@ class QQOneBotAdapter:
                 await self.on_event(ev)
                 return
 
-            if ntype == "anchor_alert":
-                alert_msg = str(payload.get("message") or f"锚协议告警 ({sub or 'alert'})").strip()
-                self._log("warn", f"Anchor 协议告警: {alert_msg}")
-                return
-
             # 真人在群聊里能直接看到的群动态：改群名片、贴表情回应、入退群、他人被禁言、群精华、群文件、荣誉/头衔/运气王。
             # 这些事件以 passive_notice=True 静默记入上下文流，绝不触发快通道或复读机，但下次发言时她能像真人一样看到前情。
             gid_n = str(payload.get("group_id") or "").strip()
@@ -1324,18 +1319,6 @@ class QQOneBotAdapter:
             return False
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower()
-        # Allow local Anchor /media endpoint matching configured OneBot ws_url host/port
-        ws_parsed = urlparse(str(self.config.app.onebot.ws_url or ""))
-        ws_host = (ws_parsed.hostname or "").lower()
-        ws_port = ws_parsed.port or (443 if ws_parsed.scheme == "wss" else 80)
-        cur_port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        if (
-            host in ("127.0.0.1", "localhost", "::1")
-            and host == ws_host
-            and cur_port == ws_port
-            and parsed.path == "/media"
-        ):
-            return True
         if self.firewall.is_suspicious_url(url)[0]:
             return False
         return any(host == h or host.endswith("." + h) for h in self.config.app.onebot.media_hosts)
@@ -1354,7 +1337,7 @@ class QQOneBotAdapter:
         }.get(suf, "image/jpeg")
 
     def _is_allowed_local_media_path(self, p: Path, allowed_exts: set[str], max_bytes: int) -> bool:
-        """Restrict local media reads to known QQ/Anchor/SoulFlow cache directories & allowed extensions."""
+        """Restrict local media reads to known QQ/SoulFlow cache directories & allowed extensions."""
         try:
             if p.suffix.lower() not in allowed_exts:
                 return False
@@ -1383,14 +1366,10 @@ class QQOneBotAdapter:
             allowed_roots: list[Path] = [
                 (data_root / "images").resolve(),
                 (data_root / "memes").resolve(),
-                (data_root / "sv").resolve(),
                 (data_root / "visual_entities").resolve(),
                 Path(tempfile.gettempdir()).resolve(),
-                Path(getattr(self.config, "anchor_dir", repo_root / "anchor")).resolve(),
                 Path(getattr(self.config, "napuketto_dir", repo_root / "napuketto")).resolve(),
-                (Path.home() / ".anchor").resolve(),
                 (Path.home() / ".napuketto").resolve(),
-                Path(r"D:\Anchor").resolve(),
                 (Path.home() / "Documents" / "Tencent Files").resolve(),
             ]
             npk_cfg = getattr(getattr(self.config.app, "plugins", None), "napuketto", None)
@@ -1420,11 +1399,11 @@ class QQOneBotAdapter:
                     pass
             import os as _os
 
-            for env_k in ("ANCHOR_HOME", "NAPUKETTO_HOME", "APPDATA", "LOCALAPPDATA"):
+            for env_k in ("NAPUKETTO_HOME", "APPDATA", "LOCALAPPDATA"):
                 ev = _os.environ.get(env_k, "").strip()
                 if ev:
                     ep = Path(ev).resolve()
-                    if env_k in ("ANCHOR_HOME", "NAPUKETTO_HOME"):
+                    if env_k == "NAPUKETTO_HOME":
                         allowed_roots.append(ep)
                     else:
                         allowed_roots.append((ep / "Tencent").resolve())
@@ -1446,7 +1425,7 @@ class QQOneBotAdapter:
         _allowed_exts = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".mp4", ".webm", ".mov"}
         url_err = ""
 
-        # Anchor sets `path` and `url: "file://<fp>"`; Napuketto sets local path or `file://<fp>` in `file`.
+        # OneBot implementations report local media through `path` / `file` with optional file:// refs.
         def _decode_local_ref(raw_ref: str) -> Path | None:
             s = str(raw_ref or "").strip()
             if not s:
@@ -1509,7 +1488,7 @@ class QQOneBotAdapter:
             if not file_val:
                 return None, "", url_err or "download_error"
 
-        # Try local file path or OneBot get_image RPC (supports Anchor's base64:// and local file payloads)
+        # Try local file path or OneBot get_image RPC (supports base64:// and local file payloads)
         candidate_file = file_val
         if candidate_file and not Path(candidate_file).is_file():
             try:
@@ -1782,7 +1761,7 @@ class QQOneBotAdapter:
                 try:
                     res = await _dispatch(segments)
                 except Exception as first_exc:
-                    # Stale/recalled/cross-session reply IDs fail with retcode=100 (Anchor), 102/999 (Napuketto), etc.;
+                    # Stale/recalled/cross-session reply IDs fail with retcode=100/102/999 on OneBot implementations;
                     # retry once without the reply prefix instead of dropping the whole message.
                     if _can_retry_without_reply(first_exc):
                         res = await _dispatch(segments[1:])
@@ -1798,9 +1777,6 @@ class QQOneBotAdapter:
     @staticmethod
     def _sniff_image_ext(image_bytes: bytes, mime: str) -> str:
         return _media_outbound.sniff_image_ext(image_bytes, mime)
-
-    def _stage_local_meme_file(self, image_bytes: bytes, ext: str) -> str | None:
-        return _media_outbound.stage_local_meme_file(self, image_bytes, ext)
 
     async def send_meme(
         self,

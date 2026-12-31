@@ -132,9 +132,9 @@ async def test_p1_01_and_p1_03_pr_gate_blocks_direct_writes_and_trigger_leak(tmp
 
 
 # =====================================================================
-# P1-02: public_square 3 条外溢路径（short_gist / day_stream / V1 profile.md）全封堵
+# P1-02: public_square 2 条外溢路径（short_gist / V1 profile.md）全封堵
 # =====================================================================
-async def test_p1_02_public_square_blocks_short_gist_day_stream_and_v1_profile_fallback(tmp_path: Path) -> None:
+async def test_p1_02_public_square_blocks_short_gist_and_v1_profile_fallback(tmp_path: Path) -> None:
     rt = SolivagaRuntime(tmp_path)
     await rt.start()
     try:
@@ -168,17 +168,9 @@ async def test_p1_02_public_square_blocks_short_gist_day_stream_and_v1_profile_f
             source_stream="qq:private:10008",
         )
 
-        # 往 day_stream 写入一条群聊公开余温
-        rt.day_stream.append(
-            kind="social",
-            text="刚才群里聊量子力学聊得挺投机",
-            source_stream="qq:group:10001",
-            visibility="public_safe",
-        )
-
         # 1. 公开评论区（public_square）：
         #    - 仍认得出“老李(friend)”（轨 A）；
-        #    - 绝不渲染 short_gist（体检/跳槽）、绝不渲染 day_stream（刚才群里...）、绝不回退 V1 profile.md
+        #    - 绝不渲染 short_gist（体检/跳槽）、绝不回退 V1 profile.md
         pub_stream = ChatStreamState(
             stream_id="bilibili:comment:1:778899:50000",
             platform="bilibili",
@@ -215,7 +207,6 @@ async def test_p1_02_public_square_blocks_short_gist_day_stream_and_v1_profile_f
         assert "老李" in full_pub_prompt and "friend" in full_pub_prompt
         assert "胆固醇" not in full_pub_prompt
         assert "秘密跳槽" not in full_pub_prompt
-        assert "刚才群里聊量子力学" not in full_pub_prompt
         assert "最怕打雷" not in full_pub_prompt
 
         # 2. strict_group=True 的群聊面对有私域历史的人物，不得回退读取旧 profile.md

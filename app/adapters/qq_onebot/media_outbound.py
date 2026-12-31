@@ -26,7 +26,6 @@ _MEDIA_EXTENSIONS = {
 }
 _MEDIA_ENGINE_KINDS = {
     "napuketto": frozenset({"image", "voice", "video", "file"}),
-    "anchor": frozenset({"image", "voice"}),
     "external": frozenset({"image"}),
 }
 _EXECUTABLE_FILE_MAGIC = (b"MZ", b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
@@ -143,26 +142,6 @@ def sniff_image_ext(image_bytes: bytes, mime: str) -> str:
     return "png"
 
 
-def stage_local_meme_file(adapter: Any, image_bytes: bytes, ext: str) -> str | None:
-    ws_url = str(adapter.config.app.onebot.ws_url or "").lower()
-    if not any(host in ws_url for host in ("127.0.0.1", "localhost", "::1")):
-        return None
-    try:
-        out_dir = (adapter.config.data_dir / "memes" / "_outbound").resolve()
-        out_dir.mkdir(parents=True, exist_ok=True)
-        now = time.time()
-        for old in out_dir.iterdir():
-            if old.is_file() and (now - old.stat().st_mtime) > 120.0:
-                old.unlink(missing_ok=True)
-        target = out_dir / f"meme_{int(now * 1000)}_{len(image_bytes)}.{ext}"
-        target.write_bytes(image_bytes)
-        # Anchor onebot.cjs checks `src.startsWith('file://') ? src.slice(7) : src`,
-        # so `file://D:/...` keeps both the valid Windows path and `.gif` extension.
-        return f"file://{target.as_posix()}"
-    except Exception:
-        return None
-
-
 async def send_meme(
     adapter: Any,
     stream_id: str,
@@ -174,16 +153,8 @@ async def send_meme(
 ) -> DeliveryReceipt:
     if not adapter.online:
         return DeliveryReceipt(ok=False, error="QQ OneBot 未在线")
-    ext = sniff_image_ext(image_bytes, mime)
-    # Anchor's onebot.cjs writes base64:// with .png extension, so Anchor needs a staged .gif path;
-    # Napuketto and standard external OneBot v11 implementations decode GIF magic bytes directly from base64://.
-    use_staged_gif = ext == "gif" and str(getattr(adapter.config.app.onebot, "engine_mode", "anchor") or "anchor") == "anchor"
-    staged_file = stage_local_meme_file(adapter, image_bytes, ext) if use_staged_gif else None
-    if staged_file:
-        file_arg = staged_file
-    else:
-        b64 = base64.b64encode(image_bytes).decode("ascii")
-        file_arg = f"base64://{b64}"
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    file_arg = f"base64://{b64}"
     segments: list[dict[str, Any]] = []
     wire_rid = adapter.extract_onebot_wire_id(reply_to_msg_id)
     if wire_rid:
@@ -275,7 +246,7 @@ async def send_media(
     if not adapter.online:
         return DeliveryReceipt(ok=False, error="QQ OneBot 未在线")
     kind = str(kind or "").strip().lower()
-    engine = str(getattr(adapter.config.app.onebot, "engine_mode", "anchor") or "anchor").lower()
+    engine = str(getattr(adapter.config.app.onebot, "engine_mode", "napuketto") or "napuketto").lower()
     if kind not in _MEDIA_MAX_BYTES:
         return DeliveryReceipt(ok=False, error=f"不支持的媒体类型: {kind or '(empty)'}")
     if kind not in _MEDIA_ENGINE_KINDS.get(engine, frozenset()):

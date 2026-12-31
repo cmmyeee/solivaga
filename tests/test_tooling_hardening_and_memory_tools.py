@@ -133,7 +133,7 @@ async def test_chat_history_read_resolves_short_hash_index_in_current_stream_onl
             _notify_memory_mutated=None, _v2_memory_enabled=lambda: False,
             _private_self_policy=lambda: "blocked", _known_person_names=None, _bot_self_name=lambda: "bot",
             _private_self_write_check=None, _write_knowledge_memory=None,
-            _memory_visible_here=None, _legacy_visible_here=None, _try_write_knowledge_memory=None,
+            _memory_visible_here=None, _try_write_knowledge_memory=None,
         )
         handlers = build_history_handlers(env)
         read = handlers["handle_chat_history_read"]

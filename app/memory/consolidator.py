@@ -4,14 +4,12 @@ import asyncio
 import json
 import re
 import time
-import uuid
 from datetime import datetime
 from typing import Any
 from app.config import ConfigManager
 from app.db.sqlite import Database
 from app.llm.gateway import extract_json_object
 from app.llm.router import BrainModelRouter
-from app.schemas import VisibilityScope
 from .bot_aliases import AliasRegex
 from .indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
 from .person_store import PersonStore
@@ -1962,15 +1960,13 @@ class MemoryConsolidator(ThreadClusterMixin):
 
     async def run_cycle(self, min_idle_sec: int = 300) -> dict[str, Any]:
         async with self._cycle_lock:
-            # V1 engine rollback was retired. Legacy pointer/hot tables stay readable but are
-            # never written or archived from the live V2 cycle anymore.
+            # Live cycle is V2-only; historical V1 tables remain untouched on disk.
             v2_stats: dict[str, int] = await self.consolidate_threads_v2(min_idle_sec=min_idle_sec)
             hot_added = int(v2_stats.get("memories", 0))
             archived = 0
             decay = await self.indexer.apply_forgetting_decay(
                 half_life_hours=self.config.app.memory.half_life_hours,
                 min_strength=self.config.app.memory.min_strength_prune,
-                decay_pointers=False,
             )
             fact_decay: dict[str, int] = {}
             if hasattr(self.persons, "apply_forgetting_decay"):

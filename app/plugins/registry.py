@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import re
 from typing import Any, Awaitable, Callable
 
-from app.memory.scopes import is_owner_surface, resolve_trust_tier
+from app.policy import policy_for, resolve_surface, tool_allowed_by_policy
 
 
 @dataclass
@@ -42,6 +42,24 @@ class ToolContext:
     # out-of-turn send.
     in_chat_turn: bool = False
     media_sent_in_turn: int = 0
+    autonomy_mode: str = ""
+
+    @property
+    def surface(self) -> str:
+        return resolve_surface(self)
+
+    @property
+    def is_autonomy(self) -> bool:
+        return str(self.stream_id or "").startswith("autonomy:")
+
+    @property
+    def is_owner_chat(self) -> bool:
+        # A group owner is NOT an owner-private context.
+        return self.surface == "owner_private"
+
+    @property
+    def is_self_evolve(self) -> bool:
+        return self.surface == "autonomy_evolve"
 
 
 @dataclass
@@ -106,7 +124,6 @@ _CAT_LABELS: dict[str, str] = {
     "memewiki": "梗百科",
     "autonomy": "念头/计划",
     "surf": "联网",
-    "stream_vision": "桌面视觉",
     "skills": "软技能库",
     "core": "其他",
 }
@@ -163,29 +180,11 @@ class ToolRegistry:
         return bool(spec and spec.read_only)
 
     def available_for(self, ctx: ToolContext) -> list[ToolSpec]:
-        tier = str(ctx.trust_tier or "").strip() or resolve_trust_tier(
-            platform=ctx.platform,
-            chat_type=ctx.chat_type,
-            is_owner=ctx.is_owner,
-            stream_id=ctx.stream_id,
-        )
-        owner_ok = is_owner_surface(
-            platform=ctx.platform,
-            chat_type=ctx.chat_type,
-            is_owner=ctx.is_owner,
-            stream_id=ctx.stream_id,
-        )
         out: list[ToolSpec] = []
         for spec in self._tools.values():
             if not spec.is_enabled():
                 continue
-            if spec.owner_private_only and not owner_ok:
-                continue
-            if spec.allowed_tiers is not None:
-                if tier not in spec.allowed_tiers:
-                    continue
-            elif tier == "public_square" and not spec.public_safe:
-                # 公开广场默认 fail-closed：未显式标注 public_safe 的工具一律不暴露
+            if not tool_allowed_by_policy(spec, ctx):
                 continue
             if spec.context_filter is not None and not spec.context_filter(ctx):
                 continue
@@ -362,24 +361,12 @@ class ToolRegistry:
             return {"ok": False, "error": f"未知工具: {name}"}
         if not spec.is_enabled():
             return {"ok": False, "error": f"插件工具 {name} 当前已在控制台关闭"}
-        owner_ok = is_owner_surface(
-            platform=ctx.platform,
-            chat_type=ctx.chat_type,
-            is_owner=ctx.is_owner,
-            stream_id=ctx.stream_id,
-        )
-        if spec.owner_private_only and not owner_ok:
-            return {"ok": False, "error": f"安全限制：工具 {name} 仅允许在网页端或主人私聊中使用"}
-        tier = str(ctx.trust_tier or "").strip() or resolve_trust_tier(
-            platform=ctx.platform,
-            chat_type=ctx.chat_type,
-            is_owner=ctx.is_owner,
-            stream_id=ctx.stream_id,
-        )
-        if spec.allowed_tiers is not None:
-            if tier not in spec.allowed_tiers:
-                return {"ok": False, "error": f"信任域限制：工具 {name} 不允许在 {tier} 中执行"}
-        elif tier == "public_square" and not spec.public_safe:
+        if not tool_allowed_by_policy(spec, ctx):
+            policy = policy_for(ctx)
+            if spec.allowed_tiers is not None:
+                return {"ok": False, "error": f"信任域限制：工具 {name} 不允许在 {policy.trust_tier} 中执行"}
+            if spec.owner_private_only:
+                return {"ok": False, "error": f"安全限制：工具 {name} 仅允许在网页端或主人私聊中使用"}
             return {"ok": False, "error": f"公开广场安全限制：工具 {name} 未标注 public_safe，禁止执行"}
         if enforce_context_filter and spec.context_filter is not None and not spec.context_filter(ctx):
             return {"ok": False, "error": f"安全限制：工具 {name} 在当前会话上下文中不可用"}

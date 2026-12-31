@@ -26,11 +26,6 @@ if TYPE_CHECKING:
 from app.server.deps import RouterContext, _mask_deep, _safe_json_list, _like_escape, _is_masked
 from app.server.routes.query_helpers import _recent_thoughts, _qq_chat_tool_rate
 
-class AnchorActionBody(BaseModel):
-    confirm: bool = False
-    stop_desktop_qq: bool = False
-
-
 class QQEngineActionBody(BaseModel):
     confirm: bool = False
     stop_desktop_qq: bool = False
@@ -58,7 +53,7 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
         return {"ok": True, "status": runtime.qq_adapter.status_dict()}
 
     async def _apply_managed_forward(*, backend: str, port: int, ws_url: str = "", token: str = "") -> None:
-        """Point SoulFlow's forward OneBot client at a managed engine (napuketto or anchor)."""
+        """Point SoulFlow's forward OneBot client at the managed Napuketto engine."""
         ob = runtime.config.app.onebot
         ob.enabled = True
         ob.engine_mode = backend
@@ -74,23 +69,14 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
                     break
                 await asyncio.sleep(0.15)
 
-    async def _apply_anchor_forward(*, port: int, ws_url: str = "") -> None:
-        """Point SoulFlow's forward OneBot client at Anchor without leaking tokens."""
-        await _apply_managed_forward(
-            backend="anchor",
-            port=port,
-            ws_url=ws_url,
-            token=runtime.anchor.read_token(),
-        )
-
     def _resolve_qq_mode(requested: str = "") -> str:
         req = str(requested or "").strip().lower()
-        if req in ("napuketto", "external", "anchor"):
+        if req in ("napuketto", "external"):
             return req
         if hasattr(runtime, "active_qq_engine_mode"):
             return runtime.active_qq_engine_mode()
-        cur = str(getattr(runtime.config.app.onebot, "engine_mode", "anchor") or "anchor").strip().lower()
-        return cur if cur in ("napuketto", "external", "anchor") else "anchor"
+        cur = str(getattr(runtime.config.app.onebot, "engine_mode", "napuketto") or "napuketto").strip().lower()
+        return cur if cur in ("napuketto", "external") else "napuketto"
 
     def _external_engine_info() -> dict[str, Any]:
         ob = runtime.config.app.onebot
@@ -138,10 +124,8 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
         target = _resolve_qq_mode(mode)
         if target == "external":
             info = _external_engine_info()
-        elif target == "napuketto":
-            info = await runtime.napuketto.detect_async()
         else:
-            info = await runtime.anchor.detect_async()
+            info = await runtime.napuketto.detect_async()
         return {"ok": True, "active_mode": active, "mode": target, **info}
 
     @app.get("/api/qq/engine/qr")
@@ -149,7 +133,7 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
         target = _resolve_qq_mode(mode)
         if target == "external":
             raise HTTPException(status_code=400, detail="外部自备 OneBot v11 模式不托管扫码二维码，请在你的外部协议端扫码登录")
-        engine = runtime.napuketto if target == "napuketto" else runtime.anchor
+        engine = runtime.napuketto
         qr = engine.qr_info()
         p = Path(str(qr.get("qr_path") or "")) if qr.get("qr_available") else None
         if p is None or not p.is_file():
@@ -167,34 +151,6 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
         if target == "napuketto":
             res = await runtime.napuketto.doctor_async()
             return {"mode": target, **res}
-        if target == "anchor":
-            info = await runtime.anchor.detect_async()
-            checks = [
-                {
-                    "group": "install",
-                    "id": "anchor-root",
-                    "status": "pass" if info.get("installed") else "fail",
-                    "message": f"Anchor 目录：{info.get('install_dir') or '未找到'}",
-                },
-                {
-                    "group": "runtime",
-                    "id": "anchor-online",
-                    "status": "pass" if info.get("engine_online") else "warn",
-                    "message": "Anchor 已在线" if info.get("engine_online") else f"当前状态：{info.get('login_phase')}",
-                },
-            ]
-            for idx, msg in enumerate(info.get("issues") or []):
-                checks.append({"group": "issue", "id": f"issue-{idx}", "status": "warn", "message": str(msg)})
-            n_fail = sum(1 for c in checks if c["status"] == "fail")
-            n_warn = sum(1 for c in checks if c["status"] == "warn")
-            n_pass = sum(1 for c in checks if c["status"] == "pass")
-            return {
-                "ok": n_fail == 0,
-                "mode": target,
-                "status": "fail" if n_fail else ("warn" if n_warn else "pass"),
-                "summary": {"pass": n_pass, "warn": n_warn, "fail": n_fail},
-                "checks": checks,
-            }
         # external mode doctor
         ob = runtime.config.app.onebot
         st = runtime.qq_adapter.status_dict()
@@ -234,9 +190,9 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
         target = _resolve_qq_mode(body.mode if body is not None else "")
         if target == "external":
             return {"ok": True, "backend": "external", "stopped": False, "detail": "外部自备协议端不由 SoulFlow 托管停止"}
-        engine = runtime.napuketto if target == "napuketto" else runtime.anchor
+        engine = runtime.napuketto
         res = await engine.stop_async()
-        label = "Napuketto" if target == "napuketto" else "锚 Anchor"
+        label = "Napuketto"
         if res.get("ok", True):
             runtime.add_log("info", "onebot", f"已停止 {label} 协议引擎")
         else:
@@ -255,8 +211,8 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
             await runtime.qq_adapter.start()
             return {"ok": True, "backend": "external", "status": runtime.qq_adapter.status_dict()}
 
-        engine = runtime.napuketto if target == "napuketto" else runtime.anchor
-        label = "Napuketto" if target == "napuketto" else "锚 Anchor"
+        engine = runtime.napuketto
+        label = "Napuketto"
         info = await engine.detect_async()
         if not info.get("installed"):
             raise HTTPException(status_code=400, detail=f"未找到 {label} 安装目录，请先安装或指定 install_dir")
@@ -289,19 +245,19 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
                 status_code=400,
                 detail="当前为「外部自备 OneBot v11」模式，请直接启动你的外部协议端并填好 WS 地址与 Token。",
             )
-        label = "Napuketto (MIT)" if target == "napuketto" else "锚 Anchor"
+        label = "Napuketto (MIT)"
         if not body.confirm:
             raise HTTPException(
                 status_code=409,
                 detail=f"启动 {label} 协议端并托管接入，确认后请传 confirm=true。",
             )
-        engine = runtime.napuketto if target == "napuketto" else runtime.anchor
+        engine = runtime.napuketto
         info = await engine.detect_async()
         try:
             launch_kwargs: dict[str, Any] = {}
             if body.stop_desktop_qq:
                 launch_kwargs["stop_desktop_qq"] = True
-            if target == "napuketto" and body.qr_only:
+            if body.qr_only:
                 launch_kwargs["qr_only"] = True
             res = await engine.launch_async(**launch_kwargs)
         except RuntimeError as exc:
@@ -311,9 +267,6 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
 
         if hasattr(runtime, "_qq_engine_launched_by_us"):
             runtime._qq_engine_launched_by_us = target
-        if target == "anchor" and hasattr(runtime, "_anchor_launched_by_us"):
-            runtime._anchor_launched_by_us = True
-
         port = int(res.get("port") or info.get("port") or getattr(engine.cfg, "ws_port", 3001) or 3001)
         if not res.get("qr_needed"):
             await _apply_managed_forward(backend=target, port=port, token=engine.read_token())
@@ -359,97 +312,6 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
         if not res.get("already_running"):
             runtime.add_log("info", "onebot", "已启动 Napuketto 受管推荐 QQ 构件下载任务")
         return {"ok": True, "backend": "napuketto", **res}
-
-    @app.get("/api/backends/anchor")
-    async def anchor_state() -> dict[str, Any]:
-        return {"ok": True, **(await runtime.anchor.detect_async())}
-
-    @app.get("/api/backends/anchor/qr")
-    async def anchor_qr_image() -> Response:
-        qr = runtime.anchor.qr_info()
-        p = Path(str(qr.get("qr_path") or "")) if qr.get("qr_available") else None
-        if p is None or not p.is_file():
-            if qr.get("qr_stale"):
-                raise HTTPException(
-                    status_code=404,
-                    detail=(
-                        f"二维码已过期（{qr.get('qr_age_sec', 0)} 秒前生成）：等锚换下一张，"
-                        "或点「启动锚引擎」重新出码"
-                    ),
-                )
-            raise HTTPException(status_code=404, detail="当前没有待扫描的二维码")
-        return Response(content=p.read_bytes(), media_type="image/png", headers={"Cache-Control": "no-store"})
-
-    @app.post("/api/backends/anchor/stop")
-    async def anchor_stop() -> dict[str, Any]:
-        res = await runtime.anchor.stop_async()
-        runtime.add_log("info", "onebot", "已停止锚 Anchor 协议引擎")
-        return {"ok": True, **res}
-
-    @app.post("/api/backends/anchor/connect")
-    async def anchor_connect() -> dict[str, Any]:
-        info = await runtime.anchor.detect_async()
-        if not info.get("installed"):
-            raise HTTPException(status_code=400, detail="未找到锚 Anchor 安装目录：请先安装或指定 install_dir")
-        if not info.get("engine_online"):
-            port = int(info.get("port") or 3001)
-            raise HTTPException(
-                status_code=400,
-                detail=f"锚 Anchor 引擎（:{port}）尚未响应：若刚启动请先扫码或稍候再连接",
-            )
-        port = int(info.get("port") or 3001)
-        await _apply_anchor_forward(port=port, ws_url=str(info.get("ws_url") or ""))
-        runtime.add_log("info", "onebot", f"已切换到锚 Anchor 正向 WS (:{port})")
-        return {
-            "ok": True,
-            "backend": "anchor",
-            "engine": info.get("engine") or {},
-            "status": runtime.qq_adapter.status_dict(),
-        }
-
-    @app.post("/api/backends/anchor/launch")
-    async def anchor_launch(body: AnchorActionBody) -> dict[str, Any]:
-        info = await runtime.anchor.detect_async()
-        if not body.confirm:
-            raise HTTPException(
-                status_code=409,
-                detail="启动锚（Anchor）协议端并托管接入，确认后请传 confirm=true。",
-            )
-        try:
-            res = (
-                await runtime.anchor.launch_async(stop_desktop_qq=True)
-                if body.stop_desktop_qq
-                else await runtime.anchor.launch_async()
-            )
-        except RuntimeError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)[:300]) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=str(exc)[:300]) from exc
-
-        port = int(res.get("port") or info.get("port") or getattr(runtime.anchor.cfg, "ws_port", 3001) or 3001)
-        if not res.get("qr_needed"):
-            await _apply_anchor_forward(port=port)
-        raw_self = dict(((res.get("health") or {}).get("self")) or {})
-        raw_uid = str(raw_self.pop("user_id", "") or "")
-        safe_self = {
-            **raw_self,
-            **({"user_id_masked": mask_account(raw_uid)} if raw_uid else {}),
-        }
-        runtime.add_log(
-            "info",
-            "onebot",
-            f"已启动锚 Anchor 引擎 (PID {res.get('pid')})" + ("，等待扫码登录" if res.get("qr_needed") else ""),
-        )
-        return {
-            "ok": True,
-            "backend": "anchor",
-            "qr_needed": bool(res.get("qr_needed")),
-            "qr_url": str(res.get("qr_url") or ""),
-            "pid": res.get("pid"),
-            "engine": {"pid": res.get("pid"), "self": safe_self},
-            "status": runtime.qq_adapter.status_dict(),
-        }
-
 
     @app.post("/api/onebot/probe")
     async def probe_onebot() -> dict[str, Any]:
@@ -546,12 +408,15 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
         txt = str(payload.get("content") or "").strip()
         if not txt:
             raise HTTPException(status_code=400, detail="content 不能为空")
-        item = runtime.intentions.add(
-            content=txt,
-            kind=str(payload.get("kind") or "explore"),
-            target_stream_id=str(payload.get("target_stream_id") or ""),
-            due_minutes=int(payload.get("due_minutes") or 0),
-        )
+        try:
+            item = runtime.intentions.add(
+                content=txt,
+                kind=str(payload.get("kind") or "explore"),
+                target_stream_id=str(payload.get("target_stream_id") or ""),
+                due_minutes=int(payload.get("due_minutes") or 0),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "item": item}
 
     @app.delete("/api/autonomy/intentions/{intention_id}")
@@ -630,7 +495,7 @@ def register_channels_hub_routes(ctx: RouterContext) -> None:
                     out.append(cands[0])
             return list(dict.fromkeys(out))
 
-        for bool_k in ("enabled", "comments_enabled", "dm_enabled", "review_before_send", "dm_mutual_only", "push_highlights_to_day_stream"):
+        for bool_k in ("enabled", "comments_enabled", "dm_enabled", "review_before_send", "dm_mutual_only"):
             if bool_k in payload:
                 setattr(bc, bool_k, bool(payload[bool_k]))
         for int_k, lo, hi in (

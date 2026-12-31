@@ -229,6 +229,6 @@ def test_beta_template_has_safe_first_boot_defaults() -> None:
     mod_cfg = ModelsConfig(**yaml.safe_load((repo / "desktop/beta_template/config/models.yaml").read_text(encoding="utf-8")))
     assert app_cfg.autonomy.enabled is False
     assert app_cfg.guard.quiet_hours_enabled is False
-    assert app_cfg.plugins.anchor.auto_start is False
+    assert app_cfg.plugins.napuketto.auto_start is True
     assert app_cfg.plugins.vision.multimodal_tool_output is False
     assert any(p.id == "main-deepseek" for p in mod_cfg.providers)

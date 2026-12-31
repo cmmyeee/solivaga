@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw
 
 from app.config import ConfigManager
 from app.plugins.registry import ToolContext
-from app.plugins.stream_vision import ocr
+from app.sensory import ocr
 from app.plugins.vision_tools import (
     VisionReader,
     _prepare_image,
@@ -105,9 +105,8 @@ def test_windows_ocr_scripts_force_bom_free_utf8_and_no_window(monkeypatch: pyte
 
     monkeypatch.setattr(ocr.subprocess, "run", fake_run)
     ocr._run_windows_ocr_sync(Path("dummy.png"))
-    ocr._run_windows_ocr_lines_sync(Path("dummy.png"))
     ocr._run_windows_ocr_words_sync(Path("dummy.png"))
-    assert len(calls) == 3
+    assert len(calls) == 2
     for argv, kwargs in calls:
         script = argv[-1]
         assert ocr._PS_UTF8_PRELUDE in script
@@ -117,9 +116,6 @@ def test_windows_ocr_scripts_force_bom_free_utf8_and_no_window(monkeypatch: pyte
         assert kwargs["encoding"] == "utf-8"
         if os.name == "nt":
             assert kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
-    line_script = calls[1][0][-1]
-    assert "foreach($w in $ln.Words)" in line_script
-    assert "$ln.Words[0].BoundingRect" not in line_script
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows built-in OCR uses PowerShell")
@@ -134,24 +130,6 @@ def test_windows_ocr_utf8_prelude_real_subprocess_roundtrip():
     assert proc.stdout.strip() == phrase
     assert "\ufeff" not in proc.stdout
 
-
-def test_band_split_custom_ocr_uses_utf8_replacement_and_hidden_window(monkeypatch: pytest.MonkeyPatch):
-    calls: list[tuple[list[str], dict]] = []
-
-    def fake_run(argv, **kwargs):
-        calls.append((argv, kwargs))
-        return SimpleNamespace(returncode=0, stdout='{"text":"测试中文"}')
-
-    monkeypatch.setattr(ocr.subprocess, "run", fake_run)
-    reader = ocr.BandSplitOCR(custom_cmd='{file}')
-    out = reader._recognize_crop_sync(Image.new("RGB", (20, 12), (255, 255, 255)))
-    assert out == "测试中文"
-    assert len(calls) == 1
-    _argv, kwargs = calls[0]
-    assert kwargs["shell"] is False and kwargs["encoding"] == "utf-8"
-    assert kwargs["errors"] == "replace" and kwargs["timeout"] == 8
-    if os.name == "nt":
-        assert kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
 
 def test_all_explicit_text_mode_subprocess_calls_use_replacement_decoding():
     import ast

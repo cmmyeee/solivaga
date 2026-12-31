@@ -63,7 +63,6 @@ _SAFE_PANEL_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
 _SAFE_ROUTE_METHODS = frozenset({"GET", "POST", "PUT", "DELETE"})
 _SAFE_FIELD_TYPES = frozenset({"text", "number", "textarea", "checkbox", "select"})
 _RESERVED_IDS = {
-    "stream_vision",
     "vision",
     "memory",
     "surf",

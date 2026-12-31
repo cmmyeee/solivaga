@@ -577,13 +577,12 @@ async def test_three_domain_visibility_isolation(tmp_path):
             "杭州 脂肪肝", chat_type="group", stream_id="qq:group:1", unified=False, limit=8
         )
         assert all(not m.visibility.startswith("private:") for m in grp)
-        # 宽松非统一模式：非主人私聊可以回忆"公开群里发生过的事"，但碰不到任何 private:*
+        # 默认统一单脑池：非主人私聊可以回忆公开群里发生过的事（全通道互通语义）。
         lax = await indexer.search_memories(
             "杭州 脂肪肝", chat_type="private", stream_id="qq:private:1002",
-            peer_pid=third.person_id, is_owner=False, strict_group=False, unified=False, limit=8,
+            peer_pid=third.person_id, is_owner=False, strict_group=False, unified=True, limit=8,
         )
         assert any("杭州房价" in m.summary for m in lax)
-        assert all(not m.visibility.startswith("private:") for m in lax)
         # 严格模式：私聊里就别跨窗口了
         strict = await indexer.search_memories(
             "杭州 脂肪肝", chat_type="private", stream_id="qq:private:1002",
@@ -809,7 +808,7 @@ async def test_cluster_flush_applies_supersedes_end_to_end(tmp_path, monkeypatch
                 # 模型常同时发一条指向同一条的 correction：绝不能把刚软失效的事件翻回 active
                 "memory_corrections": [
                     {
-                        "target_type": "hot_episode",
+                        "target_type": "memory",
                         "target_id": old_id,
                         "action": "replace",
                         "corrected_text": "群里的扣是谐音抠的荤话",
@@ -827,53 +826,6 @@ async def test_cluster_flush_applies_supersedes_end_to_end(tmp_path, monkeypatch
         fts = await db.fetchone("SELECT COUNT(*) AS c FROM memories_fts WHERE memory_id = ?", (old_id,))
         assert int(fts["c"]) == 0
         assert await db.fetchone("SELECT COUNT(*) AS c FROM raw_messages WHERE consolidated = 0") == {"c": 0}
-    finally:
-        await db.close()
-
-
-async def test_retired_engine_v1_flag_does_not_revive_legacy_hot_episodes(tmp_path):
-    """V1 运行时已退役：engine=v1 只是旧的兼容配置值，不会再把热记忆层注回复盘。"""
-    _, db, _, persons, indexer, _, recall = await _env(tmp_path)
-    try:
-        config = recall.config
-        config.app.memory.strict_group_privacy = True
-        config.app.memory.engine = "v1"  # 旧 flag 保持兼容，但不再启用 V1 召回
-        wang = await persons.upsert_seen("qq", "1001", "老王")
-        owner = await persons.upsert_seen("qq", "1000000003", "Alice", is_owner=True)
-        fresh = await persons.upsert_seen("qq", "1003", "新来的")
-        await indexer.add_hot_episode(
-            summary="老王私聊说他查出脂肪肝，别跟群里说",
-            source_stream="qq:private:1001",
-            visibility_scope="private_confidential",
-            participants=[wang.person_id],
-        )
-        await indexer.add_hot_episode(
-            summary="主人私聊说了家里存款和体检结果",
-            source_stream="qq:private:1000000003",
-            visibility_scope="private_confidential",
-            participants=[owner.person_id],
-        )
-        stranger_dm = await recall.gather(
-            chat_type="private",
-            participant_ids=[fresh.person_id],
-            query_text="体检 存款 脂肪肝",
-            stream_id="qq:private:1003",
-            peer_pid=fresh.person_id,
-            is_owner_context=False,
-        )
-        # 旧表仍可读（供审计/迁移），但召回永远不再返回 legacy 层。
-        assert len(await indexer.list_hot_episodes(limit=10)) == 2
-        assert stranger_dm.hot_episodes == []
-        owner_dm = await recall.gather(
-            chat_type="private",
-            participant_ids=[owner.person_id],
-            query_text="存款",
-            stream_id="qq:private:1000000003",
-            peer_pid=owner.person_id,
-            is_owner_context=True,
-        )
-        assert owner_dm.hot_episodes == []
-        assert owner_dm.fuzzy_pointers == []
     finally:
         await db.close()
 
@@ -1155,63 +1107,6 @@ def test_rewrite_cross_thread_query_borrows_nouns():
     assert rewrite_cross_thread_query("隆江猪脚饭好吃吗", window) == "隆江猪脚饭好吃吗"
 
 
-# ---------------------------------------------------------------- 引擎回滚
-async def test_engine_v1_rollback_is_retired_and_legacy_layers_stay_unread(tmp_path):
-    """V1 rollback is retired: old tables stay readable, but the flag cannot switch recall back."""
-    cm, db, _, persons, indexer, _, recall = await _env(tmp_path)
-    try:
-        await indexer.add_hot_episode(
-            summary="群里聊了中国人能飞的三叶草梗", source_stream="qq:group:1"
-        )
-        ptr = await indexer.add_pointer(
-            fuzzy_label="三叶草 老梗",
-            keywords="三叶草 刷屏",
-            file_ref="archive/2026-11-01_legacy.md",
-            source_stream="qq:group:1",
-            event_date="2026-11-01",
-        )
-        p = await persons.upsert_seen("qq", "1", "老王")
-        await persons.apply_fact_operations(p.person_id, [{"op": "add", "tag": "规则", "fact": "规则一：少刷屏"}])
-        cm.app.memory.engine = "v1"
-        bundle = await recall.gather(
-            chat_type="group", participant_ids=[p.person_id], query_text="三叶草 刷屏"
-        )
-        # 旧 flag 不再切换引擎：热记忆/指针/V1 Markdown profile 事实均不再注入；旧表本身仍可读。
-        assert bundle.memories == []
-        assert bundle.hot_episodes == []
-        assert bundle.fuzzy_pointers == []
-        assert bundle.core_highlights == []
-        assert len(await indexer.list_hot_episodes(limit=10)) == 1
-        assert any(x.pointer_id == ptr.pointer_id for x in await indexer.list_pointers(limit=10))
-        assert not bundle.person_facts.get(p.person_id)
-    finally:
-        await db.close()
-
-
-async def test_v2_run_cycle_stops_legacy_archive_and_pointer_writes(tmp_path, monkeypatch):
-    """V2 run_cycle must not archive V1 hot rows or write V1 pointers. Old tables stay readable."""
-    _, db, _, _, indexer, cons, _ = await _env(tmp_path)
-    try:
-        old = await indexer.add_hot_episode(
-            summary="四十八小时之前的旧热记忆",
-            source_stream="qq:group:1",
-            created_at=int(time.time() * 1000) - 48 * 3600 * 1000,
-        )
-
-        async def _explode_add_pointer(*args, **kwargs):
-            raise AssertionError("V2 run_cycle must not write V1 pointers")
-
-        monkeypatch.setattr(indexer, "add_pointer", _explode_add_pointer)
-        res = await cons.run_cycle(min_idle_sec=0)
-        assert res["archived"] == 0
-        row = await db.fetchone("SELECT archived FROM hot_episodes WHERE episode_id = ?", (old.episode_id,))
-        assert row["archived"] == 0
-        assert await db.fetchone("SELECT COUNT(*) AS c FROM memory_pointers") == {"c": 0}
-        assert len(await indexer.list_hot_episodes(limit=10, include_archived=True)) == 1
-    finally:
-        await db.close()
-
-
 async def test_engine_v2_exposes_memories_and_bridge_facts(tmp_path):
     cm, db, _, persons, indexer, _, recall = await _env(tmp_path)
     try:
@@ -1271,13 +1166,13 @@ async def test_v2_recent_memories_respects_max_age_hours(tmp_path):
         await db.close()
 
 
-async def test_v2_sticker_only_turn_skips_search_and_no_v1_fallback(tmp_path):
-    """纯 [图片:[动画表情]] + [@我] 触发不该用“动画表情”去跨群拉旧吵架记录，更不能回退 V1 凑数。"""
-    _, db, vault, persons, indexer, _, recall = await _env(tmp_path)
+async def test_v2_sticker_only_turn_skips_search_without_legacy_fallback(tmp_path):
+    """纯 [图片:[动画表情]] + [@我] 触发不该用“动画表情”去跨群拉旧吵架记录。"""
+    _, db, _, persons, indexer, _, recall = await _env(tmp_path)
     try:
         p = await persons.upsert_seen("qq", "1", "Alice")
         now = int(time.time() * 1000)
-        # 制造跨群旧记忆（带“动画表情”和拌嘴关键词），以及 V1 指针
+        # 制造跨群旧记忆（带“动画表情”和拌嘴关键词）
         await indexer.write_memory(
             summary="Alice 连续发送多个默认[动画表情]调侃群友，SoulBot 回怼别翻来覆去就那两句",
             keywords_aliases="动画表情 默认表情 别翻来覆去",
@@ -1285,18 +1180,7 @@ async def test_v2_sticker_only_turn_skips_search_and_no_v1_fallback(tmp_path):
             participants=[p.person_id],
             event_ts=now - 24 * 3600 * 1000,
         )
-        md_ref = "archive/2026-11-21_noise.md"
-        vault.write_markdown(md_ref, {"title": "旧事"}, "斗图记录")
-        await indexer.add_pointer(
-            fuzzy_label="动画表情斗图",
-            keywords="动画表情 斗图 默认表情",
-            file_ref=md_ref,
-            source_stream="qq:group:99",
-            participants=[p.person_id],
-            event_date="2026-11-21",
-        )
-
-        # 1) 纯表情/引用 turn：应干脆跳过检索，且严禁回退 V1
+        # 1) 纯表情/引用 turn：应干脆跳过检索。
         sticker_bundle = await recall.gather(
             chat_type="group",
             participant_ids=[p.person_id],
@@ -1306,8 +1190,6 @@ async def test_v2_sticker_only_turn_skips_search_and_no_v1_fallback(tmp_path):
             stream_id="qq:group:1",
         )
         assert sticker_bundle.memories == []
-        assert sticker_bundle.fuzzy_pointers == []
-        assert sticker_bundle.hot_episodes == []
         assert sticker_bundle.recalled_refs == []
 
         # 2) 有明确实词查询且命中时，recalled_refs 必须填入供 WebUI Trace 展示
@@ -1481,3 +1363,20 @@ async def test_nested_tags_meta_noise_and_deep_image_lookback(tmp_path):
     assert isinstance(with_img[1]["content"], str)
     assert "焦点类型" not in with_img[1]["content"]
     assert rec.image_id in with_img[1]["content"]
+
+
+async def test_legacy_v1_tables_are_never_dropped(tmp_path):
+    _, db, _, _, _, _, _ = await _env(tmp_path)
+    try:
+        rows = await db.fetchall("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")
+        names = {str(r["name"]) for r in rows}
+        assert {
+            "hot_episodes",
+            "memory_pointers",
+            "memory_pointers_fts",
+            "memory_edges",
+            "turn_outcomes",
+            "person_rel_state",
+        } <= names
+    finally:
+        await db.close()

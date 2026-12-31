@@ -86,14 +86,18 @@ def is_owner_surface(
     注意：主人在公开群聊或公开评论区发言不算 `owner_private`——高权限工具与私密回忆
     绝对不能因为发消息的人是主人就在公开场合泄露出去。
     """
-    plat = str(platform or "").strip().lower()
-    ctype = str(chat_type or "").strip().lower()
-    sid = str(stream_id or "").strip().lower()
-    if plat == "web" or ctype == "web" or scope_is_web(sid):
-        return True
-    if is_owner and (ctype == "private" or scope_is_private(sid)):
-        return True
-    return False
+    # Keep the legacy signature, but never keep a second implementation of
+    # surface adjudication in this module.
+    from app.policy import resolve_surface
+
+    return resolve_surface(
+        {
+            "platform": platform,
+            "chat_type": chat_type,
+            "is_owner": is_owner,
+            "stream_id": stream_id,
+        }
+    ) == "owner_private"
 
 
 def resolve_trust_tier(
@@ -104,18 +108,17 @@ def resolve_trust_tier(
     stream_id: str = "",
 ) -> TrustTier:
     """统一判定当前会话属于四档信任域中的哪一档（单一真相来源）。"""
-    plat = str(platform or "").strip().lower()
-    ctype = str(chat_type or "").strip().lower()
-    sid = str(stream_id or "").strip().lower()
-    if ctype == "public_thread" or scope_is_public_thread(sid):
-        return "public_square"
-    if is_owner_surface(platform=plat, chat_type=ctype, is_owner=is_owner, stream_id=sid):
-        return "owner_private"
-    if ctype == "private" or scope_is_private(sid):
-        return "trusted_dm"
-    if ctype == "group" or scope_is_group(sid):
-        return "group_social"
-    return "owner_private" if is_owner else "group_social"
+    from app.policy import policy_for
+
+    policy = policy_for(
+        {
+            "platform": platform,
+            "chat_type": chat_type,
+            "is_owner": is_owner,
+            "stream_id": stream_id,
+        }
+    )
+    return policy.trust_tier  # type: ignore[return-value]
 
 
 def normalize_visibility(value: Any, *, fallback: str = "global") -> str:
@@ -146,46 +149,41 @@ def visibility_clause(
        共享统一单脑记忆池（`1=1`），彻底消除跨窗口失忆；
     3. 当用户显式开启 `strict_group=True`（或 `unified=False`）时，退回原有按窗口隔离规则。
     """
+    from app.policy import resolve_privacy_mode, resolve_surface
+
     sid = str(stream_id or "")
     peer = str(peer_pid or "")
-    ctype = str(chat_type or "").strip().lower()
+    fields = {"chat_type": chat_type, "stream_id": sid, "is_owner": is_owner}
+    surface = resolve_surface(fields)
+    mode = resolve_privacy_mode(
+        unified_memory_pool=unified, strict_group_privacy=strict_group
+    )
 
-    # 1. 公开广场（B站评论/未来X）：始终只读 global，绝不外泄私聊/群聊记录
-    if ctype == "public_thread" or scope_is_public_thread(sid):
+    # 1. Public square: physically hard-locked to global.
+    if surface == "public_square":
         return "(visibility = 'global')", []
-
-    # 2. 默认统一单脑记忆池（QQ群 / 私聊 / 网页全通道互通）
-    if unified and not strict_group:
+    # 2. Owner private: all memory units are visible.
+    if surface == "owner_private":
         return "1=1", []
-
-    # 3. 兼容显式严格隔离模式：群聊
-    if ctype == "group" or scope_is_group(sid):
-        if strict_group:
-            return "(visibility = 'global' OR visibility = ?)", [f"stream:{sid}"]
+    # 3. Autonomy: never inherit owner/web privileges; always see its own stream.
+    if surface in ("autonomy_solo", "autonomy_evolve"):
+        if mode == "strict":
+            return "(visibility = 'global' OR visibility = 'stream:autonomy:self')", []
         return (
-            f"(visibility = 'global' OR visibility = ? OR visibility LIKE '{GROUP_STREAM_LIKE}' OR visibility LIKE 'stream:web:%')",
-            [f"stream:{sid}"],
+            "(visibility = 'global' OR visibility = 'stream:autonomy:self' "
+            f"OR visibility LIKE '{GROUP_STREAM_LIKE}')",
+            [],
         )
-
-    # 4. 兼容显式严格隔离模式：主人专属私密入口
-    if is_owner or ctype == "web" or scope_is_web(sid):
-        return (
-            "(visibility IN ('global', 'owner_only') OR visibility = ? OR visibility = ? "
-            "OR visibility LIKE 'stream:%')",
-            [f"stream:{sid}", f"private:{peer}"],
-        )
-
-    # 5. 兼容显式严格隔离模式：非主人 1对1 熟人私聊
-    if strict_group:
+    # 4. Default single-brain shared pool.
+    if mode == "unified":
+        return "1=1", []
+    # 5. Explicit strict isolation: own window + global; trusted DM also private peer.
+    if surface == "trusted_dm" and peer:
         return (
             "(visibility = 'global' OR visibility = ? OR visibility = ?)",
             [f"stream:{sid}", f"private:{peer}"],
         )
-    return (
-        "(visibility = 'global' OR visibility = ? OR visibility = ? "
-        f"OR visibility LIKE '{GROUP_STREAM_LIKE}')",
-        [f"stream:{sid}", f"private:{peer}"],
-    )
+    return "(visibility = 'global' OR visibility = ?)", [f"stream:{sid}"]
 
 
 def stream_visibility(stream_id: str) -> str:

@@ -2068,11 +2068,6 @@ textarea.code, .code-input { font-family: var(--font-mono); font-size: 12.5px; l
   word-break: break-word;
 }
 
-.ds-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); background: var(--well-bg); }
-.ds-item-main { flex: 1; min-width: 0; }
-.ds-item-text { font-size: 12.5px; color: var(--ink); line-height: 1.48; }
-.ds-item-meta { display: flex; align-items: center; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
-
 .trace-card { border: 1px solid var(--line); border-left: 2px solid var(--accent); padding: 10px 12px; background: var(--well-bg); margin-bottom: 8px; }
 .t-line { font-size: 12.5px; margin-top: 5px; line-height: 1.5; color: var(--ink-soft); }
 .t-bubble { display: inline-block; margin: 2px 5px 2px 0; padding: 2px 8px; background: var(--surface-3); border: 1px solid var(--line); color: var(--ink); }
@@ -2217,7 +2212,6 @@ textarea.code, .code-input { font-family: var(--font-mono); font-size: 12.5px; l
 .pf-del { flex-shrink: 0; border: 1px solid rgba(232, 72, 88, 0.40); background: var(--red-soft); color: var(--red); border-radius: 2px; padding: 2px 8px; font-size: 11.5px; cursor: pointer; }
 .pf-del:hover { background: var(--red); color: #fff; }
 .pf-forgotten { opacity: 0.62; }
-.demo-card { border: 1px solid var(--line); border-left: 2px solid var(--accent); padding: 12px 14px; background: var(--well-bg); display: flex; flex-direction: column; gap: 6px; }
 .k { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 6px; background: var(--surface-3); color: var(--ink-soft); font-family: var(--font-mono); }
 
 /* ==========================================================================
@@ -2265,8 +2259,6 @@ textarea.code, .code-input { font-family: var(--font-mono); font-size: 12.5px; l
 .entity-card, .meme-card { border: 1px solid var(--line); padding: 10px; background: var(--well-bg); display: flex; flex-direction: column; gap: 7px; transition: border-color 0.12s; }
 .entity-card:hover, .meme-card:hover { border-color: var(--accent); }
 .meme-card img, .entity-card img { width: 100%; height: 128px; object-fit: contain; background: var(--surface-2); cursor: zoom-in; }
-.svg-stage { display: inline-flex; align-items: center; justify-content: center; padding: 10px; background: #ffffff; border: 1px solid var(--line); }
-.svg-stage svg { max-width: 210px; max-height: 210px; display: block; }
 
 /* ==========================================================================
    WALLPAPER STUDIO & BRANDING MODAL

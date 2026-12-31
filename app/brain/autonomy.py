@@ -7,7 +7,11 @@ from typing import Any
 import uuid
 
 from app.config import ConfigManager
+from app.policy import policy_for
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
+
+INTENTION_KINDS = ("explore", "chat_followup", "reminder", "evolution_idea")
+_INTENTION_KIND_ALIASES = {"followup": "chat_followup", "reflect": "evolution_idea"}
 
 
 class IntentionStore:
@@ -66,11 +70,15 @@ class IntentionStore:
     ) -> dict[str, Any]:
         now = int(time.time() * 1000)
         iid = f"int_{uuid.uuid4().hex[:8]}"
+        raw_kind = str(kind or "").strip().lower()
+        norm_kind = _INTENTION_KIND_ALIASES.get(raw_kind, raw_kind)
+        if norm_kind not in INTENTION_KINDS:
+            raise ValueError(f"非法小念头类型：{kind}（允许：{', '.join(INTENTION_KINDS)}）")
         due_at = now + max(0, int(due_minutes)) * 60_000 if due_minutes > 0 else 0
         item = {
             "intention_id": iid,
             "content": str(content).strip()[:220],
-            "kind": kind if kind in {"chat_followup", "explore", "evolution_idea", "reminder"} else "explore",
+            "kind": norm_kind,
             "target_stream_id": str(target_stream_id or "").strip(),
             "status": "open",
             "created_at": now,
@@ -173,12 +181,15 @@ def register_autonomy_tools(
             txt = str(args.get("content") or "").strip()
             if not txt:
                 return {"ok": False, "error": "需要提供念头内容 content"}
-            item = intentions.add(
-                content=txt,
-                kind=str(args.get("kind") or "explore"),
-                target_stream_id=str(args.get("target_stream_id") or ""),
-                due_minutes=int(args.get("due_minutes") or 0),
-            )
+            try:
+                item = intentions.add(
+                    content=txt,
+                    kind=str(args.get("kind") or "explore"),
+                    target_stream_id=str(args.get("target_stream_id") or ""),
+                    due_minutes=int(args.get("due_minutes") or 0),
+                )
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
             return {"ok": True, "item": item}
         if act in {"complete", "abandon"}:
             iid = str(args.get("intention_id") or "").strip()
@@ -212,7 +223,7 @@ def register_autonomy_tools(
             handler=handle_intention_manage,
             category="autonomy",
             is_enabled=_enabled,
-            context_filter=lambda c: c.stream_id == "autonomy:self" or c.platform == "web",
+            context_filter=lambda c: c.stream_id == "autonomy:self" or policy_for(c).can_use_owner_tools,
             deferred=True,
             autonomy_core=True,
         )

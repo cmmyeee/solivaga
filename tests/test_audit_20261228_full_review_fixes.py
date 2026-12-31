@@ -187,7 +187,6 @@ async def test_chat_history_get_msg_blocks_cross_stream_message(tmp_path: Path):
             _private_self_write_check=lambda *a, **k: (True, ""),
             _write_knowledge_memory=AsyncMock(),
             _memory_visible_here=lambda *a, **k: True,
-            _legacy_visible_here=lambda *a, **k: True,
             _try_write_knowledge_memory=AsyncMock(),
         )
         handlers = build_history_handlers(env)
@@ -241,7 +240,6 @@ async def test_memory_search_hides_self_notes_in_group_and_non_owner_dm(tmp_path
             _private_self_write_check=lambda *a, **k: (True, ""),
             _write_knowledge_memory=AsyncMock(),
             _memory_visible_here=lambda *a, **k: True,
-            _legacy_visible_here=lambda *a, **k: True,
             _try_write_knowledge_memory=AsyncMock(),
         )
         handlers = build_search_handlers(env)
@@ -412,4 +410,3 @@ async def test_ws_hub_broadcast_does_not_reinsert_disconnected_lock():
     hub._clients.add(ws)  # type: ignore[arg-type]
     await hub.broadcast("ping", {"ok": True})
     assert ws not in hub._client_locks
-

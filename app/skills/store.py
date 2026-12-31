@@ -129,10 +129,12 @@ class SkillStore:
         *,
         db: Database | None = None,
         config: ConfigManager | None = None,
+        on_change: Any = None,
     ) -> None:
         self.skills_dir = Path(skills_dir)
         self.db = db
         self.config = config
+        self.on_change = on_change
         self._cache: dict[str, SkillRecord] = {}
         self.reload()
 
@@ -355,6 +357,12 @@ class SkillStore:
         _atomic_write_text(sp, _render_skill_markdown(meta, clean_body))
         self.reload()
         rec = await self.get_skill(sid)
+        callback = getattr(self, "on_change", None)
+        if callable(callback):
+            try:
+                callback("skill_updated")
+            except Exception:
+                pass
         return {"ok": True, "skill": rec.to_dict() if rec else meta}
 
     async def set_status(self, skill_id: str, status: str) -> dict[str, Any]:

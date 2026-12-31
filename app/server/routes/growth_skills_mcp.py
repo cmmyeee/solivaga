@@ -99,8 +99,6 @@ def register_growth_skills_mcp_routes(ctx: RouterContext) -> None:
         )
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=str(res.get("error") or "批准失败"))
-        if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="growth_proposal_approved")
         return res
 
     @app.post("/api/growth/proposals/{proposal_id}/reject")
@@ -138,15 +136,11 @@ def register_growth_skills_mcp_routes(ctx: RouterContext) -> None:
         )
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=str(res.get("error") or "保存技能失败"))
-        if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="skill_updated")
         return res
 
     @app.post("/api/skills/seed_templates")
     async def seed_starter_skills_api() -> dict[str, Any]:
         res = await runtime.skill_store.seed_starter_templates()
-        if res.get("created") and getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="skill_templates_seeded")
         return res
 
     @app.post("/api/skills/{skill_id}/status")
@@ -154,8 +148,6 @@ def register_growth_skills_mcp_routes(ctx: RouterContext) -> None:
         res = await runtime.skill_store.set_status(skill_id, str(payload.get("status") or "active"))
         if not res.get("ok"):
             raise HTTPException(status_code=404, detail=str(res.get("error") or "更新失败"))
-        if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="skill_status_changed")
         return res
 
     @app.post("/api/skills/{skill_id}/feedback")
@@ -180,8 +172,6 @@ def register_growth_skills_mcp_routes(ctx: RouterContext) -> None:
         res = await runtime.skill_store.rollback(skill_id, ver)
         if not res.get("ok"):
             raise HTTPException(status_code=404, detail=str(res.get("error") or "回滚失败"))
-        if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="skill_rolled_back")
         return res
 
     @app.get("/api/mcp/servers")

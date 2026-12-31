@@ -78,7 +78,7 @@ def register_chat_streams_routes(ctx: RouterContext) -> None:
             "qq_chat_tool_rate": await _qq_chat_tool_rate(runtime),
             "heartflow": {
                 **heart_stats,
-                "enabled": bool(getattr(hf_cfg, "enabled", True)),
+                "enabled": bool(getattr(getattr(runtime, "heartflow", None), "_running", False)),
                 "private_debounce_ms": int(getattr(hf_cfg, "private_debounce_ms", 1000)),
                 "fast_debounce_ms": int(getattr(hf_cfg, "fast_debounce_ms", 2000)),
                 "focus_followup_sec": int(getattr(hf_cfg, "focus_followup_sec", 40)),
@@ -93,7 +93,6 @@ def register_chat_streams_routes(ctx: RouterContext) -> None:
                 else {"enabled": False, "active_count": 0, "sessions": []}
             ),
             "onebot": runtime.qq_adapter.status_dict(),
-            "stream_vision": runtime.stream_vision.info(),
             "guard": {
                 "paused_speaking": runtime.config.app.guard.paused_speaking,
                 "replies_last_hour": runtime.limiter.count_last_hour(),
@@ -135,7 +134,7 @@ def register_chat_streams_routes(ctx: RouterContext) -> None:
             if target_sid:
                 existed = hs.invalidate(target_sid, reason="manual_reset_stream")
                 return {"ok": True, "cleared": 1 if existed else 0, "stream_id": target_sid, "hot_sessions": hs.status_dict()}
-            cleared = hs.invalidate_all(reason="manual_reset")
+            cleared = runtime.invalidate_hot_sessions("manual_reset")
             return {"ok": True, "cleared": cleared, "hot_sessions": hs.status_dict()}
         if act == "autonomy_tick_now":
             res = await runtime.heartflow.run_autonomy_tick_once(force=True, mode="auto")
@@ -232,7 +231,7 @@ def register_chat_streams_routes(ctx: RouterContext) -> None:
 
         if body.mode == "owner_chat" or stream_id == WebChatAdapter.STREAM_ID:
             ev = WebChatAdapter.make_incoming_event(txt)
-            await runtime.heartflow.on_incoming_event(ev)
+            await runtime.heartflow.on_incoming_event(ev, schedule_turn=False)
             try:
                 res = await runtime.heartflow.process_stream_turn(
                     WebChatAdapter.STREAM_ID,
@@ -240,6 +239,7 @@ def register_chat_streams_routes(ctx: RouterContext) -> None:
                     direct_sender_uid=ev.sender_uid,
                     direct_person_id=ev.person_id,
                     direct_is_owner=True,
+                    focus_msg_id=ev.msg_id,
                 )
             except Exception as exc:
                 # 模型/网络炸了要让人看得见，而不是转圈圈

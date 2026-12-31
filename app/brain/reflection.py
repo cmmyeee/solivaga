@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import datetime
 from typing import Any
 
@@ -9,17 +10,6 @@ from app.brain.self_model import filter_private_self_deltas
 from app.llm.gateway import extract_json_object
 from app.llm.router import llm_stage
 from app.memory.scopes import scope_is_private, scope_is_public_thread, scope_is_web
-
-
-def _parse_signals(raw: Any) -> list[str]:
-    """turn_outcomes.signals_json → 标签列表（脏数据一律当空，复盘素材不能因为一行坏 JSON 崩掉）。"""
-    try:
-        val = json.loads(str(raw or "[]"))
-    except (TypeError, ValueError):
-        return []
-    if not isinstance(val, list):
-        return []
-    return [str(x) for x in val if str(x).strip()]
 
 
 class SelfReflectionEngine:
@@ -65,7 +55,7 @@ class SelfReflectionEngine:
                 pass
 
     async def _recent_review_turns(
-        self, *, limit: int = 4, scope: str = "public"
+        self, *, limit: int = 4, scope: str = "public", consumer: str = "review_once"
     ) -> list[dict[str, Any]]:
         """取复盘素材：`public` 只看公开场景，`private` 只看私聊。
 
@@ -75,7 +65,9 @@ class SelfReflectionEngine:
         """
         if self.db is None:
             return []
-        private_only = str(scope or "public").strip().lower() == "private"
+        scope_name = "private" if str(scope or "public").strip().lower() == "private" else "public"
+        consumer_name = str(consumer or "review_once").strip()
+        private_only = scope_name == "private"
         _mem_cfg = getattr(getattr(self.config, "app", None), "memory", None)
         strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", False)) if _mem_cfg is not None else False
         # 公开广场评论区（*:comment:* / *:thread:*）禁止直接驱动核心自我复盘，防止被路人带偏 SELF.md；
@@ -95,25 +87,35 @@ class SelfReflectionEngine:
                 else "(t.stream_id NOT LIKE '%:private:%' AND t.stream_id NOT LIKE '%:comment:%'"
                 " AND t.stream_id NOT LIKE '%:thread:%')"
             )
-        # 优先复盘负向误差（friction/confused/cold_drop），其次高光 warm(>=0.65)，再按时间倒序补齐；
-        # 避免普通 warm(0.50) 占满复盘配额，把真正翻车回合挤下去。
+        # evidence_watermark 严格封顶在 post_rows 实际读取的前 12 条消息窗口内：
+        # 否则活跃群里数小时/数天后的无关新消息会不断拉高 MAX(created_at)，让所有历史 trace 游标永久失效。
+        _post_wm_sql = (
+            "COALESCE("
+            "(SELECT m.created_at FROM raw_messages m "
+            " WHERE m.stream_id = t.stream_id AND m.created_at > t.created_at "
+            " ORDER BY m.created_at ASC, m.rowid ASC LIMIT 1 OFFSET 11), "
+            "(SELECT MAX(m.created_at) FROM raw_messages m "
+            " WHERE m.stream_id = t.stream_id AND m.created_at > t.created_at), "
+            "0)"
+        )
         traces = await self.db.fetchall(
             f"""SELECT t.trace_id, t.stream_id, t.decision, t.planner_out, t.expressor_out,
                       t.tool_calls_json, t.recalled_refs, t.used_refs, t.created_at,
-                      o.outcome_score, o.outcome_label, o.signals_json
+                      {_post_wm_sql} AS evidence_watermark
                FROM thought_traces t
-               LEFT JOIN turn_outcomes o ON o.trace_id = t.trace_id
+               LEFT JOIN reflection_cursors rc
+                      ON rc.consumer = ? AND rc.scope = ? AND rc.trace_id = t.trace_id
                WHERE t.decision = 'spoke' AND t.trigger_type != 'proactive'
                  AND t.stream_id NOT LIKE 'autonomy:%'
                  AND {scope_clause}
                  AND t.expressor_out != ''
-               ORDER BY CASE
-                          WHEN o.outcome_label IN ('friction', 'confused', 'cold_drop') THEN 2
-                          WHEN COALESCE(o.outcome_score, 0) >= 0.65 THEN 1
-                          ELSE 0
-                        END DESC,
-                        t.created_at DESC
-               LIMIT 80"""
+                 AND (
+                     rc.trace_id IS NULL
+                     OR COALESCE(rc.evidence_watermark, 0) != {_post_wm_sql}
+                 )
+               ORDER BY t.created_at DESC
+               LIMIT 80""",
+            (consumer_name, scope_name),
         )
         out: list[dict[str, Any]] = []
         per_stream: dict[str, int] = {}
@@ -158,6 +160,31 @@ class SelfReflectionEngine:
                 break
         return out
 
+    async def _mark_reviewed(
+        self, turns: list[dict[str, Any]], *, consumer: str, scope: str
+    ) -> None:
+        """Advance per-consumer source cursors only after a successful LLM parse."""
+        if self.db is None:
+            return
+        now = int(time.time() * 1000)
+        for item in turns or []:
+            tr = item.get("trace") if isinstance(item, dict) else None
+            if not isinstance(tr, dict):
+                continue
+            trace_id = str(tr.get("trace_id") or "").strip()
+            if not trace_id:
+                continue
+            watermark = int(tr.get("evidence_watermark") or 0)
+            await self.db.execute(
+                """INSERT INTO reflection_cursors(
+                       consumer, scope, trace_id, evidence_watermark, reviewed_at
+                   ) VALUES(?, ?, ?, ?, ?)
+                   ON CONFLICT(consumer, scope, trace_id) DO UPDATE SET
+                       evidence_watermark = excluded.evidence_watermark,
+                       reviewed_at = excluded.reviewed_at""",
+                (str(consumer), str(scope), trace_id, watermark, now),
+            )
+
     async def _render_review_material(
         self,
         turns: list[dict[str, Any]],
@@ -185,13 +212,6 @@ class SelfReflectionEngine:
                 f"【对话现场与我的真实发言回执 | trace={tr.get('trace_id')} | 窗口={window}】\n"
                 + "\n".join(lines)
                 + f"\n我当时的决策依据：{str(tr.get('planner_out') or '')[:600]}"
-                + (
-                    f"\n本轮社交反馈：{tr.get('outcome_label')}"
-                    f" (score={float(tr.get('outcome_score') or 0.0):+.2f}"
-                    f", signals={', '.join(_parse_signals(tr.get('signals_json'))) or '无'})"
-                    if tr.get("outcome_label")
-                    else ""
-                )
                 + f"\n本轮注入给我的记忆：{str(tr.get('recalled_refs') or '[]')}"
                 + f"\n我本轮声明真用上的记忆：{str(tr.get('used_refs') or '[]')}"
             )
@@ -221,12 +241,13 @@ class SelfReflectionEngine:
 
         ctx = ToolContext(
             stream_id="autonomy:self",
-            platform="web",
-            chat_type="web",
+            platform="autonomy",
+            chat_type="autonomy",
             sender_uid="SELF",
             person_id="SELF",
-            is_owner=True,
+            is_owner=False,
             trigger_type="self_evolve",
+            autonomy_mode="self_evolve",
         )
         messages = [
             {
@@ -246,9 +267,19 @@ class SelfReflectionEngine:
                     "若调用过工具仍需 action=silent：复盘不是找人发言的回合。"
                 ),
             },
-            {"role": "user", "content": material + "\n\n【尚未闭环的事】\n" + intentions_snapshot},
+            {
+                "role": "user",
+                "content": (
+                    material
+                    + "\n\n【尚未闭环的事】\n"
+                    + intentions_snapshot
+                    + "\n（可用 intention_manage 的 action=complete/abandon 闭环；"
+                    "evolution_idea 仅作备忘参考，不自动生成成长提案。）"
+                ),
+            },
         ]
         decision, raw = await self.planner.decide(messages, ctx, force_must_reply=False)
+        await self._mark_reviewed(turns, consumer="review_once", scope="public")
         return {
             "decision": "reflected",
             "reviewed": len(turns),
@@ -299,7 +330,7 @@ class SelfReflectionEngine:
             force=False,
         )
 
-        turns = await self._recent_review_turns(limit=6)
+        turns = await self._recent_review_turns(limit=6, consumer="sleep_public")
         notes: list[dict[str, Any]] = []
         if self.self_notes_store is not None and hasattr(self.self_notes_store, "list_active"):
             try:
@@ -419,6 +450,7 @@ class SelfReflectionEngine:
         parsed = extract_json_object(str(getattr(resp, "content", "") or ""))
         if not isinstance(parsed, dict):
             return {"ok": False, "decision": "parse_failed", "reason": "invalid_json", "reviewed": len(turns)}
+        await self._mark_reviewed(turns, consumer="sleep_public", scope="public")
 
         thought = str(parsed.get("thought") or "").strip()
         raw_deltas = parsed.get("deltas") if isinstance(parsed.get("deltas"), list) else []
@@ -485,7 +517,8 @@ class SelfReflectionEngine:
 
         # Cleanly archive stale self_notes that were absorbed/retired (never touch dsh_evolution)
         retired_notes: list[str] = []
-        if retire_nids and self.self_notes_store is not None and self.db is not None:
+        applied_ok = bool(apply_res.get("ok", True) and apply_res.get("changed", False))
+        if applied_ok and retire_nids and self.self_notes_store is not None and self.db is not None:
             for nid in retire_nids[:6]:
                 try:
                     row = await self.db.fetchone(
@@ -544,7 +577,9 @@ class SelfReflectionEngine:
                 "dropped": [],
                 "applied": [],
             }
-        turns = await self._recent_review_turns(limit=3, scope="private")
+        turns = await self._recent_review_turns(
+            limit=3, scope="private", consumer="sleep_private"
+        )
         if not turns:
             return {"ok": True, "decision": "silent", "reason": "no_private_evidence", "reviewed": 0}
         # 过滤掉极短打卡/试探（如「1」「对」「没事」「在吗」），避免把单次琐碎交互过度归纳成长期自我画像
@@ -601,6 +636,7 @@ class SelfReflectionEngine:
         parsed = extract_json_object(str(getattr(resp, "content", "") or ""))
         if not isinstance(parsed, dict):
             return {"ok": False, "decision": "parse_failed", "reviewed": len(turns)}
+        await self._mark_reviewed(turns, consumer="sleep_private", scope="private")
         raw_deltas = parsed.get("deltas") if isinstance(parsed.get("deltas"), list) else []
         self_name = ""
         if self.config is not None:

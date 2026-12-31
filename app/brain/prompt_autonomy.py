@@ -10,7 +10,6 @@ from app.schemas import SelfState
 
 from .prompt_types import PromptRuntimeEnv
 from .prompt_static import (
-    day_stream_block as render_day_stream_block,
     render_self_existence_block,
     self_days_online_hint,
 )
@@ -59,8 +58,7 @@ def _favorite_sites_block(config: Any) -> str:
 def _render_v2_today_memories(memories: list[Any], *, now_ms: int | None = None) -> list[str]:
     """V2 统一事件池里「今天记得」的行（自主巡检用）。
 
-    默认引擎是 v2，此时 recall.hot_episodes 恒为 []：只看 V1 热记忆会让自主巡检完全看不见
-    今天刚发生/刚学过的事，于是要么失忆重复、要么凭空找话题。
+    V2 统一事件池承载今天刚发生/刚学过的事；只看旧摘要层会失忆重复或凭空找话题。
     近 24h 内的记忆按 event_ts 降序取最多 6 条；24h 内一条都没有时，退回最近 3 条 active 记忆。
     """
     rows = [m for m in (memories or []) if m is not None]
@@ -104,13 +102,10 @@ def build_autonomy_messages(
     mode_hint: str = "auto",
     quiet_hours_active: bool = False,
     recent_proactive_lines: list[str] | None = None,
-    day_stream_block: str = "",
-    recent_outcomes_block: str = "",
     incubate_digest: str = "",
     recent_chat_topics: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     config = env.config
-    persona_text = config.read_persona_text()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
 
     _auto_priv_policy = str(getattr(config.app.memory, "private_self_policy", "abstracted") or "abstracted")
@@ -155,16 +150,14 @@ def build_autonomy_messages(
         except Exception:
             living_self_md = ""
     if living_self_md:
-        core_only = (
-            config.read_core_persona_text()
-            if hasattr(config, "read_core_persona_text")
-            else persona_text
-        )
+        read_core = getattr(config, "read_core_persona_text", None)
+        core_only = read_core() if callable(read_core) else config.read_persona_text()
         auto_identity = (
             f"{core_only}\n\n"
             f"【活体自我模型（SELF.md · 经睡眠期证据整合持续演化）】\n{living_self_md}"
         )
     else:
+        persona_text = config.read_persona_text()
         auto_identity = persona_text
     system_content = f"{auto_identity}\n\n{self_existence_block}\n\n---\n{auto_body}"
 
@@ -176,14 +169,14 @@ def build_autonomy_messages(
     if favorite_block:
         parts.append(favorite_block)
     if intentions_snapshot and intentions_snapshot.strip() != "（暂无未完成念头）":
-        parts.append(f"【小念头】\n{intentions_snapshot}")
+        parts.append(
+            f"【小念头】\n{intentions_snapshot}\n"
+            "（可用 intention_manage 的 action=complete/abandon 闭环；"
+            "evolution_idea 仅作备忘参考，不自动生成成长提案。）"
+        )
     if sn_lines:
         parts.append("【近期自我心得】\n" + "\n".join(sn_lines[:3]))
-    ds_txt = str(day_stream_block or "").strip() or render_day_stream_block(env.day_stream)
-    if ds_txt:
-        parts.append(ds_txt)
-    elif hot_lines:
-        # 避免与 day_stream 双重灌入同一批今日所见，只有 day_stream 为空时才附精简今天记得
+    if hot_lines:
         parts.append("【今天记得】\n" + "\n".join(hot_lines[:3]))
     pro_dedup = [str(x).strip()[:64] for x in (recent_proactive_lines or []) if str(x).strip()]
     if pro_dedup:
@@ -192,8 +185,6 @@ def build_autonomy_messages(
             + "\n".join(f"- {x}" for x in pro_dedup[:8])
         )
     if str(mode_hint or "") == "incubate":
-        if recent_outcomes_block:
-            parts.append("【近24小时社交体感反馈】\n" + str(recent_outcomes_block).strip())
         incubate_txt = str(incubate_digest or "").strip()
         if incubate_txt:
             parts.append(

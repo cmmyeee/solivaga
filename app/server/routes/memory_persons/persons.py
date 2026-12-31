@@ -106,53 +106,6 @@ def register_persons_routes(ctx: RouterContext) -> None:
             d["facts_long_term"] = [
                 f for f in fact_rows if str(f.get("category") or "") != "temporary_state"
             ]
-            # P2 轻量关系态：每个窗口各自一行，按最近更新取 3 条给人物卡画徽章；
-            # 读路径实时走半衰期衰减，保证控制台徽章与主脑提示词口径 100% 一致（不展示过期红牌）。
-            try:
-                from app.memory.rel_state import decay_rel_values, render_rel_stance_hint
-
-                rel_rows = await runtime.db.fetchall(
-                    "SELECT stream_id, warmth, friction, stance_hint, recent_turns, "
-                    "last_outcome_label, last_interaction_at, updated_at FROM person_rel_state "
-                    "WHERE person_id = ? ORDER BY updated_at DESC LIMIT 3",
-                    (p.person_id,),
-                )
-            except Exception:
-                rel_rows = []
-                decay_rel_values = None  # type: ignore[assignment]
-                render_rel_stance_hint = None  # type: ignore[assignment]
-            now_rel_ms = int(time.time() * 1000)
-            rel_out: list[dict[str, Any]] = []
-            for r in rel_rows:
-                w_raw = float(r.get("warmth") or 0.0)
-                f_raw = float(r.get("friction") or 0.0)
-                if decay_rel_values is not None and render_rel_stance_hint is not None:
-                    w_val, f_val = decay_rel_values(
-                        warmth=w_raw,
-                        friction=f_raw,
-                        last_interaction_at=int(r.get("last_interaction_at") or r.get("updated_at") or 0),
-                        now_ms=now_rel_ms,
-                    )
-                    hint_val = render_rel_stance_hint(
-                        relationship=str(p.relationship or ""),
-                        warmth=w_val,
-                        friction=f_val,
-                        recent_turns=int(r.get("recent_turns") or 0),
-                        last_outcome_label=str(r.get("last_outcome_label") or "neutral"),
-                    )
-                else:
-                    w_val, f_val, hint_val = w_raw, f_raw, str(r.get("stance_hint") or "")
-                rel_out.append(
-                    {
-                        "stream_id": _QQ_DIGITS_RE.sub("***", str(r.get("stream_id") or "")),
-                        "warmth": round(w_val, 3),
-                        "friction": round(f_val, 3),
-                        "stance_hint": hint_val,
-                        "recent_turns": int(r.get("recent_turns") or 0),
-                        "last_outcome_label": str(r.get("last_outcome_label") or "neutral"),
-                    }
-                )
-            d["rel_states"] = rel_out
             safe_items.append(d)
         return {"items": safe_items}
 

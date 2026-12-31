@@ -37,31 +37,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 BETA_TEMPLATE = REPO_ROOT / "desktop" / "beta_template"
 DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soulflow-desktop.exe"
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
-DEFAULT_ANCHOR_SRC = REPO_ROOT / "anchor"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_CHANGELOG = "v1.2.27：入站图片速记按需分批化（近期聊图主脑直看，旧图/未附图片按需每流批量速记+单图回退+5分钟负缓存，保留长截图与表情包偷图即时路径）、梗百科官方 GitHub 一键增量拉取（保留本地独有词条+自动备份）、B 站统一域模块（app/bilibili 单会话共享登录/WBI/ticket/风控与权限矩阵，切换账号/退出自动清理票据缓存），以及 WebUI 视觉缓存/批速记指标与文案全面对齐。"
+DEFAULT_CHANGELOG = "v1.2.28：架构大减负与权限/循环全面收口——新增唯一 6 档权限与隐私底座 app/policy.py（默认单脑互通、公开广场硬锁 global，消除自主回合伪装 Web/主人与 7 处自我写旁路）；修复 Web 主人直聊双回合、新增记忆整编→向量事件唤醒、成长提案防假批准与指纹去重、复盘 SQL 12 条水位游标及 Store 变更自动失效 HotSession；小念头 4 枚举与自主零权重真正关闭对齐（WebUI app.js?v=166 / styles.css?v=79）；整块下架 Anchor 旧引擎（默认迁移 Napuketto）、StreamVision 桌面采屏、V1 历史记忆兼容层、social_outcome/rel_state、day_stream、dialogue_demos、meme_ingest 与梗百科远程投稿（净减生产代码 6,500+ 行，不删任何老 SQLite 表且静默兼容旧 app.yaml）。"
 
 EXCLUDE_RUNTIME_DIRS = {"__pycache__", ".agents"}
 EXCLUDE_RUNTIME_SUFFIXES = {".pyc", ".pyo", ".pdb"}
-
-ANCHOR_EXCLUDE_NAMES = {
-    "config.json",
-    "扫码.png",
-    "serve.pid",
-    "anchor.lock",
-    "short-ids.json",
-    "forward-ids.json",
-    "guild1.db",
-    "beacon_report.log",
-    "regress.mjs",
-    "self-test.mjs",
-    "appid.json",
-}
-ANCHOR_EXCLUDE_DIRS = {"media", "__pycache__"}
-
-# Text-only cleanup for the copied Anchor engine (never modify the live source).
-ANCHOR_TEXT_REPLACEMENTS = {
-}
 
 NAME_RE = _release_metadata.NAME_RE
 SECRETISH_RE = _release_metadata.SECRETISH_RE
@@ -121,46 +101,6 @@ def _copy_runtime(src_runtime: Path, dst_runtime: Path, *, lite: bool = False) -
         shutil.copy2(rv, dst_runtime / "runtime_version.txt")
 
 
-def _anchor_ignore_factory(src_anchor: Path):
-    def _ignore(dirpath: str, names: list[str]) -> set[str]:
-        rel = Path(dirpath).resolve().relative_to(src_anchor.resolve())
-        out: set[str] = set()
-        for n in names:
-            if n in ANCHOR_EXCLUDE_DIRS:
-                out.add(n)
-            elif rel == Path(".") and (n in ANCHOR_EXCLUDE_NAMES or n.startswith("anchor.log")):
-                out.add(n)
-        return out
-    return _ignore
-
-
-def _copy_anchor(src_anchor: Path, dst_anchor: Path) -> None:
-    if not (src_anchor / "serve.mjs").is_file():
-        raise FileNotFoundError(f"anchor engine not found: {src_anchor / 'serve.mjs'}")
-    shutil.copytree(src_anchor, dst_anchor, ignore=_anchor_ignore_factory(src_anchor))
-    # Apply the same text-only cleanup the previous sanitized bundle used for the one
-    # retained upstream attribution comment.
-    for p in dst_anchor.rglob("*"):
-        if not p.is_file() or p.suffix.lower() not in {".cjs", ".mjs", ".js", ".json", ".md", ".txt", ".ps1", ".bat"}:
-            continue
-        try:
-            old = p.read_text(encoding="utf-8")
-        except Exception:
-            continue
-        new = old
-        for a, b in ANCHOR_TEXT_REPLACEMENTS.items():
-            new = new.replace(a, b)
-        if new != old:
-            p.write_text(new, encoding="utf-8")
-    tpl_anchor = BETA_TEMPLATE / "anchor"
-    for p in tpl_anchor.iterdir():
-        if p.is_file():
-            shutil.copy2(p, dst_anchor / p.name)
-
-
-
-
-
 NAPUKETTO_EXCLUDE_DIRS = {"data", ".napuketto", "cache", "logs", "test_data", "__pycache__", ".git"}
 NAPUKETTO_EXCLUDE_SUFFIXES = {".log", ".png", ".db", ".sqlite", ".sqlite3", ".pid", ".lock", ".toml"}
 
@@ -210,7 +150,7 @@ def _write_template_config(user_data: Path, *, engine: str = "external") -> str:
     app_yaml = dst_cfg / "app.yaml"
     txt = app_yaml.read_text(encoding="utf-8")
     txt = re.sub(
-        r'(?m)^(\s*engine_mode:\s*)"?(?:napuketto|external|anchor)"?\s*$',
+        r'(?m)^(\s*engine_mode:\s*)"?(?:napuketto|external)"?\s*$',
         rf'\1"{engine}"',
         txt,
     )
@@ -431,11 +371,10 @@ def _engine_notes(engine: str, *, bundled_napuketto: bool, bundled_node: bool) -
             "或按需在 user_data\\napuketto 中安装开源 MIT 协议端 @napuketto/cli。"
         ),
         "napuketto": (
-            "本发行包默认启用开源 MIT 协议端「Napuketto」模式（不含闭源 Anchor）"
+            "本发行包默认启用开源 MIT 协议端「Napuketto」模式"
             + ("，已内置 @napuketto/cli" if bundled_napuketto else "，请先在 user_data\\napuketto 安装 @napuketto/cli")
             + (" 与便携 Node.js 24。" if bundled_node else "（需本机安装 Node.js >= 24.11）。")
         ),
-        "anchor": "本内部包显式启用了本机旧版兼容引擎 Anchor（仅供内部测试，请勿公开再分发）。",
     }
 
 
@@ -466,7 +405,6 @@ def build_beta(
     engine: str = "external",
     napuketto_src: Path | None = None,
     node_exe: Path | None = None,
-    anchor_src: Path = DEFAULT_ANCHOR_SRC,
     exe: Path = DEFAULT_EXE,
     changelog: str = "",
     prefix: str = "soulflow-beta",
@@ -479,8 +417,8 @@ def build_beta(
     t0 = time.perf_counter()
     version = normalize_version(version, strict_semver=True)
     engine = str(engine or "external").strip().lower()
-    if engine not in ("napuketto", "external", "anchor"):
-        raise ValueError("engine must be one of: napuketto, external, anchor")
+    if engine not in ("napuketto", "external"):
+        raise ValueError("engine must be one of: napuketto, external")
     prefix = re.sub(r"[^A-Za-z0-9._-]+", "-", str(prefix or "soulflow-beta").strip()).strip("-") or "soulflow-beta"
     _check_exe_fresh(exe)
 
@@ -491,8 +429,8 @@ def build_beta(
     zip_path = out_dir / f"{prefix}-v{version}.zip"
 
     # Fast incremental path: reuse pre-scanned, pre-compressed base archive (exe + Python + Node + Napuketto)
-    # and append only the ~174 versioned overlay files. Never used for internal Anchor bundles.
-    if use_base_cache and engine != "anchor":
+    # and append only the ~174 versioned overlay files.
+    if use_base_cache:
         eff_cache = (cache_dir or (out_dir / ".base_cache")).resolve()
         zip_root = prefix
         key = _base_cache_key(
@@ -573,7 +511,6 @@ def build_beta(
             "engine": engine,
             "bundled_napuketto": bundled_napuketto,
             "bundled_node": bundled_node,
-            "bundled_anchor": False,
             "base_cache_hit": cache_hit,
             "base_cache_key": key,
             "zip_root": zip_root,
@@ -608,13 +545,9 @@ def build_beta(
     skipped = _copy_code_slot(slot, version, built_at=built_at, changelog=changelog, lite=lite)
     _copy_runtime(runtime_src, stage / "runtime", lite=lite)
 
-    # Public builds default to Anchor-free modes (`external` or `napuketto`).
-    # Proprietary Anchor binaries are NEVER copied unless `--engine anchor` is explicitly requested.
     bundled_napuketto = False
     bundled_node = False
-    if engine == "anchor":
-        _copy_anchor(anchor_src, user_data / "anchor")
-    elif engine == "napuketto":
+    if engine == "napuketto":
         if napuketto_src is not None:
             _copy_napuketto(napuketto_src, user_data / "napuketto")
             try:
@@ -660,7 +593,6 @@ def build_beta(
         "engine": engine,
         "bundled_napuketto": bundled_napuketto,
         "bundled_node": bundled_node,
-        "bundled_anchor": engine == "anchor",
         "base_cache_hit": False,
         "stage_dir": str(stage) if keep_stage else "",
         "zip": str(zip_path),
@@ -689,13 +621,12 @@ def main() -> int:
     ap.add_argument("--runtime-src", default=str(DEFAULT_RUNTIME_SRC))
     ap.add_argument(
         "--engine",
-        choices=("napuketto", "external", "anchor"),
+        choices=("napuketto", "external"),
         default="",
-        help="QQ engine mode for the bundle (default: napuketto when --napuketto-src is given, else external; never bundles Anchor unless explicitly 'anchor')",
+        help="QQ engine mode for the bundle (default: napuketto when --napuketto-src is given, else external)",
     )
     ap.add_argument("--napuketto-src", default="", help="Optional path to clean @napuketto/cli install dir")
     ap.add_argument("--node-exe", default="", help="Optional path to portable Node >= 24.11 executable")
-    ap.add_argument("--anchor-src", default=str(DEFAULT_ANCHOR_SRC))
     ap.add_argument("--exe", default=str(DEFAULT_EXE))
     ap.add_argument("--changelog", default="")
     ap.add_argument("--lite", action="store_true", help="Omit bundled ffmpeg binary and memes.db for a ~40MB lightweight package")
@@ -713,7 +644,6 @@ def main() -> int:
         engine=chosen_engine,
         napuketto_src=npk_src,
         node_exe=node_p,
-        anchor_src=Path(args.anchor_src),
         exe=Path(args.exe),
         changelog=args.changelog,
         prefix=args.prefix,

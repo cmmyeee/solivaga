@@ -13,6 +13,7 @@ import httpx
 
 from app.config import ConfigManager, normalize_proxy_url
 from app.guard.content_firewall import ContentFirewall
+from app.policy import policy_for
 from .registry import ToolContext, ToolRegistry, ToolSpec
 from .url_safety import is_public_http_url, is_public_url_syntax
 
@@ -765,7 +766,7 @@ def register_surf_tools(
                     return {"ok": False, "error": f"找不到图片 #{image_id}（可能已过期或编号不对）"}
                 rec, raw_bytes = got
                 # 隐私边界：除主人 Web / 主人私聊外，所有群聊、陌生私聊与公开广场（public_thread）均严禁跨窗口搜图
-                is_owner_priv = ctx.chat_type == "web" or (ctx.chat_type == "private" and bool(ctx.is_owner))
+                is_owner_priv = policy_for(ctx).can_use_owner_tools
                 if not is_owner_priv:
                     vis_fn = getattr(rec, "visible_in_stream", None)
                     allowed = bool(vis_fn(ctx.stream_id)) if callable(vis_fn) else (bool(rec.stream_id) and rec.stream_id == ctx.stream_id)

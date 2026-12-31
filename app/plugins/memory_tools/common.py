@@ -11,8 +11,13 @@ from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
 from app.brain.self_model import sanitize_private_self_text
-from app.memory.vault import MemoryVault, VaultSecurityError
-from app.schemas import VisibilityScope
+from app.memory.vault import MemoryVault
+from app.policy import (
+    memory_unit_visible,
+    policy_for,
+    resolve_privacy_mode,
+    resolve_surface,
+)
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
 from types import SimpleNamespace
 
@@ -38,7 +43,26 @@ def _not_group(c: ToolContext) -> bool:
     return c.chat_type != "group"
 
 def _autonomy_or_web(c: ToolContext) -> bool:
-    return c.stream_id == "autonomy:self" or c.platform == "web"
+    return resolve_surface(c) in ("autonomy_solo", "autonomy_evolve") or policy_for(c).can_use_owner_tools
+
+
+def check_self_mutation_allowed(ctx: ToolContext, *, action: str) -> dict[str, Any] | None:
+    """Single gate for every self/persona/expression mutation entry."""
+    if policy_for(ctx).can_mutate_self:
+        return None
+    return {
+        "ok": False,
+        "error": f"权限限制：当前场景不允许 {action}（仅主人私密入口或自主复盘可执行）。",
+    }
+
+
+def is_privileged_memory_writer(ctx: ToolContext) -> bool:
+    """Owner/global writer capability without trusting a group owner as private."""
+    policy = policy_for(ctx)
+    return bool(
+        policy.can_use_owner_tools
+        or policy.surface in ("autonomy_solo", "autonomy_evolve")
+    )
 
 _BAD_MEMORY_RE = re.compile(
     r"(?:未提供记忆|无法压缩|^\.\.\.$|^……$|刚才让本地\s*DSH|自我进化|"
@@ -264,49 +288,10 @@ def build_env(
         - 统一单脑池（unified=True 且 strict_group=False）下全通道互通；
         - 显式严格隔离时退回按窗口与私域校验。
         """
-        if unit is None:
-            return False
-        from app.memory.scopes import scope_is_group, scope_is_public_thread, scope_is_web
-
-        vis = str(getattr(unit, "visibility", "") or "")
-        if ctx.chat_type == "public_thread" or scope_is_public_thread(ctx.stream_id):
-            return vis == "global"
-        if unified and not strict_group:
-            return True
-        if ctx.is_owner or ctx.chat_type == "web":
-            return True
-        if vis == "owner_only":
-            return False
-        if vis.startswith("private:"):
-            return ctx.chat_type == "private" and vis == f"private:{ctx.person_id}"
-        if vis.startswith("stream:"):
-            if vis == f"stream:{ctx.stream_id}":
-                return True
-            return bool(
-                not strict_group
-                and ctx.chat_type == "group"
-                and (scope_is_group(vis[7:]) or scope_is_web(vis[7:]))
-            )
-        return True
-
-    def _legacy_visible_here(
-        visibility_scope: str,
-        source_stream: str,
-        ctx: ToolContext,
-        *,
-        strict_group: bool = False,
-    ) -> bool:
-        """V1 热记忆 / 线索的可见与改写闸门（与 _memory_visible_here 口径一致）。"""
-        scope = str(visibility_scope or "").strip()
-        if ctx.is_owner or ctx.chat_type == "web":
-            return True
-        if scope == "owner_only":
-            return False
-        if scope == "private_confidential":
-            return ctx.chat_type == "private" and bool(ctx.stream_id) and str(source_stream or "") == ctx.stream_id
-        if strict_group and ctx.chat_type == "group" and source_stream and str(source_stream) != ctx.stream_id:
-            return False
-        return True
+        mode = resolve_privacy_mode(
+            unified_memory_pool=bool(unified), strict_group_privacy=bool(strict_group)
+        )
+        return memory_unit_visible(unit, ctx, privacy_mode=mode)
 
     async def _try_write_knowledge_memory(**kwargs: Any) -> tuple[str | None, str]:
         """V2 事件池写失败不能拖垮整个工具调用，但也不能静默吞掉——把原因带回给模型。"""
@@ -340,6 +325,7 @@ def build_env(
         _private_self_write_check=_private_self_write_check,
         _write_knowledge_memory=_write_knowledge_memory,
         _memory_visible_here=_memory_visible_here,
-        _legacy_visible_here=_legacy_visible_here,
         _try_write_knowledge_memory=_try_write_knowledge_memory,
+        check_self_mutation_allowed=check_self_mutation_allowed,
+        is_privileged_memory_writer=is_privileged_memory_writer,
     )

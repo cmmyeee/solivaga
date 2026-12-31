@@ -10,10 +10,9 @@ from typing import Any
 from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
-from app.memory.scopes import scope_is_public_thread, scope_is_web
 from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault, VaultSecurityError
-from app.schemas import VisibilityScope
+from app.policy import can_read_cross_stream_history, policy_for, privacy_mode_from_config
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
 from .common import build_env
 
@@ -35,14 +34,12 @@ def build_history_handlers(env):
     intentions = env.intentions
     on_memory_mutated = env.on_memory_mutated
     _notify_memory_mutated = env._notify_memory_mutated
-    _v2_memory_enabled = env._v2_memory_enabled
     _private_self_policy = env._private_self_policy
     _known_person_names = env._known_person_names
     _bot_self_name = env._bot_self_name
     _private_self_write_check = env._private_self_write_check
     _write_knowledge_memory = env._write_knowledge_memory
     _memory_visible_here = env._memory_visible_here
-    _legacy_visible_here = env._legacy_visible_here
     _try_write_knowledge_memory = env._try_write_knowledge_memory
 
     def _parse_time_hint_ms(raw: Any) -> int | None:
@@ -76,21 +73,19 @@ def build_history_handlers(env):
             "SELECT stream_id, platform, chat_type, chat_name, enabled FROM chat_streams ORDER BY last_msg_at DESC, stream_id ASC"
         )
 
-        is_priv = bool(ctx.platform == "web" or ctx.is_owner)
-        is_pub_caller = ctx.chat_type == "public_thread" or scope_is_public_thread(ctx.stream_id)
-        _mem_cfg = getattr(getattr(config, "app", None), "memory", None)
-        unified_open = bool(
-            not is_pub_caller
-            and getattr(_mem_cfg, "unified_memory_pool", True)
-            and not getattr(_mem_cfg, "strict_group_privacy", False)
-        )
+        privacy_mode = privacy_mode_from_config(config)
 
         def _options(pool: list[dict[str, Any]]) -> str:
-            # 统一单脑池（且非公开广场）或特权上下文可列非公开广场窗口；严格隔离下仅回显当前窗口
-            if is_priv or unified_open:
-                visible = [r for r in pool if str(r.get("chat_type") or "") != "public_thread"]
-            else:
-                visible = [r for r in pool if str(r["stream_id"]) == ctx.stream_id]
+            visible = [
+                r
+                for r in pool
+                if can_read_cross_stream_history(
+                    ctx,
+                    str(r.get("stream_id") or ""),
+                    str(r.get("chat_type") or ""),
+                    privacy_mode=privacy_mode,
+                )
+            ]
             return "、".join(f"{r['stream_id']}({r.get('chat_name') or '未命名'})" for r in visible[:8]) or "（仅当前窗口可用）"
 
         if explicit:
@@ -123,6 +118,7 @@ def build_history_handlers(env):
         return {"stream_id": ctx.stream_id, "platform": ctx.platform, "chat_type": ctx.chat_type, "chat_name": ""}, ""
 
     async def handle_chat_history_read(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        privacy_mode = privacy_mode_from_config(config)
         explicit_stream = str(args.get("stream_id") or "").strip()
         stream_hint = str(args.get("stream_hint") or "").strip()
         target_row, resolve_err = await _resolve_target_stream(explicit_stream, stream_hint, ctx)
@@ -146,37 +142,18 @@ def build_history_handlers(env):
             except (TypeError, ValueError):
                 mapped = None
             return str(mapped) if mapped else rid
-        # 单一大脑：
-        # - 公开广场评论区（public_thread）始终硬隔离，只能读当前帖子上下文；
-        # - 统一单脑记忆池（默认 unified_memory_pool=True 且 strict_group_privacy=False）下，
-        #   QQ 群 / 私聊 / 网页控制台全局互通，均可通过 chat_history_read 核对跨窗逐字原话；
-        # - 显式开启 strict_group_privacy 或关闭 unified_memory_pool 时，退回旧版按窗口与私域隔离规则。
-        is_pub_caller = ctx.chat_type == "public_thread" or scope_is_public_thread(ctx.stream_id)
-        _mem_cfg = getattr(getattr(config, "app", None), "memory", None)
-        strict_priv = bool(getattr(_mem_cfg, "strict_group_privacy", False))
-        unified_open = bool(
-            not is_pub_caller
-            and getattr(_mem_cfg, "unified_memory_pool", True)
-            and not strict_priv
-        )
-        is_privileged = bool(ctx.platform == "web" or ctx.is_owner)
         if target_stream != ctx.stream_id:
-            if is_pub_caller:
+            if not can_read_cross_stream_history(
+                ctx,
+                target_stream,
+                str(target_row.get("chat_type") or ""),
+                privacy_mode=privacy_mode,
+            ):
                 return {
                     "ok": False,
-                    "error": "隐私隔离：公开评论区只能翻当前帖子上下文，不能跨窗口读取聊天记录。",
+                    "error": f"隐私隔离：「{target_name}」不在当前场景可读取的窗口范围内。",
                 }
-            if not unified_open:
-                cross_ok = bool(is_privileged or (ctx.chat_type == "group" and not strict_priv))
-                if not cross_ok:
-                    return {
-                        "ok": False,
-                        "error": f"隐私隔离：「{target_name}」不是当前窗口，严格群隐私模式下只能翻本窗口自己的记录。",
-                    }
-                if not is_privileged and (
-                    str(target_row.get("chat_type") or "") == "private" or scope_is_web(target_stream)
-                ):
-                    return {"ok": False, "error": "隐私隔离：私聊或网页私域窗口只对主人开放。"}
+        is_privileged = bool(policy_for(ctx).can_use_owner_tools)
 
         def _tag(res: dict[str, Any]) -> dict[str, Any]:
             if target_stream != ctx.stream_id and res.get("ok"):
@@ -347,7 +324,7 @@ def build_history_handlers(env):
                 )
                 if matched:
                     return matched, "seq"
-            # Anchor/NTQQ group reply segments often carry a synthetic ID with seq=None.
+            # Some OneBot implementations carry a synthetic group-reply ID with seq=None.
             # Match by quoted text snippet prior to the quoting message, or fall back to the quoting row itself.
             if allow_quoting_fallback and quoting_row is not None:
                 q_ts = int(quoting_row["created_at"])

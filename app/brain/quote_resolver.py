@@ -144,7 +144,7 @@ async def _fallback_resolve_quotes(
         elif (not snip or snip in _placeholders) and qname and not int(hint.get("seq") or 0):
             # 已知明确 seq 却在本地库未命中，说明原消息大概率发在离线空洞期间——
             # 严禁回退按发信人姓名捞 48 小时内其他旧图（否则会把昨天的图张冠李戴成今天被引用的图）。
-            # 纯图片/表情引用在 Anchor/NTQQ 常带回空的 reply.text 和不匹配的合成 id：
+            # 纯图片/表情引用在部分 OneBot 实现常带回空的 reply.text 和不匹配的合成 id：
             # 一级：3 分钟内同发信人任意未撤回图片/表情；
             # 二级：48 小时内同发信人未撤回的非表情普通图片（表情包限 30 分钟），跳过撤回消息，
             #       若对方是在问文件/转发且无视觉词则不误匹配旧图。
@@ -268,5 +268,4 @@ async def extend_quote_map_with_nested(
             quote_map[mid] = row
             added += 1
     return added
-
 

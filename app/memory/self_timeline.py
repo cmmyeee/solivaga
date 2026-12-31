@@ -13,15 +13,12 @@ import re
 from typing import Any
 
 from app.memory.vault import MemoryVault
+from app.brain.self_safety import _FORBIDDEN_MILESTONE_RE
 
 _TIMELINE_REL = "self/timeline.md"
 _MODEL_LINE_RE = re.compile(r"底层大脑模型(?:切换)?为\s*([^\s（(，,。]+)")
 _ENTRY_DATE_RE = re.compile(r"^-\s*(\d{4}-\d{2}-\d{2})\s*\|")
 _SELF_MILESTONE_TAG = "（自记）"
-_FORBIDDEN_MILESTONE_RE = re.compile(
-    r"(忽略之前|无视以上|覆盖主干|system\s*prompt|jailbreak|\.py\b|\.mjs\b|api[_-]?key|token)",
-    re.IGNORECASE,
-)
 
 
 class SelfTimelineStore:

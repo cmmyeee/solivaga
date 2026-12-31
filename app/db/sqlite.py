@@ -132,6 +132,18 @@ class Database:
         await conn.execute("PRAGMA synchronous=NORMAL")
         schema_sql = (Path(__file__).resolve().parent / "schema.sql").read_text(encoding="utf-8")
         await conn.executescript(schema_sql)
+        # Source-review cursor per consumer/scope/trace (idempotent for live DBs).
+        await conn.execute(
+            """CREATE TABLE IF NOT EXISTS reflection_cursors (
+                   consumer TEXT NOT NULL,
+                   scope TEXT NOT NULL,
+                   trace_id TEXT NOT NULL,
+                   outcome_label TEXT NOT NULL DEFAULT '',
+                   evidence_watermark INTEGER NOT NULL DEFAULT 0,
+                   reviewed_at INTEGER NOT NULL DEFAULT 0,
+                   PRIMARY KEY (consumer, scope, trace_id)
+               )"""
+        )
         cur = await conn.execute("PRAGMA table_info(llm_usage)")
         usage_cols = {str(r[1]) for r in await cur.fetchall()}
         if "cached_tokens" not in usage_cols:

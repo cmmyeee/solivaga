@@ -49,7 +49,6 @@ from .prompt_builder import PromptBuilder
 from .prompt_types import TurnPromptInput
 from .self_core import SelfCore
 from .reflection import SelfReflectionEngine
-from .social_outcome import evaluate_pending_outcomes, looks_like_bot_template_message
 from .thread_graph import extract_quote_ids
 from app.llm.router import llm_flow_scope
 
@@ -105,11 +104,11 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
         self_model: Any = None,
         self_notes: Any = None,
         persona_store: Any = None,
-        day_stream: Any = None,
         channel_manager: Any = None,
         proposal_store: Any = None,
         skill_store: Any = None,
         on_log: Callable[[str, str, str], None] | None = None,
+        on_memories_written: Callable[[], None] | None = None,
     ) -> None:
         self.config = config
         self.self_core = self_core
@@ -136,9 +135,8 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
         self.recent_mentions = recent_mentions if recent_mentions is not None else {}
         self.image_cache = image_cache
         self.self_model = self_model
-        # P2A：可选依赖；None 时所有新钩子全部空转，老单测/老部署零影响
-        self.day_stream = day_stream
         self.on_log = on_log
+        self.on_memories_written = on_memories_written
         self.reflection = SelfReflectionEngine(
             streams=streams,
             db=getattr(streams, "db", None),
@@ -232,6 +230,24 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                 self.on_log(level, "heartflow", message)
             except Exception as exc:
                 logger.debug("on_log 回调失败：%s", type(exc).__name__)
+
+    def _notify_memories_written(self, res: Any) -> None:
+        """只在整编真的新增了长期记忆时唤醒向量维护；日记/热窗不触发补算。"""
+        if not isinstance(res, dict):
+            return
+        try:
+            written = int(res.get("memories") or res.get("hot_added") or 0)
+        except (TypeError, ValueError):
+            written = 0
+        if written <= 0:
+            return
+        callback = getattr(self, "on_memories_written", None)
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception as exc:
+            self._log("debug", f"向量维护唤醒回调失败：{type(exc).__name__}: {exc}")
 
     def _qq_adapter_ref(self) -> Any:
         for pool in (getattr(self, "react_handlers", None) or {}, getattr(self, "send_handlers", None) or {}):

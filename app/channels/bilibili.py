@@ -67,7 +67,6 @@ class BilibiliChannelAdapter(ChannelAdapter):
         session: BilibiliSession | None = None,
         on_event: Callable[[UnifiedMessageEvent], Awaitable[None]] | None = None,
         on_log: Callable[[str, str, str], None] | None = None,
-        day_stream: Any = None,
         http_client_factory: Callable[[], httpx.AsyncClient] | None = None,
     ) -> None:
         self.config = config
@@ -77,7 +76,6 @@ class BilibiliChannelAdapter(ChannelAdapter):
         self.db = db
         self.on_event = on_event
         self.on_log = on_log
-        self.day_stream = day_stream
         self._http_client_factory = http_client_factory
 
         self._poll_task: asyncio.Task[None] | None = None
@@ -808,19 +806,6 @@ class BilibiliChannelAdapter(ChannelAdapter):
             await self._record_sent_ts(thread_key=thread_key)
             self._stats["replies_sent"] += 1
 
-            # 单向经历回流：把在 B 站公开评论区的见闻脱敏写入 day_stream，绝不反向泄密
-            if self.day_stream is not None and bool(self._cfg().push_highlights_to_day_stream):
-                title = str(meta.get("title") or "").strip()[:50]
-                note = f"在B站《{title}》评论区回了一句：{clipped[:60]}" if title else f"在B站评论区回了一句：{clipped[:60]}"
-                try:
-                    self.day_stream.append(
-                        kind="explore",
-                        text=note,
-                        source_stream="autonomy:self",
-                        visibility="public_safe",
-                    )
-                except Exception:
-                    pass
             return DeliveryReceipt(ok=True, message_id=f"bili_rpid_{rpid}" if rpid else f"bili_sent_{uuid.uuid4().hex[:8]}", retcode=0)
 
     async def _send_dm(

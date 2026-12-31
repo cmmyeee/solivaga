@@ -187,13 +187,15 @@ async def test_self_evolution_known_names_include_group_cards_and_persona_evolve
             persona_store=PersonaEvolutionStore(vault),
             self_model=sm,
         )
+        # Owner-private is the only private surface allowed to mutate self/persona;
+        # trusted DMs are intentionally blocked by the unified capability matrix.
         priv_ctx = ToolContext(
             stream_id="qq:private:881001",
             platform="qq",
             chat_type="private",
             sender_uid="881001",
             person_id="p_x",
-            is_owner=False,
+            is_owner=True,
         )
         pe_spec = next(s for s in reg.list_specs() if s.name == "persona_evolve")
         pe_res = await pe_spec.handler(

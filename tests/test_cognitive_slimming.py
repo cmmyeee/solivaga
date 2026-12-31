@@ -571,7 +571,6 @@ async def test_closed_loop_autonomy_flat_json_curiosity_and_self_metabolism(tmp_
         candidate_streams=[{"stream_id": "web:main", "chat_name": "网页", "chat_type": "web"}],
         recent_traces=[],
         recent_chat_topics=["小博he: 边狱公司猜人格太上头了"],
-        day_stream_block="【今天挂在心上的事】\n- 逛了会B站",
     )
     auto_u = str(auto_msgs[1]["content"])
     assert "【近期群聊余波" in auto_u and "边狱公司猜人格" in auto_u
@@ -587,4 +586,3 @@ async def test_closed_loop_autonomy_flat_json_curiosity_and_self_metabolism(tmp_
     assert "最近在追以撒实况" in sm.render_markdown()
     sm.apply_deltas([{"op": "retire", "belief_id": bid, "section": "interests_and_life"}])
     assert "最近在追以撒实况" not in sm.render_markdown()
-

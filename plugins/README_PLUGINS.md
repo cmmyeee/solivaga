@@ -25,7 +25,7 @@
 - **单文件插件**：`user_data/plugins/<plugin_id>.py`
 - **多文件包插件**：`user_data/plugins/<plugin_id>/plugin.py`（可选配 `manifest.json`、私有依赖目录 `lib/` 或 `vendor/`）
 
-> 注意：`plugin_id` 仅允许字母、数字、`_`、`-`，不能与内置模块名冲突（`qq`、`web`、`bilibili`、`memory`、`vision`、`surf`、`memes`、`memewiki`、`autonomy`、`stream_vision`、`external`）。以下划线 `_` 或 `.` 开头的文件/目录会被自动忽略。
+> 注意：`plugin_id` 仅允许字母、数字、`_`、`-`，不能与内置模块名冲突（`qq`、`web`、`bilibili`、`memory`、`vision`、`surf`、`memes`、`memewiki`、`autonomy`、`external`）。以下划线 `_` 或 `.` 开头的文件/目录会被自动忽略。
 
 ### 导入 ZIP 插件（安装即信任）
 
@@ -179,12 +179,12 @@ async def setup(api):
 
 ### 7. QQ 富媒体引擎矩阵（`api.send_media`）
 
-| kind | Napuketto | Anchor | external 自备 OneBot |
-|---|---|---|---|
-| image | 允许（`base64://`，普通图片不带表情标记） | 允许（`base64://`） | 仅 image |
-| voice | 允许（record；协议端转 SILK） | 允许 | 拒绝 |
-| video | 允许（依赖运行时 ffmpeg 生成缩略图） | 拒绝（Anchor 不处理 video 段） | 拒绝 |
-| file | 仅 `upload_group_file` / `upload_private_file`；源文件必须在 Napuketto `localMediaRoots` 内 | 拒绝 | 拒绝 |
+| kind | Napuketto | external 自备 OneBot |
+|---|---|---|
+| image | 允许（`base64://`，普通图片不带表情标记） | 仅 image |
+| voice | 允许（record；协议端转 SILK） | 拒绝 |
+| video | 允许（依赖运行时 ffmpeg 生成缩略图） | 拒绝 |
+| file | 仅 `upload_group_file` / `upload_private_file`；源文件必须在 Napuketto `localMediaRoots` 内 | 拒绝 |
 
 上限：image 10 MiB、voice 5 MiB、video 20 MiB、file 25 MiB；同时校验魔数、扩展名与可执行文件特征。系统只把 `_media_outbound` 暂存目录写入 Napuketto TOML 的 `localMediaRoots`，不会把用户目录整体暴露给协议端。
 

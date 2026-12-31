@@ -287,7 +287,6 @@ export const WORKSPACE_SUBTABS = {
       defaultTab: "media",
       children: [
         ["media", "表情包图库"],
-        ["desktop", "桌面视觉"],
       ],
     },
   ],
@@ -352,8 +351,8 @@ export const state = {
   selfModelPreview: true,
   lastSleepResult: null,
   memTab: "units",          // units | persons | growth | self_model | identity | voice | self_notes | diaries | routes
-  channelsTab: "hub",       // hub | qq | mcp | overview | media | network | desktop
-  pluginsTab: "overview",   // overview | media | network | desktop
+  channelsTab: "hub",       // hub | qq | mcp | overview | media | network
+  pluginsTab: "overview",   // overview | media | network
   pendingProposalsCount: 0,
   pendingOutboxCount: 0,
   mcpConnectedCount: 0,
@@ -372,7 +371,6 @@ export const state = {
   memRoutePoolFilter: "",
   memFilters: { category: "", status: "active", visibility: "", stream: "", offset: 0 },
   personaPreview: false,
-  personaDemoView: "cards",
   streamFilter: "",
   streamTypeFilter: "all",  // all | group | private | web
   expFilter: "",
@@ -398,11 +396,10 @@ export const state = {
   memPersonSeq: 0,
   lastAutonomyResult: null,
   probeResult: null,
-  anchorInfo: null,
   qqEngineInfo: null,
   qqEngineViewMode: "",
   qqDoctorResult: null,
-  _anchorQrTimer: null,
+  _qqQrTimer: null,
   biliQrKey: "",
   biliQrImg: "",
   biliQrSvg: "",

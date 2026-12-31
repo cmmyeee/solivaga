@@ -2,7 +2,7 @@ import { esc, renderInlineMarkdown, renderMarkdown } from "../../md.js";
 import { $, api, closeModal, fmtDateTime, showModal, toast, toggleSwitchHtml } from "../api.js";
 import { state } from "../state.js";
 import { renderGrowthAndSkills } from "./growth_skills.js";
-import { renderPersona } from "./persona.js";
+import { renderPersona } from "./persona.js?v=166";
 
 const POOL_META = {
   knowledge: { label: "通用知识", badge: "accent" },

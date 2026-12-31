@@ -22,7 +22,6 @@ __pycache__/
 # --- Node / QQ Engines ---
 node_modules/
 napuketto/
-anchor/
 
 # --- Build & Release artifacts ---
 /dist/

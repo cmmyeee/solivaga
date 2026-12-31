@@ -90,8 +90,6 @@ def register_self_views_routes(ctx: RouterContext) -> None:
             raise
         except (KeyError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="self_model_updated")
         return {"ok": True, **st, "schedule": _self_model_schedule_dict()}
 
     @app.post("/api/self_model/consolidate")
@@ -126,8 +124,6 @@ def register_self_views_routes(ctx: RouterContext) -> None:
             st = runtime.self_model.rollback(ver, source="owner_webui")
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="self_model_rollback")
         return {"ok": True, **st}
 
     @app.delete("/api/self_model/beliefs/{belief_id}")
@@ -135,8 +131,6 @@ def register_self_views_routes(ctx: RouterContext) -> None:
         ok = runtime.self_model.delete_belief(belief_id, source="owner_webui")
         if not ok:
             raise HTTPException(status_code=404, detail="自我信念不存在")
-        if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="self_model_belief_deleted")
         return {"ok": True, **runtime.self_model.state_dict()}
 
     @app.post("/api/self_model/beliefs/{belief_id}/restore")
@@ -144,8 +138,6 @@ def register_self_views_routes(ctx: RouterContext) -> None:
         ok = runtime.self_model.restore_belief(belief_id, source="owner_webui")
         if not ok:
             raise HTTPException(status_code=404, detail="未找到可恢复的已退役自我信念")
-        if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="self_model_belief_restored")
         return {"ok": True, **runtime.self_model.state_dict()}
 
     @app.get("/api/brain/expressions")

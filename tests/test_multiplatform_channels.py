@@ -51,7 +51,7 @@ def test_trust_tier_and_sql_visibility_hard_lock() -> None:
     assert sql_pub == "(visibility = 'global')"
     assert params_pub == []
 
-    # 非主人私聊在关闭统一池（legacy 隔离模式）时使用平台无关的 stream:%:group:% 而不是写死 qq
+    # 关闭统一池即严格隔离：非主人私聊仅本窗 + global + 自己的 private:<pid>
     sql_dm, params_dm = visibility_clause(
         chat_type="private",
         stream_id="bilibili:private:3003",
@@ -60,7 +60,8 @@ def test_trust_tier_and_sql_visibility_hard_lock() -> None:
         strict_group=False,
         unified=False,
     )
-    assert "stream:%:group:%" in sql_dm
+    assert "stream:%:group:%" not in sql_dm
+    assert "stream:bilibili:private:3003" in params_dm
     assert "private:p_friend" in params_dm
     assert "owner_only" not in sql_dm
 
@@ -439,10 +440,6 @@ async def test_bilibili_channel_poll_review_approve_breaker_and_dm(tmp_path: Pat
         assert len(sent_calls) == 1
         assert sent_calls[0][0] == "reply_add"
         assert "csrf=fake_csrf" in sent_calls[0][1]["raw"]
-
-        # 单向经历回流检查：day_stream 里出现脱敏见闻
-        ds_items = rt.day_stream.list_active(limit=5)
-        assert any("三分钟看懂量子纠缠" in str(x.get("text") or "") for x in ds_items)
 
         # 私信外发测试（消耗第 2/2 次小时配额）
         dm_rcpt = await rt.bilibili_channel.send_message("bilibili:private:200003", "收到啦", meta={"skip_delay": True})

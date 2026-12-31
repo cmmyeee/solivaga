@@ -85,8 +85,8 @@ async def test_private_self_policy_abstracted_rejects_quote_keeps_abstract(tmp_p
         await rt.stop()
 
 
-async def test_private_self_policy_abstracted_allows_trusted_group_and_web(tmp_path):
-    """主人在群里 / 网页端的自我笔记不进隐私门（话题本身是公开的）。"""
+async def test_private_self_policy_abstracted_allows_owner_web_but_not_group(tmp_path):
+    """统一策略下只有主人私密入口/自主复盘可写自我层，群内主人也不例外。"""
     rt = SoulFlowRuntime(tmp_path)
     rt.config.app.memory.private_self_policy = "abstracted"
     await rt.start()
@@ -96,7 +96,7 @@ async def test_private_self_policy_abstracted_allows_trusted_group_and_web(tmp_p
             {"pool": "self_note", "content": "这轮我意识到解释原理时要先说结论", "trigger": "主人当面纠正", "reason": "我因此变了"},
             _ctx(is_owner=True),
         )
-        assert owner_group["ok"] is True
+        assert owner_group["ok"] is False
 
         web_res = await rt.tools.execute(
             "remember",
@@ -172,14 +172,14 @@ async def test_self_note_add_and_milestone_share_the_privacy_gate(tmp_path):
         quoted = await rt.tools.execute(
             "self_note_add",
             {"action": "add", "narrative": "他说「我最近很难过」", "trigger": "私聊倾诉"},
-            _ctx(chat_type="private"),
+            _ctx(chat_type="private", is_owner=True),
         )
         assert quoted["ok"] is False
 
         abstract = await rt.tools.execute(
             "self_note_add",
             {"action": "add", "narrative": "我更愿意先听完再回", "trigger": "私聊里聊到难处"},
-            _ctx(chat_type="private"),
+            _ctx(chat_type="private", is_owner=True),
         )
         assert abstract["ok"] is True
         notes = await rt.self_notes.list_active(limit=10)

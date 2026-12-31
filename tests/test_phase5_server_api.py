@@ -1,20 +1,12 @@
 from __future__ import annotations
 
 import httpx
-from PIL import Image
 from app.runtime import SoulFlowRuntime
 from app.server.api import create_app
 
 
 async def test_fastapi_endpoints_end_to_end(tmp_path):
-    rt = SoulFlowRuntime(
-        tmp_path,
-        stream_vision_hooks={
-            "capture_fn": lambda: (Image.new("RGB", (160, 90), (40, 80, 120)), 1280, 720),
-            "title_fn": lambda: "Test Window",
-            "ocr_hook": lambda crop: "Hello SoulFlow",
-        },
-    )
+    rt = SoulFlowRuntime(tmp_path)
     await rt.start()
     try:
         app = create_app(rt)
@@ -49,11 +41,9 @@ async def test_fastapi_endpoints_end_to_end(tmp_path):
             bad = await client.get("/api/memory/file", params={"ref": "../../config/app.yaml"})
             assert bad.status_code == 403
 
-            # StreamVision toggle + sample_once
-            en = await client.post("/api/plugins/stream_vision/control", json={"action": "enable"})
-            assert en.status_code == 200 and en.json()["enabled"] is True
-            smp = await client.post("/api/plugins/stream_vision/control", json={"action": "sample_once"})
-            assert smp.status_code == 200 and smp.json()["recorded"] is True
+            # StreamVision 已整块下架，旧路由不再存在。
+            gone_sv = await client.get("/api/plugins/stream_vision")
+            assert gone_sv.status_code == 404
 
             # Models masked PUT preserves secret api_key
             await client.put(
@@ -95,7 +85,7 @@ async def test_fastapi_endpoints_end_to_end(tmp_path):
             # Plugins, logs, OneBot probe endpoints
             plg = await client.get("/api/plugins")
             assert plg.status_code == 200
-            assert {"stream_vision", "memory", "surf", "bilibili", "qq", "memes", "autonomy"} <= {
+            assert {"memory", "surf", "bilibili", "qq", "memes", "autonomy"} <= {
                 p["id"] for p in plg.json()["plugins"]
             }
 
@@ -106,7 +96,7 @@ async def test_fastapi_endpoints_end_to_end(tmp_path):
             lg = await client.get("/api/logs")
             assert lg.status_code == 200 and any(x["message"] == "hello log" for x in lg.json()["items"])
 
-            # Legacy desktop-injection endpoints are gone; only Anchor/OneBot forward/reverse remain.
+            # Legacy desktop-injection endpoints are gone.
             for retired_path in ("/api/onebot/attach/scan", "/api/onebot/attach/connect"):
                 gone = await client.post(retired_path, json={"candidate_id": "cand1"})
                 assert gone.status_code == 404

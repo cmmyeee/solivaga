@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.config import ConfigManager
-from app.memory.scopes import resolve_trust_tier
+from app.policy import policy_for
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
 from .store import SkillStore, normalize_skill_id
 
@@ -27,12 +27,7 @@ def register_skill_tools(
         sid = str(args.get("skill_id") or "").strip()
         if not sid:
             return {"ok": False, "error": "请提供 skill_id"}
-        tier = str(ctx.trust_tier or "").strip() or resolve_trust_tier(
-            platform=ctx.platform,
-            chat_type=ctx.chat_type,
-            is_owner=ctx.is_owner,
-            stream_id=ctx.stream_id,
-        )
+        tier = policy_for(ctx).trust_tier
         return await skill_store.load_skill(sid, trust_tier=tier)
 
     async def handle_skill_propose(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:

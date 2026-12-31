@@ -97,7 +97,7 @@ async def test_cited_memory_decays_slower(db):
     )
     await db.execute("UPDATE memories SET cited_count = 6 WHERE memory_id = ?", (cited,))
     await db.execute("UPDATE memories SET strength = 1.0, last_decayed_at = 0 WHERE memory_id IN (?, ?)", (plain, cited))
-    await idx.apply_forgetting_decay(half_life_hours=168.0, min_strength=0.12, decay_pointers=False)
+    await idx.apply_forgetting_decay(half_life_hours=168.0, min_strength=0.12)
 
     rows = {r["memory_id"]: r for r in await db.fetchall("SELECT * FROM memories")}
     assert float(rows[cited]["strength"]) > float(rows[plain]["strength"]), "被引用过的应当衰减更慢"
@@ -118,7 +118,7 @@ async def test_low_strength_uncited_gets_archived_not_deleted(db):
     )
     await db.execute("UPDATE memories SET cited_count = 3 WHERE memory_id = ?", (cited,))
     await db.execute("UPDATE memories SET strength = 0.10, last_decayed_at = 0 WHERE memory_id IN (?, ?)", (plain, cited))
-    await idx.apply_forgetting_decay(half_life_hours=168.0, min_strength=0.12, decay_pointers=False)
+    await idx.apply_forgetting_decay(half_life_hours=168.0, min_strength=0.12)
 
     rows = {r["memory_id"]: r for r in await db.fetchall("SELECT * FROM memories")}
     assert rows[plain]["status"] == "archived", "低强度又没被引用过、超过 30 天的应当归档"

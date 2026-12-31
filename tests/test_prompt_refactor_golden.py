@@ -73,7 +73,7 @@ def _messages():
     return out
 
 
-def _recall(*, v1: bool = False):
+def _recall():
     persons = [
         SimpleNamespace(person_id="p_alan", display_name="阿岚", relationship="close_friend",
                         platform_uid="u_alan", aliases=["岚岚", "摄影佬"], short_gist="群里的老朋友，喜欢摄影"),
@@ -105,36 +105,8 @@ def _recall(*, v1: bool = False):
         "mem_1": [{"who": "阿岚", "text": "我最近想换轻一点的咖啡器材"}, {"who": "阿岚", "text": "摄影包也一并换了"}],
         "mem_2": [{"who": "阿岚", "text": "别在群里说我想买相机"}],
     }
-    core = []
-    fuzzy = []
-    hot = []
-    if v1:
-        core = [
-            SimpleNamespace(fuzzy_label="摄影构图笔记", keywords="摄影 咖啡", file_ref="memories/photo.md",
-                            event_date="2026-12-18", visibility_scope="public_shared", pointer_id="pt1"),
-        ]
-        fuzzy = [
-            SimpleNamespace(fuzzy_label="咖啡器材备忘", keywords="咖啡 器材", file_ref="memories/coffee.md",
-                            event_date="2026-12-19", visibility_scope="public_shared", pointer_id="pt2"),
-            SimpleNamespace(fuzzy_label="没有命中话题的另一条", keywords="天气 降温", file_ref="memories/weather.md",
-                            event_date="2026-12-17", visibility_scope="public_shared", pointer_id="pt3"),
-        ]
-        hot = [
-            SimpleNamespace(created_at=_ts(2026, 12, 20, 15, 0), summary="昨天群里聊过摄影构图",
-                            source_stream="qq:group:10002", visibility_scope="public_shared",
-                            participants=["p_alan"], episode_id="h1"),
-            SimpleNamespace(created_at=_ts(2026, 12, 20, 15, 1), summary="私密禁群内提：阿岚的秘密",
-                            source_stream="qq:private:1", visibility_scope="private_confidential",
-                            participants=["p_alan"], episode_id="h2"),
-            SimpleNamespace(created_at=BASE + 1_000, summary="同窗口已呈现过的热记忆",
-                            source_stream="qq:group:10001", visibility_scope="public_shared",
-                            participants=["p_alan"], episode_id="h3"),
-        ]
     return RecallBundle(
         persons=persons,
-        hot_episodes=hot,
-        core_highlights=core,
-        fuzzy_pointers=fuzzy,
         self_notes=[
             {"note_id": "sn1", "narrative": "最近在学做手冲咖啡。", "trigger_text": "聊起咖啡",
              "source_stream": "qq:group:10001", "origin_scope": "group:qq:group:10001"},
@@ -202,10 +174,6 @@ def _self_model():
 
 def _timeline():
     return SimpleNamespace(born_date="2026-01-01", render_prompt_lines=lambda limit=4: "- 2026-01-01 醒来，开始记东西。")
-
-
-def _day_stream():
-    return SimpleNamespace(render_prompt_block=lambda: "【今天挂在心上的事】\n- [12-20 15:02 · 随想] 今天风很大，适合在家看片。")
 
 
 def _other_streams():
@@ -324,13 +292,13 @@ def collect_snapshots(tmp_path: Path) -> dict[str, Any]:
     out = pb.build_planner_messages(**kw)
     cases["hot_delta"] = _snap(out, mem_index_out=kw["mem_index_out"], focus_out=kw["focus_out"], hot_meta_out=kw["hot_meta_out"])
 
-    # 3) self_model + timeline + day_stream + V1 recall/person/hot pointers
+    # 3) self_model + timeline + V2 recall (legacy hot/pointer fields removed)
     cm = _cm(tmp_path, "self_model", engine="v1")
-    pb = PromptBuilder(cm, self_model=_self_model(), self_timeline=_timeline(), day_stream=_day_stream())
+    pb = PromptBuilder(cm, self_model=_self_model(), self_timeline=_timeline())
     kw = _planner_kwargs()
-    kw["recall"] = _recall(v1=True)
+    kw["recall"] = _recall()
     out = pb.build_planner_messages(**kw)
-    cases["self_model_day_stream_recall"] = _snap(out, mem_index_out=kw["mem_index_out"], focus_out=kw["focus_out"], hot_meta_out=kw["hot_meta_out"])
+    cases["self_model_recall"] = _snap(out, mem_index_out=kw["mem_index_out"], focus_out=kw["focus_out"], hot_meta_out=kw["hot_meta_out"])
 
     # 4) focus images with multimodal content
     cm = _cm(tmp_path, "focus")
@@ -343,9 +311,9 @@ def collect_snapshots(tmp_path: Path) -> dict[str, Any]:
     out = pb.build_planner_messages(**kw)
     cases["focus_images"] = _snap(out, mem_index_out=kw["mem_index_out"], focus_out=kw["focus_out"], hot_meta_out=kw["hot_meta_out"])
 
-    # 5) autonomy messages (day_stream block supplied through builder, V2 memory fallback)
+    # 5) autonomy messages (V2 memory fallback)
     cm = _cm(tmp_path, "autonomy")
-    pb = PromptBuilder(cm, day_stream=_day_stream())
+    pb = PromptBuilder(cm)
     now_ms = int(time.time() * 1000)
     recall = RecallBundle(
         self_notes=[{"narrative": "最近在学做手冲咖啡。", "source_stream": "qq:group:10001"},
@@ -368,8 +336,6 @@ def collect_snapshots(tmp_path: Path) -> dict[str, Any]:
         mode_hint="incubate",
         quiet_hours_active=True,
         recent_proactive_lines=["昨天说过咖啡豆的事", "上周发过一张摄影图"],
-        day_stream_block="",
-        recent_outcomes_block="最近一次主动发言反响不错。",
         incubate_digest="群里在聊摄影和咖啡。",
         recent_chat_topics=["摄影器材", "咖啡豆"],
     )

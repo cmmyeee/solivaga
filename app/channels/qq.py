@@ -1,4 +1,4 @@
-"""QQ 通道适配器（零破坏包装现有 QQOneBotAdapter + AnchorService）。"""
+"""QQ 通道适配器（包装 QQOneBotAdapter）。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from .base import ChannelAdapter, ChannelCapabilities, ChannelModeProfile, Chann
 class QQOneBotChannelAdapter(ChannelAdapter):
     platform_id = "qq"
     display_name = "QQ (OneBot v11)"
-    description = "通过 Napuketto / External / Anchor (OneBot v11) 接入 QQ 群聊与私聊，支持表情包、引用、合并转发与扫码登录"
+    description = "通过 Napuketto / External (OneBot v11) 接入 QQ 群聊与私聊，支持表情包、引用、合并转发与扫码登录"
     capabilities = ChannelCapabilities(
         supports_dm=True,
         supports_group=True,
@@ -34,10 +34,10 @@ class QQOneBotChannelAdapter(ChannelAdapter):
     def __init__(self, config: ConfigManager, qq_adapter: Any) -> None:
         self.config = config
         self.qq_adapter = qq_adapter
-        engine = str(getattr(config.app.onebot, "engine_mode", "anchor") or "anchor").lower()
+        engine = str(getattr(config.app.onebot, "engine_mode", "napuketto") or "napuketto").lower()
         self.capabilities = replace(
             type(self).capabilities,
-            supports_voice_out=engine in ("napuketto", "anchor"),
+            supports_voice_out=engine == "napuketto",
             supports_video_out=engine == "napuketto",
             supports_file_out=engine == "napuketto",
         )
@@ -63,7 +63,7 @@ class QQOneBotChannelAdapter(ChannelAdapter):
         self_id = str(getattr(self.qq_adapter, "self_id", "") or ob.account_id or "")
         self_nick = str(getattr(self.qq_adapter, "self_nickname", "") or "")
         last_err = str(getattr(self.qq_adapter, "last_error", "") or "")
-        eng_mode = str(getattr(ob, "engine_mode", "") or "anchor")
+        eng_mode = str(getattr(ob, "engine_mode", "") or "napuketto")
         if not enabled:
             st = ChannelStatus.DISABLED.value
             detail = "未启用"

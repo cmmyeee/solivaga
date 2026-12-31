@@ -12,7 +12,6 @@ import httpx
 import pytest
 from PIL import Image
 
-from app.brain.day_stream import DayStreamStore
 from app.brain.hot_session import HotSessionManager, hash_system_prompt
 from app.brain.prompt_builder import PromptBuilder
 from app.channels.bilibili import BilibiliChannelAdapter
@@ -132,31 +131,6 @@ async def test_sleep_review_public_scope_excludes_web_private_turn(tmp_path: Pat
         assert "web:main" not in {t["trace"]["stream_id"] for t in private_lax}
     finally:
         await rt.stop()
-
-
-def test_strict_group_privacy_hides_group_day_stream_in_other_private_window(tmp_path: Path):
-    cfg = ConfigManager(tmp_path)
-    cfg.app.memory.strict_group_privacy = True
-    store = DayStreamStore(tmp_path / "vault")
-    now_ms = int(time.time() * 1000)
-    marker = "A群来源的余温不能进入B窗口"
-    assert store.append(
-        kind="social", text=marker, source_stream="qq:group:88888", now_ms=now_ms
-    ) is not None
-    pb = PromptBuilder(cfg, day_stream=store)
-    stream = ChatStreamState(stream_id="qq:private:22222", platform="qq", chat_type="private", chat_name="B私聊")
-    msgs = [{"msg_id": "m1", "person_id": "p2", "sender_name": "乙", "content_text": "在吗", "is_self": False, "created_at": now_ms}]
-    strict = pb.build_planner_messages(self_state=SelfState(), stream=stream, recall=RecallBundle(), recent_messages=msgs, trigger_type="private_dm")
-    assert marker not in str(strict[-1]["content"])
-    # Owner private DM retains group day_stream afterglow even when strict_group_privacy=True.
-    owner_dm = pb.build_planner_messages(
-        self_state=SelfState(), stream=stream, recall=RecallBundle(), recent_messages=msgs,
-        trigger_type="private_dm", is_owner_context=True,
-    )
-    assert marker in str(owner_dm[-1]["content"])
-    cfg.app.memory.strict_group_privacy = False
-    lax = pb.build_planner_messages(self_state=SelfState(), stream=stream, recall=RecallBundle(), recent_messages=msgs, trigger_type="private_dm")
-    assert marker in str(lax[-1]["content"])
 
 
 async def test_chat_history_read_unified_global_vs_strict_and_public_thread(tmp_path: Path):

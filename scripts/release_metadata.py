@@ -11,7 +11,7 @@ import re
 import sys
 from typing import Any
 
-DEFAULT_VERSION = "1.2.27"
+DEFAULT_VERSION = "1.2.28"
 DEFAULT_MIN_RUNTIME = "1.0.0"
 CODE_TOP_DIRS = ("app", "web")
 CODE_EXCLUDE_DIRS = frozenset({

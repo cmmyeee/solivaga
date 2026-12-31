@@ -26,19 +26,9 @@ if TYPE_CHECKING:
 from app.server.deps import RouterContext, _mask_deep, _safe_json_list, _like_escape, _is_masked
 from app.server.routes.query_helpers import _recent_thoughts, _qq_chat_tool_rate
 
-class PointerPatchBody(BaseModel):
-    fuzzy_label: str | None = None
-    visibility_scope: str | None = None
-    importance: float | None = None
-
 class MemoryFileSaveBody(BaseModel):
     ref: str
     content: str
-
-class HotEpisodePatchBody(BaseModel):
-    summary: str | None = None
-    emotion_tag: str | None = None
-    importance: float | None = None
 
 class MemoryUnitPatchBody(BaseModel):
     summary: str | None = None
@@ -204,13 +194,6 @@ def register_memory_routes(ctx: RouterContext) -> None:
 
     @app.get("/api/memory/overview")
     async def memory_overview(q: str = "", scope: str = "") -> dict[str, Any]:
-        hot = await runtime.indexer.list_hot_episodes(limit=40)
-        if q.strip():
-            pointers = await runtime.indexer.search_pointers(q.strip(), limit=40)
-            if scope:
-                pointers = [p for p in pointers if p.visibility_scope == scope]
-        else:
-            pointers = await runtime.indexer.list_pointers(limit=60, scope=scope or None)
         files = runtime.vault.list_files()
         row_cnt = await runtime.db.fetchone("SELECT COUNT(*) AS c FROM raw_messages WHERE consolidated = 0")
         unconsolidated_raw = int((row_cnt or {}).get("c") or 0)
@@ -265,8 +248,6 @@ def register_memory_routes(ctx: RouterContext) -> None:
             str(r["state"]): {"threads": int(r["c"] or 0), "pending": int(r["p"] or 0)} for r in wm_rows
         }
         return {
-            "hot_episodes": [h.model_dump() for h in hot],
-            "fuzzy_pointers": [p.model_dump() for p in pointers],
             "vault_files": files,
             "unconsolidated_raw": unconsolidated_raw,
             "engine": engine,
@@ -393,32 +374,6 @@ def register_memory_routes(ctx: RouterContext) -> None:
             return {"ok": True, "ref": body.ref}
         except VaultSecurityError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-
-    @app.patch("/api/memory/pointers/{pointer_id}")
-    async def patch_pointer(pointer_id: str, body: PointerPatchBody) -> dict[str, Any]:
-        ok = await runtime.indexer.update_pointer(
-            pointer_id,
-            fuzzy_label=body.fuzzy_label,
-            visibility_scope=body.visibility_scope,  # type: ignore[arg-type]
-            importance=body.importance,
-        )
-        if not ok:
-            raise HTTPException(status_code=404, detail="记忆指针不存在")
-        return {"ok": True}
-
-    # V1 存档层只读：hot_episodes / memory_pointers 在 V2 下已是 legacy 归档，
-    # 不给 HTTP 删除口（误删会破坏回滚审计），需要清理走离线脚本 + 备份。
-    @app.patch("/api/memory/hot_episodes/{episode_id}")
-    async def patch_hot_episode(episode_id: str, body: HotEpisodePatchBody) -> dict[str, Any]:
-        ok = await runtime.indexer.update_hot_episode(
-            episode_id,
-            summary=body.summary,
-            emotion_tag=body.emotion_tag,
-            importance=body.importance,
-        )
-        if not ok:
-            raise HTTPException(status_code=404, detail="热记忆不存在")
-        return {"ok": True}
 
     @app.delete("/api/memory/compaction/diaries/{diary_id}")
     async def delete_compaction_diary(diary_id: str) -> dict[str, Any]:

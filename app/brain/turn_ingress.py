@@ -106,7 +106,7 @@ _AT_NAME_RE = re.compile(r"[\[〔]@([^\]〕\s]{1,24})[\]〕]")
 
 from app.guard.rate_limiter import RateLimiter
 from app.memory.indexer import strip_chat_noise_tags
-from app.brain.social_outcome import looks_like_bot_template_message
+from app.memory.bot_aliases import looks_like_bot_template_message
 _REPEAT_COOLDOWN_SEC = 120
 _FAST_LANE_TAG_RE = _REPEAT_TAG_RE
 _FAST_LANE_HEAVY_RE = _REPEAT_HEAVY_RE
@@ -211,7 +211,7 @@ class TurnIngressMixin:
             self._log("debug", f"引用对象解析失败：{type(exc).__name__}")
         return ""
 
-    async def on_incoming_event(self, ev: UnifiedMessageEvent) -> None:
+    async def on_incoming_event(self, ev: UnifiedMessageEvent, *, schedule_turn: bool = True) -> None:
         ev.content_text = self.firewall.sanitize_text(ev.content_text)
         if not ev.content_text:
             return
@@ -489,6 +489,16 @@ class TurnIngressMixin:
             or ev.chat_type == "public_thread"
             or (ev.chat_type == "group" and ((ev.is_at_bot) or (not is_known_bot and (name_called or in_followup))))
         )
+
+        # schedule_turn=False：入口已完成持久化与副作用，但由调用方直接执行回合
+        # （Web 主人直聊）。取消尚未开始的本窗口旧防抖并清掉旧锚点；已经开始
+        # 的回合不在这里，它由 _stream_turn_locks 自然串行，绝不能被这里取消。
+        if not schedule_turn:
+            old_db = self._debounce_tasks.pop(ev.stream_id, None)
+            if old_db is not None and not old_db.done():
+                old_db.cancel()
+            self._pending_direct_meta.pop(ev.stream_id, None)
+            return
 
         if should_start_turn:
             if ev.platform == "web":

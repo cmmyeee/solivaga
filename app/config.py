@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 import yaml
-from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from app.utils.fs import atomic_write_text
 from app.plugins.url_safety import is_valid_favorite_site
 
@@ -105,9 +105,7 @@ class BrandingConfig(BaseModel):
 
 class MemoryConfig(BaseModel):
     root_dir: str = "data/memory"
-    hot_hours: int = 24
     consolidate_interval_sec: int = 900
-    archive_scan_interval_sec: int = 1800
     half_life_hours: float = 168.0
     min_strength_prune: float = 0.12
     # 默认关闭严格分窗隐私（开启全通道统一记忆池：QQ群/私聊/网页共享记忆，仅 B 站公开评论区保留 global 隔离）。
@@ -122,9 +120,6 @@ class MemoryConfig(BaseModel):
     embedding_api_model: str = ""
     embedding_idle_unload_sec: int = 600
     embedding_threads: int = 2
-    max_hot_recall: int = 5
-    max_pointer_recall: int = 6
-    max_core_highlights: int = 4
     max_active_self_notes: int = 6
     context_window_tokens: int = 1_000_000
     context_budget_tokens: int = 120_000
@@ -194,7 +189,6 @@ class MemoryConfig(BaseModel):
 
 
 class HeartFlowConfig(BaseModel):
-    enabled: bool = True
     private_debounce_ms: int = 1000
     fast_debounce_ms: int = 2000
     focus_followup_sec: int = 40
@@ -228,8 +222,6 @@ class HeartFlowConfig(BaseModel):
         except (TypeError, ValueError):
             return 0.30
         return max(0.0, min(1.0, n))
-    # 默认关闭静态 dialogue_demos 注入，改用节奏色板 + 动态 <turn> 防回声自检，避免模型克隆固定两段式句型
-    dialogue_demos_enabled: bool = False
     # 群聊被动接话（非 @我）最小间隔秒数，防连续抢答；冷却窗口内到达的接话会顺延到结束后处理，不丢消息
     followup_min_gap_sec: int = 15
     # 轻量化 Agent 短期热窗口：活跃对话期间按 stream_id 维持原生多轮 messages[]（保工具结果与思路连贯 + KV-Cache 前缀锁死），
@@ -281,8 +273,8 @@ class GuardConfig(BaseModel):
 
 class OneBotConfig(BaseModel):
     enabled: bool = False
-    # QQ 协议引擎托管模式：napuketto (MIT 开源托管) | external (外部自备 OneBot v11) | anchor (本机旧版兼容)
-    engine_mode: str = "anchor"
+    # QQ 协议引擎托管模式：napuketto (MIT 开源托管) | external (外部自备 OneBot v11)
+    engine_mode: str = "napuketto"
     connection_mode: str = "forward"  # forward | reverse (legacy attach is normalized to forward)
     ws_url: str = "ws://127.0.0.1:3001"
     access_token: str = ""
@@ -305,32 +297,13 @@ class OneBotConfig(BaseModel):
     @field_validator("engine_mode", mode="before")
     @classmethod
     def _norm_engine_mode(cls, v: Any) -> str:
-        s = str(v or "anchor").strip().lower()
-        return s if s in ("napuketto", "external", "anchor") else "anchor"
+        s = str(v or "napuketto").strip().lower()
+        return s if s in ("napuketto", "external") else "napuketto"
 
     @field_validator("connection_mode", mode="before")
     @classmethod
     def _norm_connection_mode(cls, v: Any) -> str:
         return "reverse" if str(v or "").strip().lower() == "reverse" else "forward"
-
-
-class StreamVisionPluginConfig(BaseModel):
-    enabled: bool = False
-    allow_in_public_groups: bool = False
-    fps: float = 2.0
-    cut_abs: float = 12.0
-    cooldown_ms: int = 3000
-    idle_exit_sec: int = 900
-    keep_sec: int = 180
-    max_pool_files: int = 3000
-    ocr_enabled: bool = True
-    ocr_cmd: str = ""
-    blacklist_window_keywords: list[str] = Field(
-        default_factory=lambda: [
-            "1Password", "Bitwarden", "KeePass", "支付宝", "微信支付", "银行", "Bank",
-            "InPrivate", "无痕", "Incognito", "登录", "Password",
-        ]
-    )
 
 
 class VisionPluginConfig(BaseModel):
@@ -421,8 +394,6 @@ class MemeWikiPluginConfig(BaseModel):
     auto_prefetch: bool = True
     troll_override: bool = False
     troll_level: int = 50
-    submit_nickname: str = ""
-    feedback_contact: str = ""
 
 
 class MemePluginConfig(BaseModel):
@@ -450,6 +421,14 @@ class AutonomyConfig(BaseModel):
     sleep_consolidate_enabled: bool = True
     # 睡眠期自我整合思考强度（"" 跟随模型默认，或 none / low / high / max）
     sleep_reasoning_effort: str = "high"
+
+    @field_validator("explore_prob", "proactive_chat_prob", mode="before")
+    @classmethod
+    def _clamp_autonomy_weight(cls, v: Any) -> float:
+        try:
+            return max(0.0, min(1.0, float(v)))
+        except (TypeError, ValueError):
+            return 0.0
 
     @field_validator("explore_reasoning_effort", mode="before")
     @classmethod
@@ -496,30 +475,6 @@ class AutonomyConfig(BaseModel):
         return "03:30"
 
 
-class AnchorConfig(BaseModel):
-    """锚 Anchor 的 OneBot 11 协议引擎配置（HTTP :3000 / forward WS :3001）。"""
-
-    install_dir: str = ""            # 留空自动探测 ANCHOR_HOME / %USERPROFILE%\.anchor / D:\Anchor
-    http_port: int = 3000            # Anchor HTTP 端口（config.json 未指定时回退此值）
-    ws_port: int = 3001              # Anchor forward WS 端口（config.json 未指定时回退此值）
-    launch_timeout_sec: float = 90.0
-    manage_lifecycle: bool = True    # 允许 SoulFlow 托管启停锚引擎
-    auto_start: bool = True          # 桌面应用启动时若未运行则自动后台拉起锚引擎
-    # 扫码登录码有效期（秒）；过期图片不能继续冒充当前可用二维码。
-    qr_ttl_sec: int = 150
-
-    @model_validator(mode="before")
-    @classmethod
-    def _migrate_legacy_ws_port(cls, data: Any) -> Any:
-        # 旧版兼容配置用 `port` 覆盖 Anchor WS 端口；3902 是旧版默认值，不代表 Anchor。
-        if isinstance(data, dict) and "ws_port" not in data:
-            legacy_port = data.get("port")
-            if legacy_port is not None and str(legacy_port).strip() != "3902":
-                data = dict(data)
-                data["ws_port"] = legacy_port
-        return data
-
-
 class NapukettoConfig(BaseModel):
     """Napuketto (MIT 开源) OneBot v11 协议引擎配置（Node >= 24.11，HTTP :3000 / forward WS :3001）。"""
 
@@ -540,15 +495,12 @@ class NapukettoConfig(BaseModel):
 
 
 class PluginsConfig(BaseModel):
-    stream_vision: StreamVisionPluginConfig = Field(default_factory=StreamVisionPluginConfig)
     vision: VisionPluginConfig = Field(default_factory=VisionPluginConfig)
     surf: SurfPluginConfig = Field(default_factory=SurfPluginConfig)
     bilibili: BilibiliPluginConfig = Field(default_factory=BilibiliPluginConfig)
     memes: MemePluginConfig = Field(default_factory=MemePluginConfig)
     memewiki: MemeWikiPluginConfig = Field(default_factory=MemeWikiPluginConfig)
     napuketto: NapukettoConfig = Field(default_factory=NapukettoConfig)
-    # 旧配置键 plugins.whalebridge 仅作只读兼容别名，保存后会写成 plugins.anchor。
-    anchor: AnchorConfig = Field(default_factory=AnchorConfig, validation_alias=AliasChoices("anchor", "whalebridge"))
 
 
 class BilibiliChannelConfig(BaseModel):
@@ -574,7 +526,6 @@ class BilibiliChannelConfig(BaseModel):
     comment_style_hint: str = (
         "你在B站公开评论区回复，保持自己的性格底色与熟人态度，但篇幅简短凝练（200字以内），绝不提起任何私聊或群聊私事。"
     )
-    push_highlights_to_day_stream: bool = True
 
 
 class ChannelsConfig(BaseModel):
@@ -833,14 +784,15 @@ def mask_account(uid: str) -> str:
 
 
 class ConfigManager:
-    def __init__(self, root_dir: Path | None = None, *, code_dir: Path | None = None) -> None:
+    def __init__(
+        self, root_dir: Path | None = None, *, code_dir: Path | None = None, on_change: Any = None
+    ) -> None:
         explicit_root = root_dir is not None
         self.root_dir = (Path(root_dir) if explicit_root else _default_data_root()).resolve()
         self.code_dir = (Path(code_dir) if code_dir is not None else _default_code_dir()).resolve()
         self.data_root = self.root_dir
         self.config_dir = self.root_dir / "config"
         self.data_dir = self.root_dir / "data"
-        self.anchor_dir = self.root_dir / "anchor"
         self.napuketto_dir = self.root_dir / "napuketto"
         self.plugins_dir = self.root_dir / "plugins"
         self.web_dir = (
@@ -860,6 +812,7 @@ class ConfigManager:
         self.models: ModelsConfig = ModelsConfig()
         self.persona_extension_fn: Any = None
         self.voice_style_extension_fn: Any = None
+        self.on_change = on_change
         self._prompts_store: Any = None
         self.reload()
 
@@ -901,6 +854,15 @@ class ConfigManager:
     def get_prompt(self, key: str, default: str | None = None) -> str:
         return str(self.prompts.get(key, default=default))
 
+    def _notify_change(self, reason: str) -> None:
+        callback = getattr(self, "on_change", None)
+        if not callable(callback):
+            return
+        try:
+            callback(str(reason))
+        except Exception:
+            pass
+
     def reload(self) -> None:
         if self.app_path.exists():
             raw = yaml.safe_load(self.app_path.read_text(encoding="utf-8")) or {}
@@ -935,6 +897,7 @@ class ConfigManager:
         # 写盘成功后才替换内存里的配置，避免"内存已改、磁盘没落"的分叉
         self.app = data
         self._sync_identity_names()
+        self._notify_change("config_updated")
 
     def save_models(self, data: ModelsConfig) -> None:
         self.config_dir.mkdir(parents=True, exist_ok=True)
@@ -996,6 +959,22 @@ class ConfigManager:
     def write_persona_text(self, content: str) -> None:
         path = self.resolve_persona_path()
         _atomic_write_text(path, content)
+        self._notify_change("persona_updated")
+
+    def save_prompt(self, key: str, content: str) -> dict[str, Any]:
+        item = self.prompts.set(key, content)
+        self._notify_change("prompt_updated")
+        return item
+
+    def reset_prompt(self, key: str) -> dict[str, Any]:
+        item = self.prompts.reset(key)
+        self._notify_change("prompt_reset")
+        return item
+
+    def reset_all_prompts(self) -> int:
+        cleared = self.prompts.reset_all()
+        self._notify_change("prompts_reset_all")
+        return cleared
 
     def masked_models_dict(self) -> dict[str, Any]:
         d = self.models.model_dump(mode="json")

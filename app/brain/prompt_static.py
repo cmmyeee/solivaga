@@ -6,7 +6,6 @@ from typing import Any
 
 from app.config import ConfigManager
 
-from .dialogue_demos import format_static_dialogue_demos
 from .prompt_overrides import DEFAULT_PLANNER_FORMAT, DEFAULT_PLANNER_RULES
 
 
@@ -66,21 +65,6 @@ def render_self_existence_block(config: ConfigManager, self_timeline: Any = None
     return "\n".join(lines)
 
 
-def day_stream_block(day_stream: Any, *, source_filter: Any = None) -> str:
-    """内在意识流块；任何异常都退化成空串，绝不拖累一轮对话。"""
-    if day_stream is None:
-        return ""
-    try:
-        block = (
-            day_stream.render_prompt_block(source_filter=source_filter)
-            if source_filter is not None
-            else day_stream.render_prompt_block()
-        )
-    except Exception:
-        return ""
-    return str(block or "").strip()
-
-
 def render_living_self_md(self_model: Any) -> str:
     if self_model is not None and hasattr(self_model, "render_prompt_block"):
         try:
@@ -109,22 +93,6 @@ def build_planner_system_prompt(
     """Return ``(system_content, system_hash)``; hash is over the exact content bytes."""
     from app.brain.hot_session import hash_system_prompt
 
-    persona_text = config.read_persona_text()
-    demos_enabled = bool(getattr(config.app.heartflow, "dialogue_demos_enabled", False))
-    static_demos = (
-        format_static_dialogue_demos(
-            config.root_dir / "config" / "dialogue_demos.json",
-            limit=8,
-        )
-        if demos_enabled
-        else ""
-    )
-    demo_section = (
-        f"\n\n<examples>\n【日常说话语感参考（只学松弛感、温度与输出格式，别照抄原句）】\n{static_demos}\n</examples>"
-        if static_demos
-        else ""
-    )
-
     default_fmt = DEFAULT_PLANNER_FORMAT
     planner_format = (
         config.get_prompt("planner_format", default_fmt)
@@ -141,11 +109,8 @@ def build_planner_system_prompt(
     self_existence_block = render_self_existence_block(config, self_timeline)
     living_self_md = render_living_self_md(self_model)
     if living_self_md:
-        core_only = (
-            config.read_core_persona_text()
-            if hasattr(config, "read_core_persona_text")
-            else persona_text
-        )
+        read_core = getattr(config, "read_core_persona_text", None)
+        core_only = read_core() if callable(read_core) else config.read_persona_text()
         identity_xml = (
             f"<identity>\n{core_only}\n\n{self_existence_block}\n</identity>\n\n"
             f"<self_model>\n"
@@ -153,6 +118,7 @@ def build_planner_system_prompt(
             f"{living_self_md}\n</self_model>"
         )
     else:
+        persona_text = config.read_persona_text()
         voice_text = config.read_voice_style_text() if hasattr(config, "read_voice_style_text") else ""
         voice_block = (
             f"\n\n【我自己养成的口吻与语感（若与核心人设冲突以核心为准）】\n{voice_text}"
@@ -162,8 +128,7 @@ def build_planner_system_prompt(
         identity_xml = f"<identity>\n{persona_text}{voice_block}\n\n{self_existence_block}\n</identity>"
     system_content = (
         f"{identity_xml}\n\n"
-        f"<speaking_style>\n{style_body}\n</speaking_style>"
-        f"{demo_section}\n\n"
+        f"<speaking_style>\n{style_body}\n</speaking_style>\n\n"
         f"<output_protocol>\n{planner_format}\n</output_protocol>"
     )
     return system_content, hash_system_prompt(system_content)

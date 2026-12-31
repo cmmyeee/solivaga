@@ -3,15 +3,15 @@ import { $, api, toast } from "./js/api.js";
 import { applyBrandingToShell, getBotName, loadBranding, openBrandingStudioModal, openWallpaperStudioModal } from "./js/branding.js";
 import { initDesktopShell } from "./js/desktop.js";
 import { initOnboarding, openOnboardingModal } from "./js/onboarding.js";
-import { renderBrain } from "./js/pages/brain.js?v=164";
-import { renderChannelsHub } from "./js/pages/channels_hub.js?v=164";
+import { renderBrain } from "./js/pages/brain.js?v=165";
+import { renderChannelsHub } from "./js/pages/channels_hub.js?v=166";
 import { renderChat } from "./js/pages/chat.js";
-import { renderDebugDrawer, renderDebugWorkbench } from "./js/pages/debug.js?v=164";
+import { renderDebugDrawer, renderDebugWorkbench } from "./js/pages/debug.js?v=166";
 import { renderHome } from "./js/pages/home.js";
 import { renderMCPHub } from "./js/pages/mcp_hub.js";
-import { renderMemory } from "./js/pages/memory.js";
-import { renderPlugins } from "./js/pages/plugins.js?v=164";
-import { renderQQ } from "./js/pages/qq.js";
+import { renderMemory } from "./js/pages/memory.js?v=166";
+import { renderPlugins } from "./js/pages/plugins.js?v=166";
+import { renderQQ } from "./js/pages/qq.js?v=166";
 import { PAGE_ALIASES, PAGE_CODES, PAGE_TITLES, WORKSPACE_SUBTABS, state } from "./js/state.js";
 
 // =========================================================================
@@ -27,9 +27,9 @@ function setLoading(active) {
 }
 
 function clearPageTimers() {
-  if (state._anchorQrTimer) {
-    clearInterval(state._anchorQrTimer);
-    state._anchorQrTimer = null;
+  if (state._qqQrTimer) {
+    clearInterval(state._qqQrTimer);
+    state._qqQrTimer = null;
   }
   if (state._biliPollTimer) {
     clearInterval(state._biliPollTimer);
@@ -123,13 +123,6 @@ async function syncTopBar() {
     if (spPill) {
       spPill.className = `pill-chip clickable ${rb.tripped ? "danger" : g.paused_speaking ? "warn" : "ok"}`;
       spPill.innerHTML = `<i class="dot"></i>发言: ${rb.tripped ? "熔断" : g.paused_speaking ? "暂停" : "正常"}`;
-    }
-
-    const sv = b.stream_vision || {};
-    const svPill = $("top-sv-pill");
-    if (svPill) {
-      svPill.className = `pill-chip clickable ${sv.armed ? "ok" : ""}`;
-      svPill.innerHTML = `<i class="dot"></i>视觉: ${sv.armed ? "观察" : sv.enabled ? "待命" : "关"}`;
     }
 
     if ($("nav-stream-count")) $("nav-stream-count").textContent = String(state.streams.length || "");
@@ -416,7 +409,6 @@ function openCommandPalette() {
     { label: "平台与插件 · B站 / 联网 / 搜图 / 梗库", hint: "#channels · network", run: () => navigate("channels", "network") },
     { label: "平台与插件 · MCP 工具扩展", hint: "#channels · mcp", run: () => navigate("channels", "mcp") },
     { label: "平台与插件 · 表情包图库", hint: "#channels · media", run: () => navigate("channels", "media") },
-    { label: "平台与插件 · 桌面视觉", hint: "#channels · desktop", run: () => navigate("channels", "desktop") },
     { label: "模型与设置 · 模型分工、节奏与思考强度", hint: "#brain · routing", run: () => navigate("brain", "routing") },
     { label: "模型与设置 · 模型服务商 (API Key)", hint: "#brain · models", run: () => navigate("brain", "models") },
     { label: "模型与设置 · 系统提示词", hint: "#brain · prompts", run: () => navigate("brain", "prompts") },
@@ -604,7 +596,6 @@ if ($("btn-wallpaper-quick")) $("btn-wallpaper-quick").onclick = () => openWallp
 
 if ($("top-mood-pill")) $("top-mood-pill").onclick = () => navigate("debug", "live");
 if ($("top-qq-pill")) $("top-qq-pill").onclick = () => navigate("channels", "qq");
-if ($("top-sv-pill")) $("top-sv-pill").onclick = () => navigate("channels", "desktop");
 if ($("top-speak-pill")) {
   $("top-speak-pill").onclick = async () => {
     const g = (state.brain && state.brain.guard) || {};

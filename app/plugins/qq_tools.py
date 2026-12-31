@@ -17,6 +17,7 @@ from PIL import Image
 from app.adapters.qq_onebot.media import summarize_segment_list
 from app.config import ConfigManager
 from app.guard.content_firewall import ContentFirewall
+from app.policy import policy_for
 from .registry import ToolContext, ToolRegistry, ToolSpec
 
 _AVATAR_ALLOWED_HOSTS = {"q1.qlogo.cn", "q.qlogo.cn", "p.qlogo.cn"}
@@ -493,7 +494,7 @@ def register_qq_tools(
         res = await bot.request(action, params)
         raw_list = [m for m in (res.get("messages") if isinstance(res, dict) else []) if isinstance(m, dict)]
         # Normalize history ordering to chronological ascending (oldest -> newest):
-        # Napuketto returns newest-first while Anchor/NapCat return oldest-first.
+        # Napuketto returns newest-first while some OneBot implementations return oldest-first.
         if len(raw_list) >= 2:
             def _ord_key(m: dict[str, Any]) -> tuple[int, int]:
                 try:
@@ -1466,7 +1467,7 @@ def register_qq_tools(
             },
             handler=handle_read_profile,
             category="qq",
-            context_filter=lambda c: (c.platform == "qq" and c.chat_type != "public_thread") or (c.platform == "web" and c.is_owner),
+            context_filter=lambda c: (c.platform == "qq" and c.chat_type != "public_thread") or policy_for(c).can_use_owner_tools,
             deferred=True,
             read_only=True,
             public_safe=False,
@@ -1494,7 +1495,7 @@ def register_qq_tools(
             },
             handler=handle_inspect_avatar,
             category="qq",
-            context_filter=lambda c: (c.platform == "qq" and c.chat_type != "public_thread") or (c.platform == "web" and c.is_owner),
+            context_filter=lambda c: (c.platform == "qq" and c.chat_type != "public_thread") or policy_for(c).can_use_owner_tools,
             deferred=True,
             read_only=True,
             public_safe=False,
@@ -1523,7 +1524,7 @@ def register_qq_tools(
             },
             handler=handle_group_info,
             category="qq",
-            context_filter=lambda c: (c.platform == "qq" and c.chat_type == "group") or (c.platform == "web" and c.is_owner),
+            context_filter=lambda c: (c.platform == "qq" and c.chat_type == "group") or policy_for(c).can_use_owner_tools,
             deferred=True,
             read_only=True,
             public_safe=False,
@@ -1564,7 +1565,7 @@ def register_qq_tools(
             },
             handler=handle_social_action,
             category="qq",
-            context_filter=lambda c: (c.platform == "qq" and c.chat_type != "public_thread") or (c.platform == "web" and c.is_owner),
+            context_filter=lambda c: (c.platform == "qq" and c.chat_type != "public_thread") or policy_for(c).can_use_owner_tools,
             deferred=True,
             read_only=False,
             public_safe=False,

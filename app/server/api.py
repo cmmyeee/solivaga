@@ -27,11 +27,9 @@ from app.server.deps import RouterContext, _is_masked, _mask_deep, _safe_json_li
 from app.server.routes import register_all_routes
 from app.server.routes.query_helpers import _recent_thoughts, _qq_chat_tool_rate
 from app.server.routes.chat_streams import ControlActionBody, StreamPatchBody, InterveneBody
-from app.server.routes.memory_persons.memory import MemoryUnitPatchBody, MemoryFileSaveBody, PointerPatchBody, HotEpisodePatchBody
+from app.server.routes.memory_persons.memory import MemoryUnitPatchBody, MemoryFileSaveBody
 from app.server.routes.memory_persons.persons import PersonPatchBody
-from app.server.routes.brain_config.stream_vision_guard import StreamVisionControlBody
 from app.server.routes.brain_config.config_models import PersonaSaveBody, PromptSaveBody, ModelTestBody, ModelFetchBody
-from app.server.routes.channels_qq import AnchorActionBody
 
 
 def create_app(runtime: SoulFlowRuntime) -> FastAPI:
@@ -58,7 +56,6 @@ def create_app(runtime: SoulFlowRuntime) -> FastAPI:
     auth = ConsoleAuth(runtime.config.data_dir, host=eff_host, port=eff_port)
     install_access_log_redaction(auth.token)
     app.state.console_token = auth.token
-    app.state.stop_anchor_on_exit = None
     _PUBLIC_PATHS = {"/", "/favicon.ico", "/api/health"}
 
     @app.middleware("http")

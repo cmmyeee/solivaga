@@ -151,15 +151,6 @@ def register_config_models_routes(ctx: RouterContext) -> None:
             or old.onebot.account_id != next_cfg.onebot.account_id
         )
         runtime.config.save_app(next_cfg)
-        # Hot windows embed the old <history>/<context>. A config change (especially
-        # memory.strict_group_privacy / private_self_policy) must rebuild them instead
-        # of replaying context assembled under the previous privacy policy.
-        try:
-            hs = getattr(getattr(runtime, "heartflow", None), "hot_sessions", None)
-            if hs is not None:
-                hs.invalidate_all(reason="app_config_updated")
-        except Exception:
-            pass
         # 配置写操作留痕：隐私档位/白名单这类"削弱防护"的改动必须事后可查（值仍按掩码打印）
         try:
             _audit: list[str] = []
@@ -313,8 +304,6 @@ def register_config_models_routes(ctx: RouterContext) -> None:
             runtime.config.write_persona_text(body.content)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="persona_updated")
         return {"ok": True}
 
     @app.put("/api/config/persona/timeline")
@@ -361,8 +350,6 @@ def register_config_models_routes(ctx: RouterContext) -> None:
                 runtime.config.write_persona_text(body.content)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-                runtime.heartflow.hot_sessions.invalidate_all(reason="persona_updated")
             return {
                 "ok": True,
                 "item": runtime.config.prompts.describe(
@@ -371,11 +358,9 @@ def register_config_models_routes(ctx: RouterContext) -> None:
                         ),
             }
         try:
-            item = runtime.config.prompts.set(key, body.content)
+            item = runtime.config.save_prompt(key, body.content)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="prompt_updated")
         return {"ok": True, "item": item}
 
     @app.delete("/api/config/prompts/{prompt_key}")
@@ -384,16 +369,12 @@ def register_config_models_routes(ctx: RouterContext) -> None:
         if key == "persona_core":
             raise HTTPException(status_code=400, detail="核心人设文件 config/persona.md 请直接编辑保存，不支持清空重置")
         try:
-            item = runtime.config.prompts.reset(key)
+            item = runtime.config.reset_prompt(key)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="prompt_reset")
         return {"ok": True, "item": item}
 
     @app.post("/api/config/prompts/reset_all")
     async def reset_all_prompts() -> dict[str, Any]:
-        cleared = runtime.config.prompts.reset_all()
-        if getattr(getattr(runtime, "heartflow", None), "hot_sessions", None) is not None:
-            runtime.heartflow.hot_sessions.invalidate_all(reason="prompts_reset_all")
+        cleared = runtime.config.reset_all_prompts()
         return {"ok": True, "cleared": cleared}

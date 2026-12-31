@@ -114,7 +114,6 @@ export async function renderChannelsHub(root, ctx) {
           ${toggleSwitchHtml("bc-comments", biliCfg.comments_enabled !== false, "评论区 @我的 / 回复我的")}
           ${toggleSwitchHtml("bc-review", biliCfg.review_before_send !== false, "先入草稿审阅箱（推荐防风控）")}
           ${toggleSwitchHtml("bc-dm", biliCfg.dm_enabled !== false, "白名单私信")}
-          ${toggleSwitchHtml("bc-daystream", biliCfg.push_highlights_to_day_stream !== false, "把评论区有趣见闻同步给主脑")}
         </div>
         <div class="form-grid">
           <label class="field"><span>轮询间隔（秒，≥30）</span><input id="bc-poll-iv" type="number" min="30" max="600" value="${Number(biliCfg.poll_interval_sec ?? 90)}" /></label>
@@ -249,7 +248,6 @@ export async function renderChannelsHub(root, ctx) {
             comments_enabled: $("bc-comments").checked,
             review_before_send: $("bc-review").checked,
             dm_enabled: $("bc-dm").checked,
-            push_highlights_to_day_stream: $("bc-daystream").checked,
             poll_interval_sec: Number($("bc-poll-iv").value || 90),
             max_replies_per_hour: Number($("bc-max-h").value || 6),
             max_replies_per_day: Number($("bc-max-d").value || 30),

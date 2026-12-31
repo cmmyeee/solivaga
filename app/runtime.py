@@ -8,7 +8,6 @@ from pathlib import Path
 import time
 from typing import Any
 from app.adapters.qq_onebot.client import QQOneBotAdapter
-from app.adapters.anchor import AnchorService
 from app.adapters.napuketto import NapukettoService
 from app.adapters.web_chat import WebChatAdapter
 from app.channels import (
@@ -17,7 +16,6 @@ from app.channels import (
     QQOneBotChannelAdapter,
     WebChannelAdapter,
 )
-from app.brain.day_stream import DayStreamStore
 from app.brain.growth_proposals import GrowthProposalStore
 from app.brain.heartflow import HeartFlowEngine
 from app.brain.persona_store import PersonaEvolutionStore
@@ -54,7 +52,6 @@ from app.plugins.memory_tools import register_memory_tools
 from app.plugins.qq_tools import register_qq_tools
 from app.plugins.registry import ToolRegistry
 from app.skills import SkillStore, register_skill_tools
-from app.plugins.stream_vision.plugin import StreamVisionService, register_stream_vision_tools
 from app.plugins.surf_tools import register_surf_tools
 from app.plugins.vision_tools import register_vision_tools
 from app.sensory.image_cache import ImageCache
@@ -72,18 +69,24 @@ _VISION_BATCH_SYSTEM_PROMPT = (
     "如果某张图无法读取或没有可用画面，值写空字符串。"
 )
 
+# Embedding maintenance timing stays in one place so event wakeups remain
+# low-priority and coalesce bursts without changing the 15-minute idle cadence.
+EMBEDDING_INITIAL_DELAY_SEC = 5.0
+EMBEDDING_WAIT_TIMEOUT_SEC = 900.0
+EMBEDDING_WAKE_COOLDOWN_SEC = 5.0
+
 
 class SoulFlowRuntime:
     """Assembles the unified single-ego SoulFlow runtime."""
 
-    def __init__(self, root_dir: Path | None = None, *, stream_vision_hooks: dict[str, Any] | None = None) -> None:
-        self.config = ConfigManager(root_dir)
+    def __init__(self, root_dir: Path | None = None) -> None:
+        self.config = ConfigManager(root_dir, on_change=self.invalidate_hot_sessions)
         data_dir = self.config.data_dir
         data_dir.mkdir(parents=True, exist_ok=True)
-        self._anchor_launched_by_us: bool = False
         self._qq_engine_launched_by_us: str = ""
-        self._anchor_autostart_task: asyncio.Task[None] | None = None
+        self._qq_autostart_task: asyncio.Task[None] | None = None
         self._embedding_task: asyncio.Task[None] | None = None
+        self._embedding_wake = asyncio.Event()
 
         self.db = Database(data_dir / "brain.sqlite")
         self.ws_hub = WSHub()
@@ -103,6 +106,7 @@ class SoulFlowRuntime:
         self.self_model = SelfModelStore(
             self.vault,
             proposal_review_required_fn=lambda: bool(self.config.app.growth.proposal_review_required),
+            on_change=self.invalidate_hot_sessions,
         )
         self.config.persona_extension_fn = self.persona_store.render_prompt_block
         self.config.voice_style_extension_fn = self.persona_store.render_voice_style_block
@@ -143,16 +147,6 @@ class SoulFlowRuntime:
         self.recent_mentions: dict[str, float] = {}
         self.pending_profile_approvals: dict[str, dict[str, Any]] = {}
 
-        sv_hooks = stream_vision_hooks or {}
-        self.stream_vision = StreamVisionService(
-            self.config,
-            data_dir / "sv",
-            self.router,
-            capture_fn=sv_hooks.get("capture_fn"),
-            title_fn=sv_hooks.get("title_fn"),
-            ocr_hook=sv_hooks.get("ocr_hook"),
-        )
-
         # 视觉角色图鉴：以图搜图无 Key 全废（A010），认脸只能靠外貌速查表 + 外貌词反搜
         from app.plugins.visual_entities import VisualEntityStore
 
@@ -175,8 +169,6 @@ class SoulFlowRuntime:
             owner_name=str(getattr(self.config.app.persona, "owner_name", "") or "主人"),
         )
         self.self_core = SelfCore(self.db)
-        # P2A：24h 滚动的内在意识流（纯本地 JSON，零 LLM）
-        self.day_stream = DayStreamStore(mem_root)
         self.meme_vault = MemeVault(data_dir / "memes", config=self.config)
         self.prompt_builder = PromptBuilder(
             self.config,
@@ -184,7 +176,6 @@ class SoulFlowRuntime:
             visual_entities=self.visual_entities,
             self_timeline=self.self_timeline,
             self_model=self.self_model,
-            day_stream=self.day_stream,
             meme_vault=self.meme_vault,
         )
         self.planner = CognitivePlanner(self.config, self.router, self.tools)
@@ -194,7 +185,6 @@ class SoulFlowRuntime:
         self.intentions = IntentionStore(mem_root)
 
         # Channels / Adapters (Solivaga Multi-Platform Hub)
-        self.anchor = AnchorService(self.config)
         self.napuketto = NapukettoService(self.config)
         self.qq_adapter = QQOneBotAdapter(
             self.config,
@@ -223,7 +213,6 @@ class SoulFlowRuntime:
             session=self.bilibili_session,
             on_event=self._on_incoming_event,
             on_log=self.add_log,
-            day_stream=self.day_stream,
         )
         self.channels.register(self.web_channel)
         self.channels.register(self.qq_channel)
@@ -239,7 +228,9 @@ class SoulFlowRuntime:
             broadcast=self.ws_hub.broadcast,
         )
         self.consolidator.proposal_store = self.growth_proposals
-        self.skill_store = SkillStore(data_dir / "skills", db=self.db, config=self.config)
+        self.skill_store = SkillStore(
+            data_dir / "skills", db=self.db, config=self.config, on_change=self.invalidate_hot_sessions
+        )
         self.mcp_manager = MCPClientManager(
             self.config,
             self.tools,
@@ -271,11 +262,11 @@ class SoulFlowRuntime:
             self_model=self.self_model,
             self_notes=self.self_notes,
             persona_store=self.persona_store,
-            day_stream=self.day_stream,
             channel_manager=self.channels,
             proposal_store=self.growth_proposals,
             skill_store=self.skill_store,
             on_log=self.add_log,
+            on_memories_written=self.request_embedding_maintenance,
         )
 
         # Register tools
@@ -303,7 +294,6 @@ class SoulFlowRuntime:
                 else 0
             ),
         )
-        register_stream_vision_tools(self.tools, config=self.config, service=self.stream_vision)
         self.vision_reader = register_vision_tools(
             self.tools,
             config=self.config,
@@ -370,7 +360,7 @@ class SoulFlowRuntime:
         try:
             from PIL import Image as _Image
 
-            from app.plugins.stream_vision.ocr import (
+            from app.sensory.ocr import (
                 _run_windows_ocr_sync,
                 _run_windows_ocr_words_sync,
             )
@@ -764,7 +754,6 @@ class SoulFlowRuntime:
         if self.config.app.onebot.enabled:
             if (
                 os.environ.get("SOULFLOW_DESKTOP") == "1"
-                and os.environ.get("SOULFLOW_DISABLE_ANCHOR_AUTOSTART", "") != "1"
                 and os.environ.get("SOULFLOW_DISABLE_QQ_ENGINE_AUTOSTART", "") != "1"
             ):
                 mode = self.active_qq_engine_mode()
@@ -774,11 +763,7 @@ class SoulFlowRuntime:
                         # Always run unified startup reconciler in managed Napuketto mode:
                         # - If already running with stale toml/patch (e.g. after hot-update), auto-reloads seamlessly;
                         # - If stopped and auto_start is enabled, launches automatically inside Solivaga's process tree.
-                        self._anchor_autostart_task = asyncio.create_task(self._autostart_qq_engine_if_needed("napuketto"))
-                elif mode == "anchor":
-                    anc_cfg = self.config.app.plugins.anchor
-                    if bool(getattr(anc_cfg, "manage_lifecycle", True)) and bool(getattr(anc_cfg, "auto_start", True)):
-                        self._anchor_autostart_task = asyncio.create_task(self._autostart_qq_engine_if_needed("anchor"))
+                        self._qq_autostart_task = asyncio.create_task(self._autostart_qq_engine_if_needed("napuketto"))
             await self.qq_adapter.start()
         if self.config.app.channels.bilibili.enabled:
             await self.bilibili_channel.start()
@@ -789,7 +774,7 @@ class SoulFlowRuntime:
     async def _embedding_maintenance_loop(self) -> None:
         """Low-priority warmup + full incremental backfill; any failure degrades to FTS5."""
         # Brief initial delay so startup/chat and short-lived test runtimes are untouched.
-        await asyncio.sleep(5)
+        await asyncio.sleep(EMBEDDING_INITIAL_DELAY_SEC)
         while True:
             provider = self.embedding_provider
             vi = self.vector_index
@@ -820,18 +805,43 @@ class SoulFlowRuntime:
                 raise
             except Exception as exc:
                 self.add_log("debug", "memory", f"向量维护跳过：{type(exc).__name__}")
-            await asyncio.sleep(900)
+            try:
+                await asyncio.wait_for(
+                    self._embedding_wake.wait(), timeout=EMBEDDING_WAIT_TIMEOUT_SEC
+                )
+            except asyncio.TimeoutError:
+                continue
+            # Event 只负责从长睡眠中唤醒；清掉标记并冷却 5 秒，合并同批写入。
+            self._embedding_wake.clear()
+            await asyncio.sleep(EMBEDDING_WAKE_COOLDOWN_SEC)
+            self._embedding_wake.clear()
+
+    def request_embedding_maintenance(self) -> None:
+        """Non-blocking, idempotent wakeup for the embedding maintenance loop."""
+        if self.embedding_provider is None:
+            return
+        if os.environ.get("SOULFLOW_DISABLE_EMBEDDING_WARMUP", "") == "1":
+            return
+        self._embedding_wake.set()
+
+    def invalidate_hot_sessions(self, reason: str = "") -> int:
+        """Central hook for stores whose mutation invalidates static prompt prefixes."""
+        hot = getattr(getattr(self, "heartflow", None), "hot_sessions", None)
+        if hot is None:
+            return 0
+        try:
+            return int(hot.invalidate_all(reason=reason) or 0)
+        except Exception:
+            return 0
 
     def active_qq_engine_mode(self) -> str:
-        mode = str(getattr(self.config.app.onebot, "engine_mode", "anchor") or "anchor").strip().lower()
-        return mode if mode in ("napuketto", "external", "anchor") else "anchor"
+        mode = str(getattr(self.config.app.onebot, "engine_mode", "napuketto") or "napuketto").strip().lower()
+        return mode if mode in ("napuketto", "external") else "napuketto"
 
-    def active_qq_engine(self) -> NapukettoService | AnchorService | None:
+    def active_qq_engine(self) -> NapukettoService | None:
         mode = self.active_qq_engine_mode()
         if mode == "napuketto":
             return self.napuketto
-        if mode == "anchor":
-            return self.anchor
         return None
 
     _AUTOSTART_RETRY_DELAYS: tuple[float, ...] = (5.0, 12.0)
@@ -851,8 +861,9 @@ class SoulFlowRuntime:
 
     async def _autostart_qq_engine_if_needed(self, mode: str) -> None:
         """Desktop-mode unified manager: launch, recover, or hot-reconcile the built-in QQ engine inside Solivaga."""
-        label = "内置 QQ 引擎 (Napuketto)" if mode == "napuketto" else "锚 Anchor"
-        engine = self.napuketto if mode == "napuketto" else self.anchor
+        mode = "napuketto"
+        label = "内置 QQ 引擎 (Napuketto)"
+        engine = self.napuketto
         try:
             info = await engine.detect_async()
             if not info.get("installed"):
@@ -910,8 +921,6 @@ class SoulFlowRuntime:
                     res = await engine.launch_async(stop_desktop_qq=False)
                     if res.get("ok"):
                         self._qq_engine_launched_by_us = mode
-                        if mode == "anchor":
-                            self._anchor_launched_by_us = True
                         phase = "等待扫码" if res.get("qr_needed") else "已在线"
                         self.add_log("info", mode, f"{label}已启动（{phase}）")
                         if not res.get("qr_needed"):
@@ -936,11 +945,7 @@ class SoulFlowRuntime:
         except Exception as exc:
             self.add_log("warn", mode, f"自动拉起{label}失败（可在通道页点击启动）: {exc}")
 
-    async def _autostart_anchor_if_needed(self) -> None:
-        """Backward-compatible wrapper for legacy Anchor desktop autostart."""
-        await self._autostart_qq_engine_if_needed("anchor")
-
-    async def stop(self, *, stop_anchor: bool | None = None) -> None:
+    async def stop(self) -> None:
         if self._embedding_task is not None and not self._embedding_task.done():
             self._embedding_task.cancel()
             try:
@@ -950,10 +955,10 @@ class SoulFlowRuntime:
             except Exception:
                 pass
         self._embedding_task = None
-        if self._anchor_autostart_task is not None and not self._anchor_autostart_task.done():
-            self._anchor_autostart_task.cancel()
+        if self._qq_autostart_task is not None and not self._qq_autostart_task.done():
+            self._qq_autostart_task.cancel()
             try:
-                await self._anchor_autostart_task
+                await self._qq_autostart_task
             except asyncio.CancelledError:
                 pass
             except Exception:
@@ -962,29 +967,19 @@ class SoulFlowRuntime:
         await self.mcp_manager.stop_all()
         if getattr(self, "_stop_bili_watchers", None) is not None:
             await self._stop_bili_watchers()
-        await self.stream_vision.disarm()
         await self.bilibili_channel.stop()
         await self.qq_adapter.stop()
         await self.heartflow.stop()
         await self.gateway.close()
         await self.db.close()
-        launched_mode = self._qq_engine_launched_by_us or ("anchor" if self._anchor_launched_by_us else "")
+        launched_mode = self._qq_engine_launched_by_us
         owns_napuketto = bool(getattr(self.napuketto, "has_owned_process", lambda: False)())
-        should_stop_engine = (
-            stop_anchor
-            if stop_anchor is not None
-            else (bool(launched_mode) or owns_napuketto or os.environ.get("SOULFLOW_STOP_ANCHOR_ON_EXIT") == "1")
-        )
+        should_stop_engine = bool(launched_mode) or owns_napuketto
         if should_stop_engine:
             target_mode = launched_mode or ("napuketto" if owns_napuketto else self.active_qq_engine_mode())
             if target_mode == "napuketto" and bool(getattr(self.config.app.plugins.napuketto, "manage_lifecycle", True)):
                 try:
                     await self.napuketto.stop_async()
-                except Exception:
-                    pass
-            elif target_mode == "anchor" and self.config.app.onebot.enabled and bool(getattr(self.config.app.plugins.anchor, "manage_lifecycle", True)):
-                try:
-                    await self.anchor.stop_async()
                 except Exception:
                     pass
         elif owns_napuketto and hasattr(self.napuketto, "detach_owned_process"):

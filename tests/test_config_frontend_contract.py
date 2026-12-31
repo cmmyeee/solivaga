@@ -10,6 +10,7 @@ import textwrap
 from pathlib import Path
 
 from app.config import AppConfig
+from app.brain.autonomy import INTENTION_KINDS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +33,6 @@ CONFIG_ALIASES = {
         "biliCfg": "plugins.bilibili",
         "memeCfg": "plugins.memes",
         "mwCfg": "plugins.memewiki",
-        "svCfg": "plugins.stream_vision",
     },
     "pages/persona.js": {"pCfg": "persona"},
     "pages/qq.js": {
@@ -141,7 +141,20 @@ def test_page_config_writes_and_alias_reads_reference_real_fields():
             raise AssertionError(f"frontend direct config reference is invalid: {path}") from exc
 
     # These config keys were retired; no stale control/path may remain in WebUI JS.
-    for retired in ("first_pass_max_tokens", "self_evolution_prob"):
+    for retired in (
+        "first_pass_max_tokens",
+        "self_evolution_prob",
+        "archive_scan_interval_sec",
+        "dialogue_demos_enabled",
+        "stream_vision",
+        "push_highlights_to_day_stream",
+        "hot_hours",
+        "max_hot_recall",
+        "max_pointer_recall",
+        "max_core_highlights",
+        "submit_nickname",
+        "feedback_contact",
+    ):
         assert retired not in all_js, f"retired config field still referenced by frontend: {retired}"
 
 
@@ -188,5 +201,22 @@ def test_frontend_api_paths_are_all_present_in_route_snapshot():
         if not any(_route_matches(path, route_path) for route_path in api_routes):
             unmatched.append(raw)
     assert not unmatched, f"frontend calls retired/unknown API routes: {unmatched}"
-    for retired in ("/api/dsh/", "/api/onebot/attach/scan", "/api/onebot/attach/connect"):
+    for retired in (
+        "/api/dsh/",
+        "/api/onebot/attach/scan",
+        "/api/onebot/attach/connect",
+        "/api/backends/anchor",
+        "/api/plugins/stream_vision",
+        "/api/brain/day_stream",
+        "/api/brain/social_outcomes",
+    ):
         assert retired not in text, f"retired API route still referenced by frontend: {retired}"
+
+
+def test_brain_intention_select_matches_backend_enum():
+    text = (WEB / "js" / "pages" / "brain.js").read_text(encoding="utf-8")
+    block = re.search(r'<select id="int-kind"[^>]*>(.*?)</select>', text, re.S)
+    assert block, "brain.js must keep the #int-kind selector"
+    values = re.findall(r'<option value="([^"]+)"', block.group(1))
+    assert set(values) == set(INTENTION_KINDS)
+    assert len(values) == len(INTENTION_KINDS)

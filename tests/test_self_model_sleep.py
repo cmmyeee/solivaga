@@ -55,9 +55,20 @@ async def test_self_model_auto_bootstrap_filters_private_and_dsh(tmp_path):
     await db.connect()
     try:
         vault = MemoryVault(tmp_path / "mem")
+        # Historical file name/format consumed by the read-only migration facade.
+        traits_path = vault.root / "self" / "persona_traits.json"
+        traits_path.write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "self_understanding": ["我不是百科全书，是一个会和大家一起变熟的数字生命"],
+                    "interests": ["最近迷上了看复古电子游戏纪录片"],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
         pstore = PersonaEvolutionStore(vault)
-        pstore.evolve(action="add", category="self_understanding", trait="我不是百科全书，是一个会和大家一起变熟的数字生命", source="owner_webui")
-        pstore.evolve(action="add", category="interests", trait="最近迷上了看复古电子游戏纪录片", source="owner_webui")
 
         snotes = SelfNoteStore(db, vault)
         await snotes.add_note("群里聊起梗图时我更喜欢先顺着气氛接一句", source_stream="autonomy:self", trigger="昨晚群聊")

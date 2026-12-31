@@ -515,8 +515,8 @@ export async function renderBrain(root, ctx) {
             </div>
             <div class="form-grid" style="margin-top:10px">
               <label class="field"><span>平均活动间隔 (秒)</span><input id="auto-interval" type="number" value="${autoCfg.proactive_interval_sec ?? 420}" /></label>
-              <label class="field"><span>自主浏览倾向 (0~1)</span><input id="auto-exp-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.explore_prob ?? 0.5}" /></label>
-              <label class="field"><span>主动搭话倾向 (0~1)</span><input id="auto-chat-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.proactive_chat_prob ?? 0.45}" /></label>
+              <label class="field"><span>自主浏览倾向 (0~1；0=关闭该项)</span><input id="auto-exp-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.explore_prob ?? 0.5}" title="0 = 关闭该项，非零按比例抽签；双 0 仅保留安静反刍" /></label>
+              <label class="field"><span>主动搭话倾向 (0~1；0=关闭该项)</span><input id="auto-chat-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.proactive_chat_prob ?? 0.45}" title="0 = 关闭该项，非零按比例抽签；双 0 仅保留安静反刍" /></label>
             </div>
             <small class="muted" style="display:block;margin-top:8px">证据复盘由「复盘最近对话」或睡眠整合触发，不参与随机活动权重。</small>
             <small class="muted" style="display:block;margin-top:4px">可设置的思考强度在「模型与设置 → 模型与回复 → 模型分工与节奏」；日记压缩固定低档，人格/自我认知审校固定关闭、成长提案审校跟随模型默认。</small>
@@ -555,8 +555,9 @@ export async function renderBrain(root, ctx) {
                 </select>
                 <select id="int-kind" style="font-size:12px;padding:6px 9px">
                   <option value="explore">explore 探索</option>
-                  <option value="followup">followup 跟进</option>
-                  <option value="reflect">reflect 复盘</option>
+                  <option value="chat_followup">chat_followup 群聊跟进</option>
+                  <option value="reminder">reminder 定时提醒</option>
+                  <option value="evolution_idea">evolution_idea 自我想法（仅作便签参考，不自动转提案）</option>
                 </select>
               </div>
             </div>

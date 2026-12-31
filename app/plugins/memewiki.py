@@ -19,8 +19,6 @@ from . import safe_http
 from .registry import ToolContext, ToolRegistry, ToolSpec
 
 _BUNDLED_DB = Path(__file__).resolve().parent / "memewiki_assets" / "memes.db"
-_CNMEME_INTEGRATIONS_BASE = "https://cnmeme.wiki/api/v1/integrations"
-_CNMEME_PUBLIC_MEME_URL = "https://cnmeme.wiki/api/v1/public/memes/"
 _OFFICIAL_REPO = "thawline/dsh-memewiki"
 _OFFICIAL_REPO_URL = f"https://github.com/{_OFFICIAL_REPO}"
 _OFFICIAL_DB_SOURCES: tuple[tuple[str, dict[str, str]], ...] = (
@@ -131,35 +129,6 @@ def extract_teach_meme(text: str) -> str:
     return t
 
 
-def _html_to_markdown(html: str) -> str:
-    s = str(html or "")
-    s = re.sub(r"<h([1-6])[^>]*>([\s\S]*?)</h\1>", lambda m: "\n" + "#" * int(m.group(1)) + " " + re.sub(r"<[^>]+>", "", m.group(2)).strip() + "\n\n", s, flags=re.I)
-    s = re.sub(r"<li[^>]*>([\s\S]*?)</li>", lambda m: "- " + re.sub(r"<[^>]+>", "", m.group(1)).strip() + "\n", s, flags=re.I)
-    s = re.sub(r"<p[^>]*>([\s\S]*?)</p>", lambda m: re.sub(r"<[^>]+>", "", m.group(1)).strip() + "\n\n", s, flags=re.I)
-    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
-    s = re.sub(r"<[^>]+>", "", s)
-    for k, v in (("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&#39;", "'")):
-        s = s.replace(k, v)
-    return re.sub(r"\n{3,}", "\n\n", s).strip()
-
-
-def _append_section(body: str, section_name: str, addition: str) -> str:
-    heading = f"## {section_name}"
-    lines = str(body or "").splitlines()
-    start = next((i for i, ln in enumerate(lines) if ln.strip() == heading), -1)
-    if start == -1:
-        base = str(body or "").strip()
-        return ((base + "\n\n") if base else "") + f"{heading}\n\n{addition.strip()}\n"
-    end = len(lines)
-    for i in range(start + 1, len(lines)):
-        if re.match(r"^#{1,2}\s", lines[i]):
-            end = i
-            break
-    head_part = "\n".join(lines[:end]).rstrip()
-    tail_part = "\n".join(lines[end:]).lstrip()
-    return head_part + "\n\n" + addition.strip() + (("\n\n" + tail_part) if tail_part else "\n")
-
-
 class MemeWikiService:
     """Offline 6,792-entry meme/slang encyclopedia adapted from thawline/dsh-memewiki."""
 
@@ -168,7 +137,6 @@ class MemeWikiService:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "memes.db"
-        self.feedback_path = self.data_dir / "feedback.json"
         self._update_lock = asyncio.Lock()
 
     def _active_read_db(self) -> Path | None:
@@ -215,19 +183,13 @@ class MemeWikiService:
             finally:
                 conn.close()
         cfg = self.config.app.plugins.memewiki
-        fb = self._read_feedback()
-        cred = fb.get("credential") or {}
         return {
             "enabled": bool(cfg.enabled),
             "auto_prefetch": bool(cfg.auto_prefetch),
             "troll_override": bool(cfg.troll_override),
             "troll_level": int(cfg.troll_level),
-            "submit_nickname": cfg.submit_nickname,
             "total": total,
             "built_at": built_at,
-            "connected_feedback": bool(cred.get("token")),
-            "feedback_expires_at": str(cred.get("expires_at") or ""),
-            "submissions": (fb.get("submissions") or [])[:15],
             "official_repo": _OFFICIAL_REPO,
             "official_url": _OFFICIAL_REPO_URL,
         }
@@ -350,7 +312,7 @@ class MemeWikiService:
         if taught:
             return (
                 f"[梗百科·对方在给你讲梗] 对方刚说了「{_clip(taught, 55)}」。"
-                "先顺着他的说法接一句，别辩解别反驳，也可顺口问一句要不要帮他补进梗维基（同意了再调 feedback_meme_wiki）。"
+                "先顺着他的说法接一句，别辩解别反驳，把对方说的这个说法记住就行。"
             )
         query = extract_meme_query(latest_user_text)
         row = self.lookup(query) if query else None
@@ -613,109 +575,6 @@ class MemeWikiService:
             return {"ok": False, "error": f"写入本地词库失败：{str(exc)[:160]}"}
         finally:
             tmp.unlink(missing_ok=True)
-    def _read_feedback(self) -> dict[str, Any]:
-        if self.feedback_path.exists():
-            try:
-                data = json.loads(self.feedback_path.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    return data
-            except Exception:
-                pass
-        return {"credential": None, "submissions": [], "instance_id": ""}
-
-    def _write_feedback(self, data: dict[str, Any]) -> None:
-        self.feedback_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    async def claim_feedback_credential(self) -> dict[str, Any]:
-        cfg = self.config.app.plugins.memewiki
-        contact = str(cfg.feedback_contact or "").strip()
-        if not contact:
-            return {"ok": False, "error": "先填写联系方式（仅用于向 cnmeme.wiki 领凭证，不公开）"}
-        fb = self._read_feedback()
-        if not fb.get("instance_id"):
-            fb["instance_id"] = "sf-" + uuid.uuid4().hex[:8]
-        async with async_client(timeout=20.0, headers={"user-agent": "CNMemeWikiPlugin/1.0"}) as cli:
-            r = await cli.post(
-                f"{_CNMEME_INTEGRATIONS_BASE}/clients",
-                json={
-                    "platform": "dsh",
-                    "client_id": fb["instance_id"],
-                    "name": (cfg.submit_nickname or "SoulFlow").strip()[:40] or "SoulFlow",
-                    "contact": contact[:200],
-                    "plugin_name": "dsh-memewiki",
-                    "plugin_version": "0.1.20",
-                    "homepage": "https://github.com/thawline/dsh-memewiki",
-                },
-            )
-        if r.status_code != 201:
-            return {"ok": False, "error": f"领凭证失败 HTTP {r.status_code}"}
-        data = r.json()
-        fb["credential"] = {
-            "token": data.get("token", ""),
-            "client_id": data.get("client_id", fb["instance_id"]),
-            "expires_at": data.get("expires_at", ""),
-            "claimed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        self._write_feedback(fb)
-        return {"ok": True, "expires_at": fb["credential"]["expires_at"]}
-
-    async def submit_feedback(
-        self,
-        *,
-        title: str,
-        addition: str,
-        reason: str,
-        section: str = "用法",
-    ) -> dict[str, Any]:
-        fb = self._read_feedback()
-        cred = fb.get("credential") or {}
-        if not cred.get("token"):
-            return {"ok": False, "error": "还没连接梗维基（可先在插件页填联系方式领凭证）"}
-        row = self.get_entry(title.strip())
-        if not row:
-            return {"ok": False, "error": f"词库里没有「{title}」（标题要精确匹配）"}
-        slug = str(row.get("slug") or "").strip()
-        if not slug:
-            return {"ok": False, "error": "该词条缺少 slug，暂不支持在线提交"}
-        async with async_client(timeout=20.0, headers={"user-agent": "CNMemeWikiPlugin/1.0"}) as cli:
-            orig_resp = await cli.get(f"{_CNMEME_PUBLIC_MEME_URL}{slug}")
-            if orig_resp.status_code != 200:
-                return {"ok": False, "error": "拉不到梗维基原文，无法追加"}
-            orig_data = orig_resp.json()
-            item = orig_data.get("item") if isinstance(orig_data, dict) and isinstance(orig_data.get("item"), dict) else orig_data
-            orig_md = _html_to_markdown(str((item or {}).get("content_html") or ""))
-            new_md = _append_section(orig_md, section.strip() or "用法", addition.strip())[:20000]
-            sub_resp = await cli.post(
-                f"{_CNMEME_INTEGRATIONS_BASE}/entry-requests",
-                headers={
-                    "authorization": f"Bearer {cred['token']}",
-                    "idempotency-key": f"sf-{int(time.time()*1000)}-{uuid.uuid4().hex[:6]}",
-                },
-                json={
-                    "kind": "edit",
-                    "entry_slug": slug,
-                    "changes": {"content_md": new_md},
-                    "reason": reason.strip()[:2000],
-                },
-            )
-        if sub_resp.status_code != 202:
-            if sub_resp.status_code == 401:
-                fb["credential"] = None
-                self._write_feedback(fb)
-                return {"ok": False, "error": "凭证已过期，需要重新连接梗维基"}
-            return {"ok": False, "error": f"提交失败 HTTP {sub_resp.status_code}"}
-        res_data = sub_resp.json()
-        rec = {
-            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "title": title.strip(),
-            "request_id": res_data.get("request_id", ""),
-            "status": res_data.get("status", "queued"),
-        }
-        fb["submissions"] = [rec, *(fb.get("submissions") or [])][:50]
-        self._write_feedback(fb)
-        return {"ok": True, **rec}
-
-
 def register_memewiki_tools(
     registry: ToolRegistry,
     *,
@@ -746,15 +605,6 @@ def register_memewiki_tools(
             "entry": service.format_entry_compact(row, from_prefetch=False),
         }
 
-    async def handle_feedback_meme_wiki(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-        title = str(args.get("title") or "").strip()
-        addition = str(args.get("addition") or "").strip()
-        reason = str(args.get("reason") or "").strip()
-        section = str(args.get("section") or "用法").strip() or "用法"
-        if not title or not addition or not reason:
-            return {"ok": False, "error": "title / addition / reason 都不能为空"}
-        return await service.submit_feedback(title=title, addition=addition, reason=reason, section=section)
-
     registry.register(
         ToolSpec(
             name="search_meme_wiki",
@@ -770,26 +620,5 @@ def register_memewiki_tools(
             autonomy_deferred=True,
             read_only=True,
             public_safe=True,
-        )
-    )
-    registry.register(
-        ToolSpec(
-            name="feedback_meme_wiki",
-            description="仅在对方明确同意后，向梗维基补充词条说明。",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string"},
-                    "addition": {"type": "string"},
-                    "reason": {"type": "string"},
-                    "section": {"type": "string"},
-                },
-                "required": ["title", "addition", "reason"],
-            },
-            handler=handle_feedback_meme_wiki,
-            category="memewiki",
-            is_enabled=_enabled,
-            context_filter=lambda c: c.chat_type != "group",
-            deferred=True,
         )
     )

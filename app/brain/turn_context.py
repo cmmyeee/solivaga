@@ -10,7 +10,7 @@ from .prompt_types import TurnPromptInput
 from .global_glance import build_global_recent_notes
 from .quote_resolver import _fallback_resolve_quotes, extend_quote_map_with_nested
 from .thread_graph import extract_quote_ids
-from .social_outcome import looks_like_bot_template_message
+from app.memory.bot_aliases import looks_like_bot_template_message
 
 
 def planner_effective_vision(owner: Any) -> bool:

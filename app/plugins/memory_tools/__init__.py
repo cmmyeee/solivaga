@@ -18,7 +18,6 @@ from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
 from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault, VaultSecurityError
-from app.schemas import VisibilityScope
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
 
 from .common import (
@@ -262,7 +261,7 @@ def register_memory_tools(
             parameters={
                 "type": "object",
                 "properties": {
-                    "target_type": {"type": "string", "description": "memory|hot_episode|pointer|self_note|expression"},
+                    "target_type": {"type": "string", "description": "memory|self_note|expression"},
                     "action": {"type": "string", "description": "replace|delete"},
                     "target_id": {"type": "string"},
                     "match_query": {"type": "string"},
@@ -301,16 +300,13 @@ def register_memory_tools(
     registry.register(
         ToolSpec(
             name="memory_forget",
-            description="清理过期或错误记忆（传对应 ID 或 ref）。",
+            description="清理过期或错误记忆（传对应 ID）。",
             parameters={
                 "type": "object",
                 "properties": {
                     "memory_id": {"type": "string"},
-                    "pointer_id": {"type": "string"},
-                    "episode_id": {"type": "string"},
                     "note_id": {"type": "string"},
                     "pattern_id": {"type": "string"},
-                    "ref": {"type": "string"},
                 },
             },
             handler=handle_memory_forget,

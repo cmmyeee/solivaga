@@ -52,7 +52,7 @@ def test_node_version_and_uin_validators():
 
 def test_config_engine_mode_and_napuketto_masking(tmp_path: Path):
     cm = ConfigManager(tmp_path)
-    assert cm.app.onebot.engine_mode == "anchor"  # backward-compatible default
+    assert cm.app.onebot.engine_mode == "napuketto"
 
     cfg = cm.app.model_copy(deep=True)
     cfg.onebot.engine_mode = "napuketto"
@@ -70,10 +70,10 @@ def test_config_engine_mode_and_napuketto_masking(tmp_path: Path):
     assert npk_m["qq_uin"] == mask_account("2000123456")
     assert "2000123456" not in json.dumps(masked)
 
-    # Unknown engine_mode normalizes safely to anchor
+    # 历史 anchor 或未知值静默归一为 napuketto
     bad = cm.app.model_dump()
     bad["onebot"]["engine_mode"] = "unknown_mode"
-    assert ConfigManager(tmp_path).app.model_validate(bad).onebot.engine_mode == "anchor"
+    assert ConfigManager(tmp_path).app.model_validate(bad).onebot.engine_mode == "napuketto"
 
 
 def test_napuketto_render_toml_and_ensure_config(tmp_path: Path):
@@ -294,7 +294,7 @@ async def test_3mode_qq_engine_api_and_masked_put(tmp_path: Path):
             assert rt.active_qq_engine_mode() == "external"
             assert rt.active_qq_engine() is None
     finally:
-        await rt.stop(stop_anchor=False)
+        await rt.stop()
 
 
 async def test_qq_adapter_meme_gif_uses_base64_for_napuketto_and_external(tmp_path: Path):
@@ -309,7 +309,7 @@ async def test_qq_adapter_meme_gif_uses_base64_for_napuketto_and_external(tmp_pa
     rt.qq_adapter.request = fake_request  # type: ignore[method-assign]
     gif_bytes = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
 
-    # In napuketto mode: GIF goes as base64:// directly (no Anchor file://D:/ hack)
+    # In napuketto mode: GIF goes as base64:// directly.
     rt.config.app.onebot.engine_mode = "napuketto"
     r1 = await rt.qq_adapter.send_meme("qq:group:1001", gif_bytes, mime="image/gif")
     assert r1.ok is True
@@ -328,7 +328,7 @@ async def test_qq_adapter_meme_gif_uses_base64_for_napuketto_and_external(tmp_pa
     assert rt.qq_adapter._is_allowed_local_media_path(npk_img, {".png"}, 1024 * 1024) is True
 
 
-def test_build_beta_anchor_free_public_modes(tmp_path: Path):
+def test_build_beta_public_modes(tmp_path: Path):
     from scripts.build_beta import build_beta
 
     # Build synthetic runtime + exe + napuketto fixtures
@@ -342,7 +342,7 @@ def test_build_beta_anchor_free_public_modes(tmp_path: Path):
     (fake_runtime / "python" / "python.exe").write_bytes(b"MZ")
     (fake_runtime / "runtime_version.txt").write_text("3.12.10\n", encoding="utf-8")
 
-    # 1) External mode (default public mode): 0 anchor, 0 napuketto
+    # 1) External mode: no bundled QQ engine
     out_ext = tmp_path / "out_ext"
     rep_ext = build_beta(
         version="1.2.12",
@@ -352,10 +352,8 @@ def test_build_beta_anchor_free_public_modes(tmp_path: Path):
         exe=fake_exe,
     )
     assert rep_ext["engine"] == "external"
-    assert rep_ext["bundled_anchor"] is False
     assert rep_ext["bundled_napuketto"] is False
     stage_ext = Path(rep_ext["stage_dir"])
-    assert not (stage_ext / "user_data" / "anchor").exists()
     app_ext = yaml.safe_load((stage_ext / "user_data" / "config" / "app.yaml").read_text(encoding="utf-8"))
     assert app_ext["onebot"]["engine_mode"] == "external"
     assert "纯协议解耦公开版" in (stage_ext / "README_BETA.txt").read_text(encoding="utf-8")
@@ -381,11 +379,9 @@ def test_build_beta_anchor_free_public_modes(tmp_path: Path):
         exe=fake_exe,
     )
     assert rep_npk["engine"] == "napuketto"
-    assert rep_npk["bundled_anchor"] is False
     assert rep_npk["bundled_napuketto"] is True
     assert rep_npk["bundled_node"] is True
     stage_npk = Path(rep_npk["stage_dir"])
-    assert not (stage_npk / "user_data" / "anchor").exists()
     assert (stage_npk / "user_data" / "napuketto" / "node_modules" / "@napuketto" / "cli" / "dist" / "index.mjs").is_file()
     assert not (stage_npk / "user_data" / "napuketto" / "napuketto.toml").exists()
     assert not (stage_npk / "user_data" / "napuketto" / "data" / "secret.db").exists()
@@ -446,7 +442,7 @@ def test_qq_channel_adapter_health_reads_online_flag(tmp_path: Path):
 
     cfg = ConfigManager(tmp_path)
     cfg.app.onebot.enabled = True
-    cfg.app.onebot.engine_mode = "anchor"
+    cfg.app.onebot.engine_mode = "napuketto"
     cfg.app.onebot.connection_mode = "forward"
     cfg.app.onebot.account_id = "2000123456"
 
@@ -856,7 +852,7 @@ async def test_napuketto_qq_update_background_job_and_route(tmp_path: Path, monk
             assert rt.config.app.plugins.napuketto.use_managed_qq is True
             assert seen_cmds and seen_cmds[-1][-2:] == ["qq", "update"]
     finally:
-        await rt.stop(stop_anchor=False)
+        await rt.stop()
 
 
 def test_napuketto_native_media_patch_and_kernel_reply_patch(tmp_path: Path):
@@ -1064,7 +1060,7 @@ async def test_napuketto_ephemeral_msg_id_isolation_and_inbound_quote_image(tmp_
 
         adapter.on_event = orig_on_event
     finally:
-        await rt.stop(stop_anchor=False)
+        await rt.stop()
 
 
 async def test_onebot_history_normalizes_newest_first_napuketto_order(tmp_path: Path):

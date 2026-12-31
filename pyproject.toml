@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "solivaga"
 version = "1.2.28"
-description = "Single-ego multi-platform living AI agent with layered SQLite memory, PR-gated self-growth, Plugin SDK v2, MCP, and decoupled OneBot v11 / Web / Bilibili channels."
+description = "Single-ego multi-platform AI agent & Windows desktop app with Memory V3 hybrid vector/FTS5 recall, 6-surface privacy policy, evidence-backed self-growth, Plugin SDK v2.1, MCP, and OneBot v11 / Bilibili / Web channels."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"

@@ -61,7 +61,7 @@ _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
 _SAFE_CHANNEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
 _SAFE_PANEL_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
 _SAFE_ROUTE_METHODS = frozenset({"GET", "POST", "PUT", "DELETE"})
-_SAFE_FIELD_TYPES = frozenset({"text", "number", "textarea", "checkbox", "select"})
+_SAFE_FIELD_TYPES = frozenset({"text", "number", "textarea", "checkbox", "select", "checklist"})
 _RESERVED_IDS = {
     "vision",
     "memory",
@@ -337,21 +337,30 @@ class PluginAPI:
             ftype = str(raw_f.get("type") or "text").strip().lower()
             if ftype not in _SAFE_FIELD_TYPES:
                 ftype = "text"
+            default_val = raw_f.get(
+                "default",
+                [] if ftype == "checklist" else (False if ftype == "checkbox" else ""),
+            )
+            if ftype == "checklist":
+                default_val = [str(x)[:120] for x in (default_val if isinstance(default_val, list) else []) if str(x).strip()]
             item: dict[str, Any] = {
                 "key": fkey,
                 "label": str(raw_f.get("label") or fkey)[:60],
                 "type": ftype,
                 "placeholder": str(raw_f.get("placeholder") or "")[:120],
-                "default": raw_f.get("default", "" if ftype != "checkbox" else False),
+                "default": default_val,
             }
-            if ftype == "select" and isinstance(raw_f.get("options"), list):
+            if ftype in ("select", "checklist") and isinstance(raw_f.get("options"), list):
                 item["options"] = [
                     {
-                        "value": str(o.get("value") if isinstance(o, dict) else o)[:80],
-                        "label": str(o.get("label") if isinstance(o, dict) else o)[:80],
+                        "value": str(o.get("value") if isinstance(o, dict) else o)[:120],
+                        "label": str(o.get("label") if isinstance(o, dict) else o)[:120],
                     }
-                    for o in raw_f["options"][:30]
+                    for o in raw_f["options"][:60]
                 ]
+            raw_of = str(raw_f.get("options_from") or "").strip()
+            if ftype in ("select", "checklist") and raw_of and re.fullmatch(r"[a-zA-Z0-9_.-]{1,48}", raw_of):
+                item["options_from"] = raw_of
             clean_fields.append(item)
 
         panel_def = {
@@ -590,6 +599,7 @@ class PluginAPI:
         chat_type: str = "",
         msg_id: str = "",
         summary: str = "",
+        media_kind: str = "",
     ) -> str:
         """Validate an image and save it into the runtime's existing stream-scoped cache."""
         target_stream = str(stream_id or "").strip()
@@ -598,6 +608,9 @@ class PluginAPI:
         raw = bytes(raw_bytes)
         if not raw or len(raw) > 8 * 1024 * 1024:
             return ""
+        safe_kind = str(media_kind or "").strip().lower()
+        if safe_kind not in ("", "image", "gif", "video"):
+            safe_kind = ""
         cache = self._manager.image_cache
         if cache is None:
             return ""
@@ -627,6 +640,7 @@ class PluginAPI:
                 chat_type=str(chat_type or ""),
                 msg_id=str(msg_id or ""),
                 summary=str(summary or ""),
+                media_kind=safe_kind,
             )
             return str(rec.image_id) if rec is not None else ""
         except Exception as exc:

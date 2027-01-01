@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from app.brain.prompt_overrides import DEFAULT_BILIBILI_VIDEO_SUMMARY
 from app.config import ConfigManager
 from app.plugins.registry import ToolContext
 from app.plugins.url_safety import is_public_http_url
@@ -1374,7 +1375,11 @@ def build_bilibili_read_service(
                                     [
                                         {
                                             "role": "system",
-                                            "content": "请把下面 B 站视频的字幕、AI大纲和热评整理成 120~240 字的客观要点备忘，突出正片核心内容、关键结论和评论区真实风向/热梗，绝不编造没出现的内容。",
+                                            "content": (
+                                                config.get_prompt("bilibili_video_summary", DEFAULT_BILIBILI_VIDEO_SUMMARY)
+                                                if hasattr(config, "get_prompt")
+                                                else DEFAULT_BILIBILI_VIDEO_SUMMARY
+                                            ),
                                         },
                                         {"role": "user", "content": raw_bundle[:6000] + q_part},
                                     ],

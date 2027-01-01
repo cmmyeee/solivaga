@@ -335,11 +335,24 @@ def register_config_models_routes(ctx: RouterContext) -> None:
                 persona_text=runtime.config.read_core_persona_text(),
             )
         ]
+        # 完整拼接透视：直接复用真实组装函数，与线上 messages[0] 字节一致（零新增路由）。
+        try:
+            from app.brain.prompt_static import inspect_assembled_system_prompts
+
+            assembled = inspect_assembled_system_prompts(
+                runtime.config,
+                self_model=getattr(runtime, "self_model", None),
+                self_timeline=getattr(runtime, "self_timeline", None),
+                meme_vault=getattr(runtime, "meme_vault", None),
+            )
+        except Exception as exc:  # 透视失败不该拖垮提示词编辑页
+            assembled = {"assemblies": [], "runtime_nudges": [], "error": type(exc).__name__}
         return {
             "ok": True,
             "path": str(runtime.config.prompts_path),
             "overridden_count": sum(1 for it in items if it.get("overridden")),
             "items": items,
+            "assembled": assembled,
         }
 
     @app.put("/api/config/prompts/{prompt_key}")

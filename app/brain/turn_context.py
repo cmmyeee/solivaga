@@ -36,6 +36,40 @@ def planner_effective_vision(owner: Any) -> bool:
         return True
 
 
+def compose_channel_style_hint(
+    platform: str,
+    ch_caps: Any,
+    base_hint: str,
+    *,
+    supports_react: bool,
+) -> str:
+    """Append capability-derived bans to the channel's own style hint.
+
+    Platform/plugin text is capability-gated, so a text-only external channel never
+    inherits QQ-only markers or a stock sticker list. A fully capable QQ window with no
+    custom hint yields an empty string (no prompt bloat / no prefix drift).
+    """
+    plat = str(platform or "").strip().lower()
+    banned: list[str] = []
+    if ch_caps is not None and not ch_caps.supports_meme:
+        banned.append("[meme:...]")
+    if plat != "qq":
+        banned.append("[QQ表情:...]")
+    if not supports_react:
+        banned.append("[react:...]")
+    parts: list[str] = []
+    base = str(base_hint or "").strip().rstrip("。；;")
+    if base:
+        parts.append(base)
+    if ch_caps is not None and not ch_caps.supports_meme and not ch_caps.supports_image_out and banned:
+        parts.append(f"当前通道仅支持纯文本回复，严禁输出 {'、'.join(banned)}")
+    elif banned and (plat != "qq" or (ch_caps is not None and not ch_caps.supports_meme)):
+        parts.append(f"当前通道不支持 {'、'.join(banned)}，禁止输出")
+    if ch_caps is not None and not ch_caps.supports_multi_bubble:
+        parts.append("只输出单条合并文本，不要拆多行气泡")
+    return "；".join(parts) + ("。" if parts else "")
+
+
 @dataclass(slots=True)
 class TurnPrep:
     stream: Any
@@ -278,15 +312,38 @@ class TurnContextMixin:
             and self.config.app.plugins.memes.enabled
         ):
             try:
-                sticker_hint = str(
-                    self.meme_vault.list_sticker_hints(
-                        limit=12,
-                        with_ids=True,
-                        query_text=query_text,
-                        mood_label=str(getattr(self.self_core.state, "mood_label", "") or ""),
+                _mood = str(getattr(self.self_core.state, "mood_label", "") or "")
+                # 去重：system 前缀的 KV-locked 常驻清单里已有的表情，不再重复塞进 <context>。
+                # 只在确实拿到非空常驻清单时收紧为「最多 4 个贴合当前话题的新表情」；
+                # 拿不到（测试桩只 mock 了 list_sticker_hints）则保持既有行为。
+                _palette_ids: set[str] = set()
+                _palette_fn = getattr(self.meme_vault, "palette_meme_ids", None)
+                if callable(_palette_fn):
+                    try:
+                        _palette_ids = set(_palette_fn(limit=12) or ())
+                    except Exception:
+                        _palette_ids = set()
+                if _palette_ids:
+                    sticker_hint = str(
+                        self.meme_vault.list_sticker_hints(
+                            limit=4,
+                            with_ids=True,
+                            query_text=query_text,
+                            mood_label=_mood,
+                            exclude_ids=_palette_ids,
+                        )
+                        or ""
                     )
-                    or ""
-                )
+                else:
+                    sticker_hint = str(
+                        self.meme_vault.list_sticker_hints(
+                            limit=12,
+                            with_ids=True,
+                            query_text=query_text,
+                            mood_label=_mood,
+                        )
+                        or ""
+                    )
             except Exception as exc:
                 self._log("debug", f"_gather_turn_hints 降级：{type(exc).__name__}")
                 sticker_hint = ""
@@ -329,7 +386,10 @@ class TurnContextMixin:
             p.person_id
             for p in recall_bundle.persons
             if getattr(p, "relationship", "") == "bot"
-            or str(getattr(p, "platform_uid", "") or "") in set(self.config.app.onebot.bot_ids)
+            or (
+                str(getattr(p, "platform", "") or "").lower() == "qq"
+                and str(getattr(p, "platform_uid", "") or "") in set(self.config.app.onebot.bot_ids)
+            )
         }
         if stream.chat_type == "group" and recent:
             for _m in recent[-24:]:
@@ -559,7 +619,16 @@ class TurnContextMixin:
                 ),
                 planner_supports_vision=planner_mm_vision,
                 is_owner_context=bool(direct_is_owner or stream.chat_type == "web" or stream.platform == "web"),
-                channel_style_hint=str(getattr(ch_profile, "style_hint", "") or ""),
+                channel_style_hint=compose_channel_style_hint(
+                    stream.platform,
+                    ch_caps,
+                    str(getattr(ch_profile, "style_hint", "") or ""),
+                    supports_react=(stream.platform in (getattr(self, "react_handlers", None) or {})),
+                ),
+                channel_label=(
+                    self.channel_manager.label_for(stream.platform) if self.channel_manager is not None else ""
+                ),
+                include_meme_palette=(True if ch_caps is None else bool(ch_caps.supports_meme)),
                 thread_context=thread_context or None,
                 skill_index=skill_index,
             )

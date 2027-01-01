@@ -6,6 +6,11 @@ import time
 from datetime import datetime
 from typing import Any
 
+from app.brain.prompt_overrides import (
+    DEFAULT_REFLECTION_INTERACT,
+    DEFAULT_REFLECTION_SLEEP_PRIVATE,
+    DEFAULT_REFLECTION_SLEEP_PUBLIC,
+)
 from app.brain.self_model import filter_private_self_deltas
 from app.llm.gateway import extract_json_object
 from app.llm.router import llm_stage
@@ -53,6 +58,16 @@ class SelfReflectionEngine:
                 self.on_log("info", "reflection", message)
             except Exception:
                 pass
+
+    def _prompt(self, key: str, default: str) -> str:
+        """读取可热改的系统提示词（未覆盖时返回 DEFAULT_* 原字节）。"""
+        cfg = getattr(self, "config", None)
+        if cfg is not None and hasattr(cfg, "get_prompt"):
+            try:
+                return str(cfg.get_prompt(key, default) or default)
+            except Exception:
+                pass
+        return default
 
     async def _recent_review_turns(
         self, *, limit: int = 4, scope: str = "public", consumer: str = "review_once"
@@ -252,20 +267,7 @@ class SelfReflectionEngine:
         messages = [
             {
                 "role": "system",
-                "content": (
-                    "你在复盘真实的自己与人互动后的结果，不是在写成长鸡汤。只依据给出的原始消息和回执，"
-                    "分清我的话与别人的话；对方的反话、调侃和沉默都不能自动当作好评。"
-                    "没有足够证据就 action=silent，不必为了成长硬写。"
-                    "若确有稳定新认识，用 remember(pool=self_note, trigger=具体事件, evidence_msg_ids=真实消息号) 新增或修正；"
-                    "旧结论不再准确时用 self_note_add(action=update) 改它，不再成立可 delete。"
-                    "若需要下一次互动验证，用 remember(pool=intention) 时不能写进 autonomy 窗口，"
-                    "应使用 intention_manage(action=add,target_stream_id=正在复盘的窗口)。"
-                    "不要修改核心人格，不要把一次反应当长期性格，不要把外部资讯当亲身经历。"
-                    "最终只输出 JSON：{\"thought\":\"证据说明了什么\",\"action\":\"silent\","
-                    "\"reflection\":{\"verdict\":\"supported|revised|refuted|insufficient\","
-                    "\"evidence_msg_ids\":[],\"next_experiment\":\"\"}}。"
-                    "若调用过工具仍需 action=silent：复盘不是找人发言的回合。"
-                ),
+                "content": self._prompt("reflection_interact", DEFAULT_REFLECTION_INTERACT),
             },
             {
                 "role": "user",
@@ -397,24 +399,7 @@ class SelfReflectionEngine:
             )
         )
 
-        system_prompt = (
-            "你是睡眠期自我模型编纂者（Sleep-Time Self-Model Curator）。\n"
-            "只基于跨天多次出现的真实互动与兴趣变化，用极简 Delta 维护一份活人感的「活体自我 SELF.md」（总预算 ≤350 字、活跃信念 ≤8 条，宁缺毋滥）。\n\n"
-            "严格原则：\n"
-            "1. **说话方式归核心人设管，严禁写进 SELF.md**：禁止任何回话规矩、说话技巧、客服检讨、心理剖析、鸡汤口号、或把单次偶发聊天/刷到一篇论文硬升格成人生信条。\n"
-            "2. **只演化两个真正会随时间变化的栏目**（已锁定章节严禁改动；不要往 `voice_awareness` 或 `social_resonance` 新增条目）：\n"
-            "   - `interests_and_life`：最近真正在追、迷上或看腻的具体东西（具体作品/梗/游戏/兴趣，用大白话短句写，不要泛泛写“爱看硬核科普”）\n"
-            "   - `identity`：跨天多次印证的真实小脾气、个人立场或具体习惯（平实大白话，一句 ≤35 字）\n"
-            "3. **主动新陈代谢**：旧兴趣淡了或不再提就用 `retire` 淘汰，相近条目用 `revise` 合并，绝不堆叠膨胀。\n"
-            "4. 严禁泄露任何私聊隐私内容（不写谁私下说过什么）。\n"
-            "5. 没有足够跨天新证据时，`deltas` 直接输出 `[]`（0 改动比凑字好）；无需输出 `synthesis_sections` 全段改写，让 SELF.md 直接由精简信念生成。\n"
-            "只输出单个 JSON 对象：\n"
-            "{\n"
-            '  "thought": "简述有无跨天新变化或需要淘汰的旧条目",\n'
-            '  "deltas": [{"op":"add|reinforce|revise|retire","belief_id":"旧ID(仅reinforce/revise/retire填)","section":"identity|interests_and_life","statement":"<=35字大白话第一人称","trigger":"简短起因","evidence_msg_ids":["msg_id"]}],\n'
-            '  "retire_note_ids": ["已过时或被吸收的 self_note id（可选）"]\n'
-            "}"
-        )
+        system_prompt = self._prompt("reflection_sleep_public", DEFAULT_REFLECTION_SLEEP_PUBLIC)
 
         user_prompt = (
             f"【不可变核心主干（只读参考）】\n{core_persona or '（默认）'}\n\n"
@@ -610,16 +595,7 @@ class SelfReflectionEngine:
             for b in ((self.self_model.state_dict().get("beliefs") or []) if hasattr(self.self_model, "state_dict") else [])
         ) or "（暂无）"
         material = await self._render_review_material(turns, [], private_mode=True)
-        system_prompt = (
-            "你在复盘自己与某人的私聊，目的只有一件事：仅在确有稳定、真实、非偶发的新自我体会时，提炼最多 1 条第一人称自我认知。\n"
-            "硬约束：\n"
-            "1. 不得出现对方说过的话、引号引文、转述「他说……」；\n"
-            "2. 不得出现任何人的姓名、称呼、身份、住址、工作、家庭、健康等私人信息；\n"
-            "3. 严禁写成心理测评或行为分析报告体（例如「我遇到表达可能被误解时会补充字面解释、把歧义收窄」「话题较真时我会主动收束」「我容易用夸张拟人化比喻评论图片」），也不写客服 SOP；\n"
-            "4. 必须与已有自我模型不重复，且是能长期成立的自然第一人称感受（如「别人跟我倾诉时我容易急着给建议」）；\n"
-            "5. 只允许 section=identity，op 只用 add，每次最多 1 条；严禁写任何说话规矩或回复技巧；没有真正跨天成立的新发现就输出空数组 deltas: []，宁缺毋滥。\n"
-            "只输出 JSON：{\"thought\": \"...\", \"deltas\": [{\"op\": \"add\", \"section\": \"identity\", \"statement\": \"<=35字大白话第一人称感受\", \"trigger\": \"简短场景（不能写对方隐私）\"}]}"
-        )
+        system_prompt = self._prompt("reflection_sleep_private", DEFAULT_REFLECTION_SLEEP_PRIVATE)
         try:
             with llm_stage("autonomy"):
                 resp = await self.router.complete(

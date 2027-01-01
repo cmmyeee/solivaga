@@ -169,7 +169,8 @@ def test_planner_target_own_image_is_attached(tmp_path):
     urls = [p["image_url"]["url"] for p in user if p.get("type") == "image_url"]
     assert len(urls) == 1
     assert "焦点类型" not in str(user[0])
-    assert any(f"[附图 #{ids[0]}" in str(p.get("text") or "") for p in user if p.get("type") == "text")
+    # 新口径：图片原位内联，锚点是极简中性 [#img_xxx]（不再有「附图 · 高清原图已附…」大喇叭文案）
+    assert any(f"[#{ids[0]}]" in str(p.get("text") or "") for p in user if p.get("type") == "text")
 
 
 def test_explicit_text_quote_does_not_pull_old_sticker_across_turns(tmp_path):

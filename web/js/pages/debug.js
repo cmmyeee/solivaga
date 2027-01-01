@@ -2,7 +2,8 @@ import { esc, renderInlineMarkdown } from "../../md.js";
 import { $, api, cacheHitStats, fmtTime, toast } from "../api.js";
 import { EFFORT_LABELS, ROLE_META, STAGE_LABELS, state, triggerLabel } from "../state.js";
 import { renderLogs } from "./logs.js";
-import { renderPrompts } from "./prompts.js?v=164";
+import { openTurnInspectModal } from "../flow_viewer.js?v=171";
+import { renderPrompts } from "./prompts.js?v=171";
 
 // =========================================================================
 // UNIFIED MANUAL DEBUG TRIGGERS (Exposed in both #debug/live & ⚡ Drawer)
@@ -231,7 +232,14 @@ export async function renderDebugDrawer(container, ctx) {
   });
   container.querySelectorAll("[data-drawer-jump-turn]").forEach((btn) => {
     btn.onclick = () => {
-      state.activeFlowTurnId = btn.dataset.drawerJumpTurn;
+      const tid = btn.dataset.drawerJumpTurn;
+      const turn = recentTurns.find((t) => String(t.turn_id) === String(tid));
+      // 抽屉里只拿到 limit=20 的切片：弹窗会按 turn_id 静默补全步骤。
+      if (turn) {
+        openTurnInspectModal(turn, ctx);
+        return;
+      }
+      state.activeFlowTurnId = tid;
       ctx.closeDebugDrawer();
       ctx.navigate("debug", "flow");
     };

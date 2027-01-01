@@ -77,6 +77,7 @@ def _cm(tmp_path: Path) -> ConfigManager:
     cm.app.onebot.allowed_private_users = []
     cm.app.onebot.profile_lookup_mode = "confirm"
     cm.app.persona.name = "测试机器人"
+    cm.app.guard.quiet_hours_enabled = False
     return cm
 
 

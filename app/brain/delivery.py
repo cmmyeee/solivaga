@@ -37,6 +37,26 @@ def _strip_ai_corner_brackets(text: str) -> str:
 
 
 
+_NON_QQ_FACE_RE = re.compile(r"\[QQ表情(?::[^\[\]]{1,16}|#\d{1,4})\]")
+_STRAY_REACT_RE = re.compile(r"[\[【]react\s*[:：][^\]】\n]{1,32}[\]】]", re.IGNORECASE)
+
+
+def _clean_outbound_text(text: str, *, platform: str, allow_react: bool = False) -> str:
+    """Last-mile protocol cleanup for non-QQ channels and react-less windows.
+
+    QQ keeps `[QQ表情:...]` / `[QQ表情#123]` intact so OneBot can turn them into native
+    face segments; a platform with a registered react handler keeps `[react:...]`.
+    """
+    s = str(text or "")
+    if platform != "web":
+        s = _strip_ai_corner_brackets(s)
+    if platform != "qq":
+        s = _NON_QQ_FACE_RE.sub("", s)
+    if not allow_react:
+        s = _STRAY_REACT_RE.sub("", s)
+    return re.sub(r"[ \t]{2,}", " ", s).strip()
+
+
 @dataclass(slots=True)
 class DeliveryContext:
     """Explicit dependency + shared-state view handed to the delivery service."""
@@ -96,6 +116,62 @@ class DeliveryContext:
         return ev
 
 
+async def _resolve_plan_mention(
+    dctx,
+    *,
+    stream: Any,
+    stream_id: str,
+    plan: SpeechPlan,
+    recent: list[dict[str, Any]],
+) -> tuple[str, str]:
+    """解析群里要 @ 的成员：跨平台稳定 UID + 当前群名片称呼。
+
+    仅允许 @ 本群已知成员（近期在本群出现过或当前对话对象），防止借 bot 骚扰群外第三人。
+    仅 QQ 保留纯数字 UID 约束；其他平台允许非数字稳定 UID（如 wxid）。解析失败返回 ("", "")。
+    """
+    pid = str(getattr(plan, "mention_person_id", "") or "").strip()
+    if stream.chat_type != "group" or not pid:
+        return "", ""
+    mp = await dctx.persons.get(pid)
+    if mp is None:
+        return "", ""
+    resolver = getattr(dctx.persons, "resolve_platform_uid", None)
+    if callable(resolver):
+        uid = str(await resolver(mp.person_id, stream.platform) or "").strip()
+    elif mp.platform == stream.platform:
+        uid = str(mp.platform_uid or "").strip()
+    else:
+        uid = ""
+    if not uid:
+        return "", ""
+    if stream.platform == "qq" and not uid.isdigit():
+        return "", ""
+    in_this_group = any(str(m.get("person_id") or "") == mp.person_id for m in (recent or []))
+    if not in_this_group:
+        s_db = getattr(dctx.streams, "db", None)
+        if s_db is not None:
+            try:
+                seen_row = await s_db.fetchone(
+                    "SELECT 1 AS ok FROM raw_messages WHERE stream_id = ? AND person_id = ? LIMIT 1",
+                    (stream_id, mp.person_id),
+                )
+                in_this_group = bool(seen_row)
+            except Exception as exc:
+                dctx._log("debug", f"@成员群内验证查询失败：{type(exc).__name__}")
+                in_this_group = False
+    if not in_this_group:
+        return "", ""
+    label = ""
+    display_for_stream = getattr(mp, "display_name_for_stream", None)
+    if callable(display_for_stream):
+        try:
+            label = str(display_for_stream(stream_id) or "").strip()
+        except Exception:
+            label = ""
+    label = label or str(getattr(mp, "display_name", "") or "").strip()
+    return uid, label
+
+
 
 async def deliver_plans(
     dctx,
@@ -132,6 +208,7 @@ async def deliver_plans(
         return [], f"missing_send_handler:{stream.platform}"
 
     ch_caps = ch_adapter.capabilities if ch_adapter is not None else None
+    has_react_handler = bool((getattr(dctx, "react_handlers", None) or {}).get(stream.platform))
     active_state = self_state if self_state is not None else dctx.self_core.state
     g = dctx.config.app.guard
 
@@ -149,7 +226,9 @@ async def deliver_plans(
         raw_parts: list[str] = []
         for p in plans:
             for b in sanitize_bubbles(p.bubbles, max_bubbles=3):
-                clean_b = _strip_ai_corner_brackets(b).strip()
+                clean_b = _clean_outbound_text(
+                    b, platform=stream.platform, allow_react=has_react_handler
+                )
                 if clean_b:
                     raw_parts.append(clean_b)
         merged_text = " ".join(raw_parts).strip()
@@ -157,7 +236,16 @@ async def deliver_plans(
             merged_text = merged_text[: ch_caps.max_reply_chars].strip()
         if not merged_text:
             return [], ""
+        mention_uid_r, mention_label_r = ("", "")
+        if plans:
+            mention_uid_r, mention_label_r = await _resolve_plan_mention(
+                dctx, stream=stream, stream_id=stream_id, plan=plans[0], recent=recent
+            )
         target_meta = dict(outbound_meta or {})
+        if mention_label_r:
+            target_meta["mention_label"] = mention_label_r
+        if mention_uid_r:
+            target_meta["mention_uid"] = mention_uid_r
         if thread_context:
             target_meta.setdefault("thread_context", dict(thread_context))
         if plans and plans[0].reply_to_msg_id:
@@ -284,27 +372,21 @@ async def deliver_plans(
 
         mention_uid, mention_label = "", ""
         if stream.chat_type == "group" and cur_plan.mention_person_id:
-            mp = await dctx.persons.get(cur_plan.mention_person_id)
-            if mp and mp.platform == stream.platform and mp.platform_uid.isdigit():
-                # G17: 群里只允许 @ 本群已知成员（近期在本群出现过或当前对话对象），防止借 bot 骚扰群外第三人
-                in_this_group = any(str(m.get("person_id") or "") == mp.person_id for m in (recent or []))
-                if not in_this_group:
-                    s_db = getattr(dctx.streams, "db", None)
-                    if s_db is not None:
-                        try:
-                            seen_row = await s_db.fetchone(
-                                "SELECT 1 AS ok FROM raw_messages WHERE stream_id = ? AND person_id = ? LIMIT 1",
-                                (stream_id, mp.person_id),
-                            )
-                            in_this_group = bool(seen_row)
-                        except Exception as exc:
-                            dctx._log("debug", f"@成员群内验证查询失败：{type(exc).__name__}")
-                            in_this_group = False
-                if in_this_group:
-                    mention_uid, mention_label = mp.platform_uid, mp.display_name
+            mention_uid, mention_label = await _resolve_plan_mention(
+                dctx, stream=stream, stream_id=stream_id, plan=cur_plan, recent=recent
+            )
 
-        for idx, raw_text in enumerate(bubbles):
-            text = _strip_ai_corner_brackets(raw_text) if stream.platform != "web" else raw_text
+        cleaned_bubbles = [
+            cleaned_text
+            for raw_text in bubbles
+            if (
+                cleaned_text := _clean_outbound_text(
+                    raw_text, platform=stream.platform, allow_react=has_react_handler
+                )
+            )
+        ]
+
+        for idx, text in enumerate(cleaned_bubbles):
             if idx > 0 and stream.platform != "web":
                 await asyncio.sleep(RateLimiter.jitter_delay_sec(g.split_delay_min_ms, g.split_delay_max_ms))
             if idx > 0:
@@ -325,6 +407,11 @@ async def deliver_plans(
                     if _stripped:
                         text = _stripped
             h_params = inspect.signature(handler).parameters
+            if idx == 0 and cur_mention and mention_label:
+                # 全路径透传 @ 称呼：直发通道（如外部桥接通道）据此拼 @<群名片> 前缀
+                # 先拷贝再写：绝不原地修改调用方传入的 outbound_meta
+                outbound_meta = dict(outbound_meta or {})
+                outbound_meta["mention_label"] = mention_label
             accepts_meta = "meta" in h_params or any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in h_params.values()
             )
@@ -336,7 +423,31 @@ async def deliver_plans(
             else:
                 receipt = await handler(stream_id, text, reply_id or "", **extra_kw)
 
+            saved_text = f"@{mention_label} {text}" if (idx == 0 and mention_uid and mention_label) else text
             if not receipt.ok:
+                if receipt.deferred_to_review and dctx.channel_manager is not None:
+                    # 无阻塞回落审阅箱（如外部通道 idle_auto 判定用户正忙）：
+                    # 不写 error trace、不误记 guard、不继续后续气泡，交主人点批准放行。
+                    target_meta = dict(outbound_meta or {})
+                    if mention_label:
+                        target_meta["mention_label"] = mention_label
+                    if cur_mention:
+                        target_meta["mention_uid"] = cur_mention
+                    if reply_id:
+                        target_meta.setdefault("reply_to_msg_id", str(reply_id))
+                    if thread_context:
+                        target_meta.setdefault("thread_context", dict(thread_context))
+                    draft = await dctx.channel_manager.enqueue_review_draft(
+                        platform=stream.platform,
+                        stream_id=stream_id,
+                        chat_type=stream.chat_type,
+                        draft_text=saved_text,
+                        target_meta=target_meta,
+                        trace_id=trace_id,
+                    )
+                    if draft is not None:
+                        delivered_texts.append(saved_text)
+                        return delivered_texts, "queued_for_review"
                 if plan_reacted and not plan_sent_msg:
                     dctx.guard.record_sent(stream_id, stream.platform)
                 err_detail = str(receipt.error or "").strip() or "delivery_failed"
@@ -353,7 +464,6 @@ async def deliver_plans(
                 )
                 return delivered_texts, err_detail
 
-            saved_text = f"@{mention_label} {text}" if (idx == 0 and mention_uid and mention_label) else text
             delivered_texts.append(saved_text)
             plan_sent_msg = True
             dctx.guard.record_sent(stream_id, stream.platform)

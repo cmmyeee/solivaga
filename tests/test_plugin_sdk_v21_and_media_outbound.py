@@ -1112,3 +1112,63 @@ async def test_plugin_category_label_from_plugin_meta_and_explicit_override(tmp_
     assert info["ok"] is True and "meta_song_search" in matched
     matched2, _ = tools.discover_tools(ctx, query="测试音乐盒")
     assert "meta_song_search" in matched2
+
+
+async def test_plugin_panel_checklist_and_options_from_sanitization(tmp_path: Path):
+    manager, _tools = _new_manager(tmp_path)
+    _write_package(
+        manager.plugins_dir,
+        "panel_demo",
+        """
+        async def setup(api):
+            api.register_route("status", lambda: {"ok": True, "items": []}, methods=("GET",))
+            api.register_route("save", lambda payload: {"ok": True, "got": payload}, methods=("POST",))
+            api.register_panel(
+                panel_id="picker",
+                title="动态选择面板",
+                summary_route="status",
+                action_route="save",
+                fields=[
+                    {
+                        "key": "selected_ids",
+                        "label": "多选列表",
+                        "type": "checklist",
+                        "options_from": "items",
+                        "default": ["a", "", "b"],
+                    },
+                    {
+                        "key": "primary_id",
+                        "label": "单选",
+                        "type": "select",
+                        "options_from": "items",
+                        "default": "",
+                    },
+                    {
+                        "key": "bad_of",
+                        "label": "非法动态源",
+                        "type": "checklist",
+                        "options_from": "../bad/key",
+                    },
+                    {
+                        "key": "note",
+                        "label": "文本",
+                        "type": "text",
+                        "options_from": "items",
+                    },
+                ],
+            )
+        """,
+    )
+    await manager.scan_and_load_all()
+    rec = next(p for p in manager.list_plugins() if p["id"] == "panel_demo")
+    assert rec["status"] == "loaded"
+    panel = rec["panels"][0]
+    by_key = {f["key"]: f for f in panel["fields"]}
+    assert by_key["selected_ids"]["type"] == "checklist"
+    assert by_key["selected_ids"]["options_from"] == "items"
+    assert by_key["selected_ids"]["default"] == ["a", "b"]
+    assert by_key["primary_id"]["type"] == "select"
+    assert by_key["primary_id"]["options_from"] == "items"
+    assert "options_from" not in by_key["bad_of"]
+    assert by_key["bad_of"]["default"] == []
+    assert "options_from" not in by_key["note"]

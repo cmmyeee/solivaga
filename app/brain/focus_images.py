@@ -81,7 +81,8 @@ _EXPLICIT_VISUAL_DENIAL_RE = re.compile(
 )
 _SOFT_CORRECTION_RE = re.compile(r"^(?:不是|这是)[^，,。？！?!]{1,14}$")
 
-SAME_SENDER_WINDOW_MS = 90_000
+SAME_SENDER_WINDOW_MS = 180_000
+STICKER_PREV_WINDOW_MS = 45_000
 STICKER_SENDER_WINDOW_MS = 25_000
 MAX_INTERLEAVED_OTHERS = 3
 VISUAL_FALLBACK_WINDOW_MS = 120_000
@@ -343,6 +344,10 @@ class FocusImages:
     ids: list[str] = field(default_factory=list)
     mode: str = "text_only"  # text_only | image_primary | text_and_image
     reason: str = ""
+    # 每张图对应的来源集合与是否纯表情包，例如 {"img_abc": {"sources": {"target"}, "is_sticker": False}}
+    id_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # 每张图归属的原始消息 msg_id（用于精确锚定到对话行）
+    id_to_msg_id: dict[str, str] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
         return bool(self.ids)
@@ -442,12 +447,30 @@ def pick_target_idx(
     return None
 
 
+def _within_same_sender_window(
+    target: Mapping[str, Any],
+    prev: Mapping[str, Any],
+    *,
+    same_sender_window_ms: int,
+    sticker_prev_window_ms: int,
+) -> bool:
+    """同发言人上一条图是否还在合理时间边界内（缺时间戳时保持旧行为：允许）。"""
+    target_ts = _ts_of(target)
+    prev_ts = _ts_of(prev)
+    if not (target_ts > 0 and prev_ts > 0 and target_ts >= prev_ts):
+        return True
+    gap_ms = target_ts - prev_ts
+    limit = sticker_prev_window_ms if is_sticker_msg(prev) else same_sender_window_ms
+    return gap_ms <= int(limit)
+
+
 def resolve_focus_images(
     kept_msgs: list[dict[str, Any]],
     target_idx: int | None,
     quote_map: Mapping[str, dict[str, Any]] | None = None,
     *,
     same_sender_window_ms: int = SAME_SENDER_WINDOW_MS,
+    sticker_prev_window_ms: int = STICKER_PREV_WINDOW_MS,
     max_interleaved_others: int = MAX_INTERLEAVED_OTHERS,
     visual_fallback_window_ms: int = VISUAL_FALLBACK_WINDOW_MS,
     max_images: int = MAX_FOCUS_IMAGES,
@@ -459,6 +482,10 @@ def resolve_focus_images(
       b) 目标消息显式引用的那条旧消息里的图；
       c) 同一发言人紧邻 target 的上一条消息里带的图。
 
+    (c) 保留时间边界：纯动画表情超过 `sticker_prev_window_ms`（默认 45 秒）、普通图片/截图超过
+    `same_sender_window_ms`（默认 3 分钟）就不再拉进本轮，防止隔夜旧图被拽进新场次。
+    5 秒~45 秒前随手发的表情包或 3 分钟内发的图仍允许进入 focus_imgs——因果区分交给时间线原位内联。
+
     其余图片仍以 `#img_xxx` 留在对话行里，模型想看细节随时可以调 vision_read。
     """
     if not kept_msgs or target_idx is None or not (0 <= target_idx < len(kept_msgs)):
@@ -468,16 +495,25 @@ def resolve_focus_images(
     target = kept_msgs[target_idx]
     t_text = _text_of(target)
     ordered: list[str] = []
+    source_map: dict[str, set[str]] = {}
+    sticker_map: dict[str, bool] = {}
+    msg_id_map: dict[str, str] = {}
 
-    def _push(ids: list[str]) -> None:
+    def _push(ids: list[str], source: str, msg: Mapping[str, Any] | None) -> None:
+        mid = str((msg or {}).get("msg_id") or "")
+        stk = is_sticker_msg(msg)
         for iid in ids:
             if iid in ordered:
                 ordered.remove(iid)
             ordered.append(iid)
+            source_map.setdefault(iid, set()).add(source)
+            sticker_map[iid] = bool(sticker_map.get(iid)) or stk
+            if mid:
+                msg_id_map[iid] = mid
 
     # a) 目标自己带的图（引用前缀里的占位符不算本条自己的图）
     own = _ids_in(_QUOTE_PREFIX_RE.sub("", t_text))
-    _push(own)
+    _push(own, "target", target)
 
     # b) 目标显式引用的那条消息里的图
     quoted_ids: list[str] = []
@@ -514,7 +550,7 @@ def resolve_focus_images(
             q_msg = None
     if q_msg is not None and q_msg is not target and "[已撤回]" not in _text_of(q_msg)[:16]:
         quoted_ids = _ids_in(_text_of(q_msg))
-        _push(quoted_ids)
+        _push(quoted_ids, "quoted", q_msg)
 
     # c) 同一发言人紧邻上一条消息的图（严格紧邻，不跨别人的插话搜索）
     same_sender_prev = False
@@ -522,8 +558,13 @@ def resolve_focus_images(
         prev = kept_msgs[target_idx - 1]
         if not _is_self(prev) and _pid_of(prev) == _pid_of(target) and _pid_of(target):
             prev_ids = _ids_in(_text_of(prev))
-            if prev_ids:
-                _push(prev_ids)
+            if prev_ids and _within_same_sender_window(
+                target,
+                prev,
+                same_sender_window_ms=same_sender_window_ms,
+                sticker_prev_window_ms=sticker_prev_window_ms,
+            ):
+                _push(prev_ids, "same_sender_prev", prev)
                 same_sender_prev = True
 
     ids = ordered[-max_images:] if max_images > 0 else []
@@ -537,4 +578,12 @@ def resolve_focus_images(
         reasons.append("quoted")
     if same_sender_prev:
         reasons.append("same_sender_prev")
-    return FocusImages(ids, mode, "+".join(reasons) or "image")
+    id_meta = {
+        iid: {
+            "sources": set(source_map.get(iid) or ()),
+            "is_sticker": bool(sticker_map.get(iid)),
+        }
+        for iid in ids
+    }
+    id_to_msg_id = {iid: msg_id_map.get(iid, "") for iid in ids}
+    return FocusImages(ids, mode, "+".join(reasons) or "image", id_meta, id_to_msg_id)

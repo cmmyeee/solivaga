@@ -38,7 +38,7 @@ BETA_TEMPLATE = REPO_ROOT / "desktop" / "beta_template"
 DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soulflow-desktop.exe"
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_CHANGELOG = "v1.2.28：架构大减负与权限/循环全面收口——新增唯一 6 档权限与隐私底座 app/policy.py（默认单脑互通、公开广场硬锁 global，消除自主回合伪装 Web/主人与 7 处自我写旁路）；修复 Web 主人直聊双回合、新增记忆整编→向量事件唤醒、成长提案防假批准与指纹去重、复盘 SQL 12 条水位游标及 Store 变更自动失效 HotSession；小念头 4 枚举与自主零权重真正关闭对齐（WebUI app.js?v=166 / styles.css?v=79）；整块下架 Anchor 旧引擎（默认迁移 Napuketto）、StreamVision 桌面采屏、V1 历史记忆兼容层、social_outcome/rel_state、day_stream、dialogue_demos、meme_ingest 与梗百科远程投稿（净减生产代码 6,500+ 行，不删任何老 SQLite 表且静默兼容旧 app.yaml）。"
+DEFAULT_CHANGELOG = "v1.2.33：陪伴型上下文与全量固定提示词工作台——聚焦图时间窗（普通图 180s / 动画表情 45s）、对话时间线原位交错视觉与选择性留图，群聊热窗 1800s / 6 轮自动翻页、常驻表情包 12 条去重，17 项固定提示词全量暴露（5 大分组）与 /api/config/prompts 同源 assembled 完整拼装透视；Plugin SDK v2.1 通用外部通道增强（checklist/options_from 表单、status_items 状态卡与「⚙️ 配置通道」入口、通用审阅箱/防抖/复读机门控与跨平台 @ 称呼透传、DeliveryReceipt.deferred_to_review）；全站前端架构重构与外部插件配置弹窗升级（8 入口扁平导航、可观测首页工作台、B 站统一互动页、独立 ui.js/flow_viewer.js 与粘底保存栏的 ext_panel.js；app.js?v=171 / styles.css?v=81）；多平台通道彻底解耦（窗口头平台标签、按能力位门控表情清单与出站清洗、跨平台合并主人回认、onebot.bot_ids 严格限定 QQ、save_image_to_cache media_kind）。"
 
 EXCLUDE_RUNTIME_DIRS = {"__pycache__", ".agents"}
 EXCLUDE_RUNTIME_SUFFIXES = {".pyc", ".pyo", ".pdb"}

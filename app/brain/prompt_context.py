@@ -26,6 +26,115 @@ from .prompt_dialogue import (
 )
 from .thread_graph import escape_xml_delimiters, format_causal_group_dialogue
 
+_CHAT_TYPE_CN = {
+    "group": "群聊",
+    "private": "私聊",
+    "web": "直聊",
+    "public_thread": "公开评论",
+}
+
+
+def _interleave_dialogue_with_images(
+    lines: list[str],
+    media_by_id: dict[str, dict[str, Any]],
+    *,
+    target_line_idx: int | None = None,
+    id_meta: dict[str, dict[str, Any]] | None = None,
+    id_to_msg_no: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """把本轮要直传的图片按时间线原位交错进对话行（冷启 <history> 与热增量 <delta_messages> 共用）。
+
+    - 场景 1（常规内联）：某一行出现 #img_xxx → 该行文本之后紧跟极简中性锚点 + image_url；
+    - 场景 2（跨热轮 same_sender_prev，图不在本轮 lines 里）→ 放在目标行之前，图在前、提问在后；
+    - 场景 3（quoted，引用超出本轮窗口的旧图）→ 放在目标行正下方。
+    只输出 [{"type":"text",...}, {"type":"image_url",...}] 交替的 parts，不再附带任何「催促看原图」文案。
+    """
+    meta = id_meta or {}
+    parts: list[dict[str, Any]] = []
+    buf: list[str] = []
+    emitted: set[str] = set()
+    inline_by_line: dict[int, list[str]] = {}
+    assigned: set[str] = set()
+    for _i, _ln in enumerate(lines):
+        for iid in _IMG_TOKEN_RE.findall(str(_ln or "")):
+            if iid not in media_by_id or iid in assigned:
+                continue
+            _srcs = set((meta.get(iid) or {}).get("sources") or ())
+            # 引用旧图（仅 quoted 来源）即使出现在引用预览行里，也统一贴到引用它的目标行正下方，
+            # 不当作该行自己的内联图（避免把「所引消息原图」错标成普通 [#img]）。
+            if "quoted" in _srcs and "target" not in _srcs:
+                continue
+            inline_by_line.setdefault(_i, []).append(iid)
+            assigned.add(iid)
+    inline_ids = {iid for ids in inline_by_line.values() for iid in ids}
+    before_ids: list[str] = []
+    after_ids: list[str] = []
+    for iid in media_by_id:
+        if iid in inline_ids:
+            continue
+        srcs = set((meta.get(iid) or {}).get("sources") or ())
+        if "quoted" in srcs:
+            after_ids.append(iid)
+        elif "same_sender_prev" in srcs:
+            before_ids.append(iid)
+        else:
+            after_ids.append(iid)
+    tidx = (
+        target_line_idx
+        if (target_line_idx is not None and 0 <= target_line_idx < len(lines))
+        else (len(lines) - 1 if lines else -1)
+    )
+
+    def _flush() -> None:
+        if not buf:
+            return
+        txt = "\n".join(buf)
+        if parts and parts[-1].get("type") == "image_url":
+            txt = "\n" + txt
+        parts.append({"type": "text", "text": txt})
+        buf.clear()
+
+    def _anchor(iid: str, prefix: str = "") -> str:
+        note = str((media_by_id.get(iid) or {}).get("anim_note") or "")
+        return f"[{prefix}#{iid}{note}]"
+
+    def _emit(iid: str, prefix: str = "") -> None:
+        m = media_by_id.get(iid)
+        if not m or iid in emitted:
+            return
+        emitted.add(iid)
+        parts.append({"type": "text", "text": "\n" + _anchor(iid, prefix)})
+        parts.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{m.get('mime') or 'image/jpeg'};base64,{m.get('b64') or ''}"},
+            }
+        )
+
+    if not lines:
+        for iid in before_ids:
+            _emit(iid, "上条附图 ")
+        for iid in after_ids:
+            _emit(iid, "所引消息原图 ")
+        return parts
+
+    for i, ln in enumerate(lines):
+        if i == tidx and before_ids:
+            _flush()
+            for iid in before_ids:
+                _emit(iid, "上条附图 ")
+        buf.append(str(ln))
+        if i in inline_by_line:
+            _flush()
+            for iid in inline_by_line[i]:
+                _emit(iid)
+        if i == tidx and after_ids:
+            _flush()
+            for iid in after_ids:
+                _emit(iid, "所引消息原图 ")
+    _flush()
+    return parts
+
 
 def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> list[dict[str, Any]]:
     """Build the two planner messages from typed input; mutates caller output dicts in place."""
@@ -75,6 +184,8 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     planner_supports_vision = prompt.planner_supports_vision
     is_owner_context = prompt.is_owner_context
     channel_style_hint = channel_hints.channel_style_hint
+    channel_label = str(channel_hints.channel_label or "").strip()
+    include_meme_palette = bool(channel_hints.include_meme_palette)
     thread_context = window.thread_context
     skill_index = channel_hints.skill_index
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
@@ -82,7 +193,17 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     # Cache-prefix ordering: static/append-only blocks first (<history>: window,
     # compacted diaries, immutable chat log), volatile per-turn context (<context>)
     # and recency anchor (<turn>) last so KV-cache prefixes stay warm across turns.
-    history_blocks: list[str] = [f"【窗口】{stream.chat_name or stream.stream_id}({stream.chat_type})"]
+    _window_name = stream.chat_name or stream.stream_id
+    if channel_label:
+        if stream.chat_type == "web" and channel_label == "网页":
+            _window_header = f"【窗口】{_window_name}（网页直聊）"
+        else:
+            _type_cn = _CHAT_TYPE_CN.get(str(stream.chat_type or ""), str(stream.chat_type or ""))
+            _window_header = f"【窗口】{_window_name}（{channel_label}·{_type_cn}）"
+    else:
+        # Legacy callers / direct unit tests without channel metadata keep the old format.
+        _window_header = f"【窗口】{_window_name}({stream.chat_type})"
+    history_blocks: list[str] = [_window_header]
     blocks: list[str] = []
 
     if is_public_thread and isinstance(thread_context, dict) and thread_context:
@@ -230,7 +351,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     if not planner_supports_vision:
         ordered_tail_imgs = []
 
-    live_media_parts: list[dict[str, Any]] = []
+    media_by_id: dict[str, dict[str, Any]] = {}
     attached_ids: set[str] = set()
     _hot_retained_imgs = {str(x) for x in (hot_retained_image_ids or ()) if x}
     reused_retained_ids: list[str] = []
@@ -243,8 +364,14 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                 if iid not in reused_retained_ids:
                     reused_retained_ids.append(iid)
                 continue
+            _imeta = focus_imgs.id_meta.get(iid) or {}
+            _srcs = set(_imeta.get("sources") or ())
+            # 附加当轮按来源分级缩放（旧轮字节永不动，100% 保 KV-Cache）：
+            # 目标/引用图且非纯动画表情 = 1024（看极小字走 vision_read）；顺手图/纯表情 = 640。
+            _big = bool((("target" in _srcs) or ("quoted" in _srcs)) and not _imeta.get("is_sticker"))
+            _max_edge = 1024 if _big else 640
             if prepare is not None:
-                packed = prepare(iid, max_edge=1280, prefer_jpeg=True)
+                packed = prepare(iid, max_edge=_max_edge, prefer_jpeg=True)
                 if packed is None:
                     continue
                 rec, b64, out_mime, is_anim = packed
@@ -255,7 +382,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                 rec, raw_bytes = got
                 try:
                     prepared, out_mime, is_anim, _ = _prepare_image_with_meta(
-                        raw_bytes, max_edge=1280, prefer_jpeg=True
+                        raw_bytes, max_edge=_max_edge, prefer_jpeg=True
                     )
                     b64 = base64.b64encode(prepared).decode("ascii")
                 except Exception:
@@ -281,8 +408,8 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                 if is_anim
                 else ""
             )
-            live_media_parts.append({"type": "text", "text": f"\n[附图 #{iid}{anim_note} · 高清原图已附，直接看原图，勿轻信旧文字速记]"})
-            live_media_parts.append({"type": "image_url", "image_url": {"url": f"data:{out_mime};base64,{b64}"}})
+            # 不再堆在末尾：记下编码与极简锚点，稍后按时间线原位内联（见 _interleave_dialogue_with_images）
+            media_by_id[iid] = {"mime": out_mime, "b64": b64, "anim_note": anim_note}
 
     if focus_out is not None:
         focus_out["ids"] = list(focus_imgs.ids)
@@ -296,10 +423,6 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     rendered_chat_lines = list(chat_lines)
 
     history_blocks.append("【近期对话】\n" + ("\n".join(rendered_chat_lines) if rendered_chat_lines else "（暂无消息）"))
-    if attached_ids:
-        blocks.append(
-            "【本轮直传原图】" + "、".join(f"#{iid}" for iid in sorted(attached_ids)[:4])
-        )
     if reused_retained_ids:
         blocks.append(
             "【前文已留原图（仍在当前对话中，可直接查看）】"
@@ -556,7 +679,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
         blocks.append(memewiki_hint.strip())
 
     if channel_style_hint and channel_style_hint.strip():
-        blocks.append(f"【当前场合分寸】{escape_xml_delimiters(channel_style_hint.strip()[:200])}")
+        blocks.append(f"【当前场合分寸】{escape_xml_delimiters(channel_style_hint.strip()[:320])}")
 
     if not is_hot_delta and skill_index and skill_index.strip():
         blocks.append(skill_index.strip())
@@ -796,7 +919,8 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
         blocks.append("\n".join(anchor_parts))
     turn_block = "\n".join(turn_facts)
     system_content, system_hash = build_planner_system_prompt(
-        config, self_model=env.self_model, self_timeline=env.self_timeline, meme_vault=env.meme_vault
+        config, self_model=env.self_model, self_timeline=env.self_timeline, meme_vault=env.meme_vault,
+        include_meme_palette=include_meme_palette,
     )
     if is_hot_delta:
         delta_display = _collapse_consecutive_sticker_spam(delta_msgs, protected_idx=None)
@@ -836,16 +960,49 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     if turn_block.strip():
         user_sections.append("<turn>\n" + turn_block + "\n</turn>")
     user_text = "\n\n".join(user_sections)
-    if live_media_parts:
-        content_parts: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
-        content_parts.extend(live_media_parts)
-        content_parts.append(
-            {
-                "type": "text",
-                "text": "\n看完附图后，直接按约定输出你发到聊天框里的自然原话（不要输出 JSON 或分析过程）。",
-            }
-        )
-        user_content: str | list[dict[str, Any]] = content_parts
+    if attached_ids and media_by_id:
+        # 有图：把图片按时间线原位交错进对话段（<history> 或 <delta_messages>），
+        # 其余 <context>/<turn> 文本原样接在后面；末尾不再追加任何「看完附图后…」催促语。
+        if is_hot_delta:
+            _body_lines = delta_lines
+            _body_str = delta_body
+            _anchor_hdr = "【新增对话】\n"
+        else:
+            _body_lines = rendered_chat_lines
+            _body_str = "\n".join(rendered_chat_lines) if rendered_chat_lines else "（暂无消息）"
+            _anchor_hdr = "【近期对话】\n"
+        _hpos = user_text.find(_anchor_hdr)
+        _search_from = (_hpos + len(_anchor_hdr)) if _hpos >= 0 else 0
+        _idx = user_text.find(_body_str, _search_from) if _body_str else -1
+        if _idx >= 0:
+            # 对话段前的文本（<history> 前缀…【近期对话】）照旧，对话正文改由交错 parts 输出。
+            _head_text = user_text[: _idx]
+            _tail_text = user_text[_idx + len(_body_str) :]
+            _target_mid = str(kept_msgs[target_idx].get("msg_id") or "") if target_idx is not None else ""
+            _target_line_idx: int | None = None
+            if _target_mid:
+                _tno = next((str(k) for k, v in msg_index_map.items() if str(v) == _target_mid), "")
+                if _tno:
+                    _pref = f"[#{_tno} "
+                    for _i, _ln in enumerate(_body_lines):
+                        if str(_ln).startswith(_pref):
+                            _target_line_idx = _i
+                            break
+            _inter = _interleave_dialogue_with_images(
+                list(_body_lines),
+                media_by_id,
+                target_line_idx=_target_line_idx,
+                id_meta=focus_imgs.id_meta,
+            )
+            content_parts: list[dict[str, Any]] = []
+            if _head_text:
+                content_parts.append({"type": "text", "text": _head_text})
+            content_parts.extend(_inter)
+            if _tail_text:
+                content_parts.append({"type": "text", "text": _tail_text})
+            user_content: str | list[dict[str, Any]] = content_parts or user_text
+        else:
+            user_content = user_text
     else:
         user_content = user_text
 
@@ -863,6 +1020,18 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
         hot_meta_out["visual_cheatsheet_sent"] = bool(hot_visual_cheatsheet_sent)
         hot_meta_out["seen_image_ids"] = sorted(attached_ids | emitted_older_img_ids)
         hot_meta_out["attached_image_ids"] = sorted(attached_ids)
+        # 只有真正值得热留的信息图（目标图/引用图且非纯动画表情）才进 retainable_image_ids；
+        # 顺手表情包/仅 same_sender_prev 的图在 commit 时一次性降级为轻存根（不改写旧轮字节）。
+        hot_meta_out["retainable_image_ids"] = [
+            iid
+            for iid in ordered_tail_imgs
+            if iid in attached_ids
+            and bool(
+                (("target" in set((focus_imgs.id_meta.get(iid) or {}).get("sources") or ()))
+                 or ("quoted" in set((focus_imgs.id_meta.get(iid) or {}).get("sources") or ())))
+                and not (focus_imgs.id_meta.get(iid) or {}).get("is_sticker")
+            )
+        ]
         hot_meta_out["global_notes_sig"] = global_notes_sig
         hot_meta_out["mood_sig"] = mood_lbl
 

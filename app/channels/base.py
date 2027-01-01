@@ -112,6 +112,7 @@ class ChannelAdapter(abc.ABC):
     platform_id: str = ""
     display_name: str = ""
     description: str = ""
+    short_name: str = ""
     capabilities: ChannelCapabilities = ChannelCapabilities()
 
     def mode_profile(self, *, chat_type: str = "", stream_id: str = "") -> ChannelModeProfile:
@@ -189,6 +190,21 @@ class ChannelAdapter(abc.ABC):
     ) -> bool:
         """是否应拦截该条回复进入外发草稿审阅箱。"""
         return False
+
+    def allows_unprompted_group_wake(self, *, stream_id: str = "") -> bool:
+        """群消息仅凭「叫名字 / 接话追聊」是否允许主动唤醒（默认 True，保持既有通道行为）。"""
+        return True
+
+    def allows_repeater(self, *, stream_id: str = "") -> bool:
+        """该通道是否允许 0-Token 复读机直接外发（默认 True，外部通道可收紧为 False）。"""
+        return True
+
+    async def set_enabled(self, enabled: bool) -> None:
+        """切换通道启停（外部通道可覆写为持久化启停意图；默认仅 start/stop）。"""
+        if enabled:
+            await self.start()
+        else:
+            await self.stop()
 
     def config_schema(self) -> list[dict[str, Any]]:
         """声明供 WebUI 动态渲染的通道配置字段元数据。"""

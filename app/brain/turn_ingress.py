@@ -130,6 +130,18 @@ class TurnIngressMixin:
         if text is None:
             return None
         sid = stream.stream_id
+        ch_adapter = (
+            self.channel_manager.get(stream.platform)
+            if getattr(self, "channel_manager", None) is not None
+            else None
+        )
+        if ch_adapter is not None:
+            # 外部通道可禁用复读机；开启审阅箱的通道绝不允许复读机绕过审阅箱直发。
+            allows_repeater = getattr(ch_adapter, "allows_repeater", None)
+            if callable(allows_repeater) and not allows_repeater(stream_id=sid):
+                return None
+            if ch_adapter.should_review_before_send(stream_id=sid, chat_type=stream.chat_type):
+                return None
         window = self._repeat_window.setdefault(sid, [])
         window.append({"uid": str(person.person_id or ""), "text": text, "at": now_ms})
         cutoff = now_ms - _REPEAT_WINDOW_SEC * 1000
@@ -260,6 +272,20 @@ class TurnIngressMixin:
                 is_owner=ev.is_owner,
             )
             ev.person_id = person.person_id
+            # 跨平台合并档案：外部平台账号已在 WebUI 并入主人档案时，入站也要认出主人。
+            # 群内主人仍由 app/policy.py 锁定 group_social，只有私聊会升到 owner_private。
+            if (
+                person is not None
+                and str(person.relationship or "").strip().lower() == "owner"
+                and not ev.is_owner
+            ):
+                ev.is_owner = True
+                ev.trust_tier = resolve_trust_tier(
+                    platform=ev.platform,
+                    chat_type=ev.chat_type,
+                    is_owner=True,
+                    stream_id=ev.stream_id,
+                )
         # Prefer already-known PersonStore display_name when an event arrives with only a raw numeric UID/placeholder
         cur_name = str(ev.sender_name or "").strip()
         stream_name = (
@@ -408,12 +434,23 @@ class TurnIngressMixin:
         if stream and not stream.enabled:
             return
 
+        ch_adapter = (
+            self.channel_manager.get(ev.platform)
+            if getattr(self, "channel_manager", None) is not None
+            else None
+        )
+        allow_unprompted_wake = True
+        if ch_adapter is not None:
+            wake_gate = getattr(ch_adapter, "allows_unprompted_group_wake", None)
+            if callable(wake_gate):
+                allow_unprompted_wake = bool(wake_gate(stream_id=ev.stream_id))
+
         hf_cfg = self.config.app.heartflow
         is_known_bot = bool(
             ev.chat_type == "group"
             and not ev.is_owner
             and (
-                ev.sender_uid in set(self.config.app.onebot.bot_ids)
+                (ev.platform == "qq" and ev.sender_uid in set(self.config.app.onebot.bot_ids))
                 or (person is not None and str(person.relationship or "").strip().lower() == "bot")
                 or looks_like_bot_template_message(ev.content_text)
             )
@@ -429,7 +466,8 @@ class TurnIngressMixin:
         # 「触发:@我」，把转录里已经算对的「甲 -> 乙」盖掉——模型于是去答一条不属于自己的问题。
         name_in_text = bool(bot_name and bot_name in ev.content_text.lower())
         name_called = bool(
-            hf_cfg.wake_on_name
+            allow_unprompted_wake
+            and hf_cfg.wake_on_name
             and ev.chat_type == "group"
             and bot_name
             and name_in_text
@@ -461,7 +499,8 @@ class TurnIngressMixin:
         # 冷却期内到达的接话**不丢弃**：仍然入队，只把防抖尾巴顺延到冷却结束（旧逻辑会静默少回一轮）。
         last_fu_ms = int(self._last_followup_spoke_at.get(ev.stream_id, 0) or 0)
         in_followup = bool(
-            recently_spoke
+            allow_unprompted_wake
+            and recently_spoke
             and not is_known_bot
             and not (mentions_other and not ev.is_at_bot and not name_called)
             and bool(plain_no_tags)

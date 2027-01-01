@@ -549,6 +549,29 @@ class PersonStore(PersonFactsMixin):
         )
         return self._row_to_record(row) if row else None
 
+    async def resolve_platform_uid(self, person_id: str, platform: str) -> str:
+        """返回该人物在指定平台上的稳定 UID（优先 person_identities，兜底 persons 主身份）。
+
+        跨平台合并人物后，主身份可能属于另一个平台；群内 @成员 必须按目标平台取 UID，
+        绝不能退回主身份 UID 或昵称。未绑定返回空串（由调用方降级为纯文本 @昵称）。
+        """
+        pid = str(person_id or "").strip()
+        plat = str(platform or "").strip()
+        if not pid or not plat:
+            return ""
+        row = await self.db.fetchone(
+            "SELECT platform_uid FROM person_identities WHERE person_id = ? AND platform = ? "
+            "ORDER BY is_primary DESC, last_seen_at DESC LIMIT 1",
+            (pid, plat),
+        )
+        uid = str((row or {}).get("platform_uid") or "").strip()
+        if uid:
+            return uid
+        rec = await self.get(pid)
+        if rec is not None and str(rec.platform or "").strip() == plat:
+            return str(rec.platform_uid or "").strip()
+        return ""
+
     async def link_identity(
         self,
         person_id: str,

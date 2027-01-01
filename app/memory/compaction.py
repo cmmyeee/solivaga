@@ -389,10 +389,17 @@ class ContextCompactionEngine:
                 if br.get("person_id"):
                     bot_pids.add(str(br["person_id"]))
             if cfg_bot_uids:
-                p_rows = await self.db.fetchall("SELECT person_id, platform_uid FROM persons")
+                # onebot.bot_ids 是 QQ 账号配置，只在 QQ 身份上命中，避免跨平台误判机器人。
+                p_rows = await self.db.fetchall("SELECT person_id, platform_uid FROM persons WHERE platform = 'qq'")
                 for pr in p_rows:
                     if str(pr.get("platform_uid") or "") in cfg_bot_uids and pr.get("person_id"):
                         bot_pids.add(str(pr["person_id"]))
+                i_rows = await self.db.fetchall(
+                    "SELECT person_id, platform_uid FROM person_identities WHERE platform = 'qq'"
+                )
+                for ir in i_rows:
+                    if str(ir.get("platform_uid") or "") in cfg_bot_uids and ir.get("person_id"):
+                        bot_pids.add(str(ir["person_id"]))
 
         self_name = str(self.config.app.persona.name or "我")
         seen_names_by_pid: dict[str, list[str]] = {}

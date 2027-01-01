@@ -3,22 +3,28 @@ import { $, api, toast } from "./js/api.js";
 import { applyBrandingToShell, getBotName, loadBranding, openBrandingStudioModal, openWallpaperStudioModal } from "./js/branding.js";
 import { initDesktopShell } from "./js/desktop.js";
 import { initOnboarding, openOnboardingModal } from "./js/onboarding.js";
-import { renderBrain } from "./js/pages/brain.js?v=165";
-import { renderChannelsHub } from "./js/pages/channels_hub.js?v=166";
-import { renderChat } from "./js/pages/chat.js";
-import { renderDebugDrawer, renderDebugWorkbench } from "./js/pages/debug.js?v=166";
-import { renderHome } from "./js/pages/home.js";
-import { renderMCPHub } from "./js/pages/mcp_hub.js";
-import { renderMemory } from "./js/pages/memory.js?v=166";
-import { renderPlugins } from "./js/pages/plugins.js?v=166";
-import { renderQQ } from "./js/pages/qq.js?v=166";
-import { PAGE_ALIASES, PAGE_CODES, PAGE_TITLES, WORKSPACE_SUBTABS, state } from "./js/state.js";
+import { uiBus } from "./js/ui.js";
+import { renderBrain } from "./js/pages/brain.js?v=171";
+import { renderChannelBilibili } from "./js/pages/channel_bilibili.js?v=171";
+import { renderChannelsHub } from "./js/pages/channels_hub.js?v=171";
+import { renderChat } from "./js/pages/chat.js?v=171";
+import { renderDebugDrawer, renderDebugWorkbench } from "./js/pages/debug.js?v=171";
+import { renderExtMemes } from "./js/pages/ext_memes.js?v=171";
+import { renderExtNetwork } from "./js/pages/ext_network.js?v=171";
+import { renderHome } from "./js/pages/home.js?v=171";
+import { renderMCPHub } from "./js/pages/mcp_hub.js?v=171";
+import { renderMemory } from "./js/pages/memory.js?v=171";
+import { renderPersona } from "./js/pages/persona.js?v=171";
+import { renderPlugins } from "./js/pages/plugins.js?v=171";
+import { renderQQ } from "./js/pages/qq.js?v=171";
+import { PAGE_CODES, PAGE_TITLES, WORKSPACE_SUBTABS, resolveRoute, selectedSubtabFor, setSubtabFor, state } from "./js/state.js";
 
 // =========================================================================
 // LOADING INDICATOR & BACKGROUND TIMER HYGIENE
 // =========================================================================
 let _navSeq = 0;
 let _debugRefreshTimer = null;
+const _pageBusMap = new Map();
 
 function setLoading(active) {
   const bar = $("top-progress");
@@ -35,6 +41,14 @@ function clearPageTimers() {
     clearInterval(state._biliPollTimer);
     state._biliPollTimer = null;
   }
+  if (state._homeFlowTimer) {
+    clearTimeout(state._homeFlowTimer);
+    state._homeFlowTimer = null;
+  }
+  if (state._homeLiveOff) {
+    try { state._homeLiveOff(); } catch {}
+    state._homeLiveOff = null;
+  }
   if (window.__sfFlowTimer) {
     clearTimeout(window.__sfFlowTimer);
     window.__sfFlowTimer = null;
@@ -43,6 +57,15 @@ function clearPageTimers() {
     window.removeEventListener("resize", state.memResizeHandler);
     state.memResizeHandler = null;
   }
+  clearPageSubscriptions();
+}
+
+/** 页面级 uiBus 订阅：按 key 去重并在换页/重绘自动退订，防止自重绘页面监听器指数堆积。 */
+function clearPageSubscriptions() {
+  for (const off of _pageBusMap.values()) {
+    try { off(); } catch {}
+  }
+  _pageBusMap.clear();
 }
 
 // =========================================================================
@@ -71,7 +94,7 @@ function toggleDebugDrawer() {
 // =========================================================================
 async function syncTopBar() {
   try {
-    const [b, s, m, u, gp, obx, mcp] = await Promise.all([
+    const [b, s, m, u, gp, obx, mcp, ch] = await Promise.all([
       api("/api/brain/state"),
       api("/api/streams"),
       api("/api/config/models"),
@@ -79,11 +102,13 @@ async function syncTopBar() {
       api("/api/growth/proposals?status=pending&limit=1").catch(() => ({ pending_count: 0 })),
       api("/api/channels/outbox?status=pending&limit=1").catch(() => ({ items: [] })),
       api("/api/mcp/servers").catch(() => ({ connected_count: 0 })),
+      api("/api/channels").catch(() => ({ channels: [] })),
     ]);
     state.brain = b;
     state.streams = s.items || [];
     state.modelsCfg = m;
     state.usage = u;
+    state.channels = ch.channels || [];
     state.pendingProposalsCount = Number(gp.pending_count || 0);
     state.pendingOutboxCount = Number(obx.pending_count ?? (obx.items || []).length ?? 0);
     state.mcpConnectedCount = Number(mcp.connected_count || 0);
@@ -103,18 +128,25 @@ async function syncTopBar() {
       $("sb-mood-line").textContent = `${st.mood_label || "平静"} · ${valSign}`;
     }
 
-    const ob = b.onebot || {};
-    const qqPill = $("top-qq-pill");
-    if (qqPill) {
-      qqPill.className = `pill-chip clickable ${ob.online ? "ok" : ob.enabled ? "warn" : ""}`;
-      const obLabel = ob.online
-        ? "在线"
-        : !ob.enabled
-          ? "已关"
-          : ob.status === "disconnected" || ob.status === "error" || !ob.status
-            ? "未连"
-            : ob.status;
-      qqPill.innerHTML = `<i class="dot"></i>QQ: ${esc(obLabel)}`;
+    // 统一通道摘要胶囊（取代旧的 QQ 特权胶囊）：只统计已启用通道的在线情况。
+    const channels = state.channels || [];
+    const enabled = channels.filter((c) => c.health && c.health.enabled !== false && c.health.status !== "disabled");
+    const running = enabled.filter((c) => c.health.status === "running");
+    const chPill = $("top-channels-pill");
+    if (chPill) {
+      const onlyWeb = enabled.every((c) => c.platform_id === "web") || !enabled.length;
+      const tone = onlyWeb ? "" : running.length === enabled.length ? "ok" : "warn";
+      chPill.className = `pill-chip clickable ${tone}`;
+      chPill.innerHTML = `<i class="dot"></i>通道 ${running.length}/${enabled.length} 在线`;
+      chPill.title = channels.length
+        ? channels
+            .map((c) => {
+              const h = c.health || {};
+              const lbl = h.status === "running" ? "在线" : h.enabled ? h.status || "离线" : "未启用";
+              return `${c.display_name || c.platform_id}: ${lbl}`;
+            })
+            .join("\n")
+        : "尚未发现任何通道";
     }
 
     const g = b.guard || {};
@@ -139,47 +171,25 @@ async function syncTopBar() {
 }
 
 // =========================================================================
-// UNIFIED TOPBAR SUBNAV & WORKSPACE ROUTER (5 Clean Workspaces)
+// FLAT TWO-LEVEL NAVIGATION (sidebar → one row of topbar tabs)
 // =========================================================================
-function selectedSubtabFor(page) {
-  if (page === "debug") return state.debugTab;
-  if (page === "memory") return state.memTab;
-  if (page === "brain") return state.brainTab;
-  if (page === "channels") return state.channelsTab;
-  return "";
-}
-
-function findSubtabGroup(page, rawTab) {
-  const groups = WORKSPACE_SUBTABS[page] || [];
-  for (const g of groups) {
-    if (g.id === rawTab || g.defaultTab === rawTab) return g;
-    if ((g.children || []).some(([cid]) => cid === rawTab)) return g;
-  }
-  return groups[0] || null;
-}
-
-function setSubtabFor(page, tab) {
-  if (!tab) return;
-  const grp = findSubtabGroup(page, tab);
-  const resolved = grp && grp.id === tab ? grp.defaultTab : tab;
-  if (page === "debug") state.debugTab = resolved;
-  else if (page === "memory") state.memTab = resolved;
-  else if (page === "brain") state.brainTab = resolved;
-  else if (page === "channels") {
-    state.channelsTab = resolved;
-    if (resolved !== "qq" && resolved !== "hub" && resolved !== "mcp") state.pluginsTab = resolved;
-  }
-}
-
-function subtabBadgeFor(page, groupId) {
-  if (page === "memory" && groupId === "growth" && state.pendingProposalsCount > 0) {
+function subtabBadgeFor(page, tabId) {
+  if (page === "memory" && tabId === "growth" && state.pendingProposalsCount > 0) {
     return `<span class="subnav-badge alert">${state.pendingProposalsCount}</span>`;
   }
-  if (page === "channels" && groupId === "platform_group" && state.pendingOutboxCount > 0) {
+  if (page === "channels" && tabId === "hub" && state.pendingOutboxCount > 0) {
     return `<span class="subnav-badge alert">${state.pendingOutboxCount}</span>`;
   }
-  if (page === "channels" && groupId === "ext_group" && state.mcpConnectedCount > 0) {
+  if (page === "channels" && tabId === "qq") {
+    const ob = (state.brain && state.brain.onebot) || {};
+    return `<span class="seg-dot ${ob.online ? "ok" : ""}" title="${ob.online ? "QQ 在线" : "QQ 未在线"}"></span>`;
+  }
+  if (page === "extensions" && tabId === "mcp" && state.mcpConnectedCount > 0) {
     return `<span class="subnav-badge">${state.mcpConnectedCount}</span>`;
+  }
+  if (page === "brain" && tabId === "models") {
+    const provCount = ((state.modelsCfg && state.modelsCfg.providers) || []).length;
+    return provCount ? `<span class="subnav-badge">${provCount}</span>` : "";
   }
   return "";
 }
@@ -187,75 +197,30 @@ function subtabBadgeFor(page, groupId) {
 function renderTopSubnav() {
   const bar = $("subnav-bar");
   if (!bar) return;
-  const groups = WORKSPACE_SUBTABS[state.page] || [];
-  if (!groups.length) {
+  const tabs = WORKSPACE_SUBTABS[state.page] || [];
+  if (!tabs.length) {
     bar.innerHTML = "";
+    bar.classList.add("empty");
     return;
   }
-  const curTab = selectedSubtabFor(state.page);
-  const activeGrp = findSubtabGroup(state.page, curTab);
-  bar.innerHTML = groups
-    .map((g) => {
-      const isAct = activeGrp && activeGrp.id === g.id;
-      return `<button type="button" class="subnav-btn ${isAct ? "active" : ""}" data-subnav-grp="${esc(g.id)}" data-subnav-default="${esc(g.defaultTab)}">${esc(g.label)}${subtabBadgeFor(state.page, g.id)}</button>`;
+  bar.classList.remove("empty");
+  const curTab = selectedSubtabFor(state, state.page);
+  bar.innerHTML = tabs
+    .map(([id, label]) => {
+      const isAct = curTab === id;
+      return `<button type="button" role="tab" aria-selected="${isAct}" class="subnav-btn ${isAct ? "active" : ""}" data-subnav-tab="${esc(id)}">${esc(label)}${subtabBadgeFor(state.page, id)}</button>`;
     })
     .join("");
-  bar.querySelectorAll("[data-subnav-grp]").forEach((btn) => {
+  bar.querySelectorAll("[data-subnav-tab]").forEach((btn) => {
     btn.onclick = () => {
-      const grpId = btn.dataset.subnavGrp;
-      const curGrp = findSubtabGroup(state.page, selectedSubtabFor(state.page));
-      if (curGrp && curGrp.id === grpId) return;
+      const next = btn.dataset.subnavTab;
+      if (selectedSubtabFor(state, state.page) === next) return;
       clearPageTimers();
-      setSubtabFor(state.page, btn.dataset.subnavDefault);
+      setSubtabFor(state, state.page, next);
       renderTopSubnav();
       renderPage();
     };
   });
-}
-
-function mountInnerSegBar(stage) {
-  const curTab = selectedSubtabFor(state.page);
-  const activeGrp = findSubtabGroup(state.page, curTab);
-  const children = (activeGrp && activeGrp.children) || [];
-  if (children.length <= 1) return stage;
-
-  const segBar = document.createElement("div");
-  segBar.className = "ak-seg-bar";
-  const obOnline = Boolean(state.brain && state.brain.onebot && state.brain.onebot.online);
-  const provCount = ((state.modelsCfg && state.modelsCfg.providers) || []).length;
-  segBar.innerHTML = `
-    <div class="ak-seg-tabs" role="tablist">
-      ${children
-        .map(([cid, clabel]) => {
-          let badge = "";
-          if (state.page === "channels" && cid === "hub" && state.pendingOutboxCount > 0) {
-            badge = `<span class="subnav-badge alert">${state.pendingOutboxCount}</span>`;
-          } else if (state.page === "channels" && cid === "qq") {
-            badge = `<span class="ak-seg-dot ${obOnline ? "ok" : ""}" title="${obOnline ? "QQ 在线" : "QQ 未在线"}"></span>`;
-          } else if (state.page === "channels" && cid === "mcp" && state.mcpConnectedCount > 0) {
-            badge = `<span class="subnav-badge">${state.mcpConnectedCount}</span>`;
-          } else if (state.page === "brain" && cid === "models" && provCount > 0) {
-            badge = `<span class="subnav-badge">${provCount}</span>`;
-          }
-          return `<button type="button" role="tab" aria-selected="${curTab === cid}" class="ak-seg-btn ${curTab === cid ? "active" : ""}" data-inner-tab="${esc(cid)}"><span>${esc(clabel)}</span>${badge}</button>`;
-        })
-        .join("")}
-    </div>
-  `;
-  segBar.querySelectorAll("[data-inner-tab]").forEach((btn) => {
-    btn.onclick = () => {
-      const next = btn.dataset.innerTab;
-      if (selectedSubtabFor(state.page) === next) return;
-      clearPageTimers();
-      setSubtabFor(state.page, next);
-      renderTopSubnav();
-      renderPage();
-    };
-  });
-  const bodyHost = document.createElement("div");
-  stage.appendChild(segBar);
-  stage.appendChild(bodyHost);
-  return bodyHost;
 }
 
 const pageCtx = {
@@ -264,38 +229,23 @@ const pageCtx = {
   renderPage,
   openDebugDrawer,
   closeDebugDrawer,
+  onBus(event, fn, key = event) {
+    const slot = String(key || event || "");
+    const prev = _pageBusMap.get(slot);
+    if (prev) {
+      try { prev(); } catch {}
+    }
+    const off = uiBus.on(event, fn);
+    _pageBusMap.set(slot, off);
+    return off;
+  },
 };
 
 async function navigate(rawPage, subTab = "") {
-  const key = String(rawPage || "home").trim() || "home";
-  const page = PAGE_ALIASES[key] || key;
-
-  // Map legacy hashes to exact subtabs cleanly
-  if (!subTab) {
-    if (key === "overview") subTab = "live";
-    else if (key === "logs") subTab = "traces";
-    else if (key === "flow") subTab = "flow";
-    else if (key === "prompts") subTab = "prompts";
-    else if (key === "models") subTab = "models";
-    else if (key === "bindings") subTab = "routing";
-    else if (key === "persona" || key === "personas") subTab = "self_model";
-    else if (key === "qq") subTab = "qq";
-    else if (key === "plugins") subTab = state.pluginsTab || "overview";
-  } else if (key === "prompts" && subTab === "flow") {
-    // Legacy navigate("prompts", "flow") -> #debug/flow
-    state.debugTab = "flow";
-    return navigate("debug", "flow");
-  } else if (key === "prompts" && subTab === "studio") {
-    subTab = "prompts";
-  } else if (key === "plugins") {
-    state.channelsTab = subTab;
-    state.pluginsTab = subTab;
-  }
-
-  const targetPage = PAGE_TITLES[page] ? page : "home";
-  const prevSub = selectedSubtabFor(state.page);
-  if (subTab) setSubtabFor(targetPage, subTab);
-  const nextSub = selectedSubtabFor(targetPage);
+  const [targetPage, targetSub] = resolveRoute(rawPage, subTab);
+  const prevSub = selectedSubtabFor(state, state.page);
+  setSubtabFor(state, targetPage, targetSub);
+  const nextSub = selectedSubtabFor(state, targetPage);
 
   if (targetPage !== state.page || nextSub !== prevSub) {
     clearPageTimers();
@@ -318,28 +268,33 @@ async function renderPage() {
   const host = $("content");
   if (!host) return;
   setLoading(true);
+  clearPageSubscriptions();
   const stage = document.createElement("div");
   stage.className = "sf-page-stage";
   stage.dataset.navSeq = String(seq);
+  // 注意：不能用 dataset.page（会生成 data-page，被全局导航点击代理当成跳转链接）
+  stage.dataset.navPage = state.page;
   try {
     await syncTopBar();
     if (seq !== _navSeq) return;
     renderTopSubnav();
     host.replaceChildren(stage);
-    const pageRoot = mountInnerSegBar(stage);
+    const pageRoot = stage;
     if (state.page === "home") await renderHome(pageRoot, pageCtx);
     else if (state.page === "chat") await renderChat(pageRoot, pageCtx);
     else if (state.page === "debug") await renderDebugWorkbench(pageRoot, pageCtx);
     else if (state.page === "memory") await renderMemory(pageRoot, pageCtx);
+    else if (state.page === "persona") await renderPersona(pageRoot, pageCtx);
     else if (state.page === "brain") await renderBrain(pageRoot, pageCtx);
     else if (state.page === "channels") {
-      if (state.channelsTab === "hub") await renderChannelsHub(pageRoot, pageCtx);
-      else if (state.channelsTab === "qq") await renderQQ(pageRoot, pageCtx);
-      else if (state.channelsTab === "mcp") await renderMCPHub(pageRoot, pageCtx);
-      else {
-        state.pluginsTab = state.channelsTab || "overview";
-        await renderPlugins(pageRoot, pageCtx);
-      }
+      if (state.channelsTab === "qq") await renderQQ(pageRoot, pageCtx);
+      else if (state.channelsTab === "bilibili") await renderChannelBilibili(pageRoot, pageCtx);
+      else await renderChannelsHub(pageRoot, pageCtx);
+    } else if (state.page === "extensions") {
+      if (state.extTab === "network") await renderExtNetwork(pageRoot, pageCtx);
+      else if (state.extTab === "memes") await renderExtMemes(pageRoot, pageCtx);
+      else if (state.extTab === "mcp") await renderMCPHub(pageRoot, pageCtx);
+      else await renderPlugins(pageRoot, pageCtx);
     }
   } catch (e) {
     if (seq !== _navSeq) return;
@@ -393,31 +348,33 @@ function openCommandPalette() {
   if (!dlg || !inp || !list) return;
 
   const actions = [
-    { label: "总览 · 状态与活跃会话", hint: "#home", run: () => navigate("home") },
+    { label: "总览 · 模型缓存 / 平台矩阵 / 实时调用", hint: "#home", run: () => navigate("home") },
     { label: "对话 · 网页直聊与群聊窗口", hint: "#chat", run: () => navigate("chat") },
-    { label: "人设与记忆 · 聊天记忆列表", hint: "#memory · units", run: () => navigate("memory", "units") },
-    { label: "人设与记忆 · 认识的人（印象与细节）", hint: "#memory · persons", run: () => navigate("memory", "persons") },
-    { label: "人设与记忆 · 基础人设 (persona.md)", hint: "#memory · identity", run: () => navigate("memory", "identity") },
-    { label: "人设与记忆 · 自我认知 (SELF.md)", hint: "#memory · self_model", run: () => navigate("memory", "self_model") },
-    { label: "人设与记忆 · 说话风格与示范", hint: "#memory · voice", run: () => navigate("memory", "voice") },
-    { label: "人设与记忆 · 临时自我笔记", hint: "#memory · self_notes", run: () => navigate("memory", "self_notes") },
-    { label: "人设与记忆 · 长对话摘要与入库记录", hint: "#memory · diaries", run: () => navigate("memory", "diaries") },
-    { label: "人设与记忆 · 成长审阅与技能库", hint: "#memory · growth", run: () => navigate("memory", "growth") },
-    { label: "平台与插件 · 多平台总览与草稿箱", hint: "#channels · hub", run: () => navigate("channels", "hub") },
-    { label: "平台与插件 · QQ 连接与风控", hint: "#channels · qq", run: () => navigate("channels", "qq") },
-    { label: "平台与插件 · 内置能力与插件", hint: "#channels · overview", run: () => navigate("channels", "overview") },
-    { label: "平台与插件 · B站 / 联网 / 搜图 / 梗库", hint: "#channels · network", run: () => navigate("channels", "network") },
-    { label: "平台与插件 · MCP 工具扩展", hint: "#channels · mcp", run: () => navigate("channels", "mcp") },
-    { label: "平台与插件 · 表情包图库", hint: "#channels · media", run: () => navigate("channels", "media") },
-    { label: "模型与设置 · 模型分工、节奏与思考强度", hint: "#brain · routing", run: () => navigate("brain", "routing") },
-    { label: "模型与设置 · 模型服务商 (API Key)", hint: "#brain · models", run: () => navigate("brain", "models") },
-    { label: "模型与设置 · 系统提示词", hint: "#brain · prompts", run: () => navigate("brain", "prompts") },
-    { label: "模型与设置 · 自主活动与待办", hint: "#brain · autonomy", run: () => navigate("brain", "autonomy") },
-    { label: "模型与设置 · 高级参数", hint: "#brain · knobs", run: () => navigate("brain", "knobs") },
-    { label: "运行日志 · 状态与手动触发", hint: "#debug · live", run: () => navigate("debug", "live") },
-    { label: "运行日志 · 模型调用记录", hint: "#debug · flow", run: () => navigate("debug", "flow") },
-    { label: "运行日志 · 思考轨迹与日志", hint: "#debug · traces", run: () => navigate("debug", "traces") },
-    { label: "运行日志 · 原始状态 JSON", hint: "#debug · raw", run: () => navigate("debug", "raw") },
+    { label: "聊天通道 · 多平台总览与审阅箱", hint: "#channels · hub", run: () => navigate("channels", "hub") },
+    { label: "聊天通道 · QQ 接入与风控", hint: "#channels · qq", run: () => navigate("channels", "qq") },
+    { label: "聊天通道 · B 站接入（登录 + 互动）", hint: "#channels · bilibili", run: () => navigate("channels", "bilibili") },
+    { label: "人设与自我 · 基础人设 (persona.md)", hint: "#persona · identity", run: () => navigate("persona", "identity") },
+    { label: "人设与自我 · 自我认知 (SELF.md)", hint: "#persona · self_model", run: () => navigate("persona", "self_model") },
+    { label: "人设与自我 · 说话风格与示范", hint: "#persona · voice", run: () => navigate("persona", "voice") },
+    { label: "人设与自我 · 临时自我笔记", hint: "#persona · self_notes", run: () => navigate("persona", "self_notes") },
+    { label: "记忆与成长 · 记忆列表", hint: "#memory · units", run: () => navigate("memory", "units") },
+    { label: "记忆与成长 · 认识的人（印象与细节）", hint: "#memory · persons", run: () => navigate("memory", "persons") },
+    { label: "记忆与成长 · 长对话摘要", hint: "#memory · diaries", run: () => navigate("memory", "diaries") },
+    { label: "记忆与成长 · 入库记录", hint: "#memory · routes", run: () => navigate("memory", "routes") },
+    { label: "记忆与成长 · 成长审阅与技能库", hint: "#memory · growth", run: () => navigate("memory", "growth") },
+    { label: "模型与提示词 · 模型分工与节奏", hint: "#brain · routing", run: () => navigate("brain", "routing") },
+    { label: "模型与提示词 · 模型服务商 (API Key)", hint: "#brain · models", run: () => navigate("brain", "models") },
+    { label: "模型与提示词 · 系统提示词", hint: "#brain · prompts", run: () => navigate("brain", "prompts") },
+    { label: "模型与提示词 · 自主活动与待办", hint: "#brain · autonomy", run: () => navigate("brain", "autonomy") },
+    { label: "模型与提示词 · 高级参数", hint: "#brain · knobs", run: () => navigate("brain", "knobs") },
+    { label: "插件与能力 · 内置与外部插件", hint: "#extensions · plugins", run: () => navigate("extensions", "plugins") },
+    { label: "插件与能力 · 联网搜索与梗库", hint: "#extensions · network", run: () => navigate("extensions", "network") },
+    { label: "插件与能力 · 表情包图库", hint: "#extensions · memes", run: () => navigate("extensions", "memes") },
+    { label: "插件与能力 · MCP 工具扩展", hint: "#extensions · mcp", run: () => navigate("extensions", "mcp") },
+    { label: "调用与日志 · 模型调用透视", hint: "#debug · flow", run: () => navigate("debug", "flow") },
+    { label: "调用与日志 · 状态与手动触发", hint: "#debug · live", run: () => navigate("debug", "live") },
+    { label: "调用与日志 · 思考轨迹与日志", hint: "#debug · traces", run: () => navigate("debug", "traces") },
+    { label: "调用与日志 · 原始状态 JSON", hint: "#debug · raw", run: () => navigate("debug", "raw") },
     { label: "打开新人上手指南", hint: "教程", run: () => openOnboardingModal(pageCtx) },
     { label: "打开 / 关闭快捷调试面板", hint: "Alt+D", run: toggleDebugDrawer },
     { label: `自定义 ${getBotName()} 名称、头像与配色`, hint: "外观", run: () => openBrandingStudioModal(() => renderPage()) },
@@ -533,30 +490,29 @@ function connectWS() {
       }
       if (msg.type === "outbox_update") {
         if (msg.data && msg.data.action === "created") {
-          toast("收到一条待审阅的外发草稿（平台与插件 → 多平台总览）");
+          toast("收到一条待审阅的外发草稿（聊天通道 → 多平台总览）");
         }
         syncTopBar().then(() => renderTopSubnav());
-        if (window.__sfRefreshChannelsHub) window.__sfRefreshChannelsHub();
-        if (window.__sfRefreshHome) window.__sfRefreshHome();
+        uiBus.emit("outbox:changed", msg.data || {});
       }
       if (msg.type === "growth_proposal_update") {
         if (msg.data && msg.data.action === "created") {
-          toast("收到一条待审成长提案（人设与记忆 → 成长与技能）");
+          toast("收到一条待审成长提案（记忆与成长 → 成长与技能）");
         }
         syncTopBar().then(() => renderTopSubnav());
-        if (window.__sfRefreshGrowth) window.__sfRefreshGrowth();
-        if (window.__sfRefreshHome) window.__sfRefreshHome();
-      }
-      if (state.page === "chat" && (msg.type === "message_received" || msg.type === "message_sent")) {
-        if (window.__sfRefreshChatTimeline) window.__sfRefreshChatTimeline();
+        uiBus.emit("growth:changed", msg.data || {});
       }
       if (msg.type === "llm_call") {
-        if (state.page === "debug" && state.debugTab === "flow" && window.__sfRefreshPromptsFlow) {
-          window.__sfRefreshPromptsFlow();
-        }
+        uiBus.emit("llm:call", msg.data || {});
         if (state.debugDrawerOpen) {
           renderDebugDrawer($("debug-drawer-body"), pageCtx);
         }
+      }
+      if (state.page === "chat" && (msg.type === "message_received" || msg.type === "message_sent")) {
+        uiBus.emit("chat:message", msg.data || {});
+      }
+      if (msg.type === "channels_changed" || msg.type === "onebot_status") {
+        uiBus.emit("channels:changed", { ...(msg.data || {}), fromWs: true });
       }
       if (state.page === "debug" && state.debugTab === "traces" && !state.livePaused && $("logs-live-box")) {
         const d = document.createElement("div");
@@ -595,7 +551,7 @@ if ($("btn-brand-quick-edit")) $("btn-brand-quick-edit").onclick = openBranding;
 if ($("btn-wallpaper-quick")) $("btn-wallpaper-quick").onclick = () => openWallpaperStudioModal();
 
 if ($("top-mood-pill")) $("top-mood-pill").onclick = () => navigate("debug", "live");
-if ($("top-qq-pill")) $("top-qq-pill").onclick = () => navigate("channels", "qq");
+if ($("top-channels-pill")) $("top-channels-pill").onclick = () => navigate("channels", "hub");
 if ($("top-speak-pill")) {
   $("top-speak-pill").onclick = async () => {
     const g = (state.brain && state.brain.guard) || {};
@@ -614,6 +570,10 @@ if ($("top-speak-pill")) {
     if (state.page === "debug" && state.debugTab === "live") renderPage();
   };
 }
+
+uiBus.on("channels:changed", (d) => {
+  if (!d || !d.fromWs) syncTopBar();
+});
 
 applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
 if ($("btn-theme-toggle")) {
@@ -645,7 +605,8 @@ window.addEventListener("keydown", (e) => {
 
 window.addEventListener("hashchange", () => {
   const target = location.hash.replace(/^#/, "") || "home";
-  if (target !== state.page) navigate(target);
+  const [page] = resolveRoute(target, "");
+  if (page !== state.page) navigate(page);
 });
 
 (async function boot() {

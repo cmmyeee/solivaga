@@ -17,39 +17,42 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 ROUTE_TABLE = ROOT / "tests" / "fixtures" / "phase5_route_table.json"
 
-# Page-local aliases that are already bound to one AppConfig subtree (or a
-# page-specific config response from the same backend model).
 CONFIG_ALIASES = {
-    "onboarding.js": {"persona": "persona", "ob": "onebot"},
-    "pages/brain.js": {
+    "js/onboarding.js": {"pCfg": "persona", "ob": "onebot"},
+    "js/pages/brain.js": {
         "hf": "heartflow",
         "memCfg": "memory",
         "visCfg": "plugins.vision",
         "autoCfg": "autonomy",
     },
-    "pages/memory.js": {"memCfg": "memory"},
-    "pages/plugins.js": {
+    "js/pages/memory.js": {"memCfg": "memory"},
+    "js/pages/ext_network.js": {
         "surfCfg": "plugins.surf",
-        "biliCfg": "plugins.bilibili",
-        "memeCfg": "plugins.memes",
         "mwCfg": "plugins.memewiki",
     },
-    "pages/persona.js": {"pCfg": "persona"},
-    "pages/qq.js": {
+    "js/pages/ext_memes.js": {"memeCfg": "plugins.memes"},
+    "js/pages/channel_bilibili.js": {
+        "biliToolCfg": "plugins.bilibili",
+        "biliChCfg": "channels.bilibili",
+    },
+    "js/pages/persona.js": {"pCfg": "persona"},
+    "js/pages/qq.js": {
         "ob": "onebot",
         "g": "guard",
         "npkCfg": "plugins.napuketto",
     },
-    "pages/growth_skills.js": {"gcfg": "growth"},
-    "pages/channels_hub.js": {"biliCfg": "channels.bilibili"},
+    "js/pages/growth_skills.js": {"gcfg": "growth"},
+    # 只拉 /api/plugins 的页面，没有页面级 config 别名
+    "js/pages/plugins.js": {},
 }
 
 
 def _web_text(rel: str = "") -> str:
     base = WEB / rel if rel else WEB
     files = [base] if base.is_file() else sorted(base.rglob("*.js"))
+    # 曾经因为别名少了 js/ 前缀导致静默扫到 0 字节：这里必须硬断言
+    assert files, f"no web source files matched: {rel or 'web/**/*.js'}"
     return "\n".join(p.read_text(encoding="utf-8") for p in files)
-
 
 def _knob_groups() -> list[dict]:
     """Ask Node to evaluate the existing ES module; no browser or network needed."""

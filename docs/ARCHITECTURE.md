@@ -1,6 +1,6 @@
 # Solivaga 系统架构总览
 
-> 对应当前主线架构（`v1.2.28+`）。Solivaga 是一个**单一自我（Single-Ego）多平台 AI Agent 框架与 Windows 桌面端**，全部业务状态本地保存在 SQLite（`brain.sqlite`）与 Markdown 记忆目录中。
+> 对应当前主线架构（`v1.2.33+`）。Solivaga 是一个**单一自我（Single-Ego）多平台 AI Agent 框架与 Windows 桌面端**，全部业务状态本地保存在 SQLite（`brain.sqlite`）与 Markdown 记忆目录中。
 
 ---
 

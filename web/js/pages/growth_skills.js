@@ -218,11 +218,13 @@ export async function renderGrowthAndSkills(root, ctx) {
     </section>
   `;
 
-  window.__sfRefreshGrowth = () => {
-    if (state.page === "memory" && state.memTab === "growth") {
-      renderGrowthAndSkills(root, ctx);
-    }
-  };
+  if (ctx && ctx.onBus) {
+    ctx.onBus("growth:changed", () => {
+      if (state.page === "memory" && state.memTab === "growth") {
+        renderGrowthAndSkills(root, ctx);
+      }
+    });
+  }
 
   $("gr-save-cfg").onclick = async () => {
     await api("/api/growth/config", {

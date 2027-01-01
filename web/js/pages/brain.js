@@ -2,7 +2,7 @@ import { esc, renderInlineMarkdown } from "../../md.js";
 import { $, api, cfgGet, cfgSet, closeModal, fmtDateTime, showModal, toast, toggleSwitchHtml } from "../api.js";
 import { getBotName } from "../branding.js";
 import { EFFORT_LABELS, KNOB_GROUPS, MODEL_TEMPLATES, ROLE_META, state } from "../state.js";
-import { renderPrompts } from "./prompts.js?v=164";
+import { renderPrompts } from "./prompts.js?v=171";
 
 export async function renderBrain(root, ctx) {
   if (state.brainTab === "prompts") {

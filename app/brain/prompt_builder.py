@@ -110,6 +110,8 @@ class PromptBuilder:
         channel_style_hint: str = "",
         thread_context: dict[str, Any] | None = None,
         skill_index: str = "",
+        channel_label: str = "",
+        include_meme_palette: bool = True,
     ) -> list[dict[str, Any]]:
 
         return self.build_planner_messages_from_input(
@@ -133,6 +135,7 @@ class PromptBuilder:
                 planner_supports_vision=planner_supports_vision,
                 is_owner_context=is_owner_context,
                 thread_context=thread_context, skill_index=skill_index,
+                channel_label=channel_label, include_meme_palette=include_meme_palette,
             )
         )
 

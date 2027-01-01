@@ -466,6 +466,11 @@ def register_channels_hub_routes(ctx: RouterContext) -> None:
             else:
                 await runtime.bilibili_channel.stop()
             return {"ok": True, "channel": runtime.channels.snapshot_one("bilibili")}
+        adapter = runtime.channels.get(pid)
+        if adapter is not None and pid != "web":
+            # 非内置已注册通道（如外部插件通道）：启停意图由通道自己持久化
+            await adapter.set_enabled(enabled)
+            return {"ok": True, "channel": runtime.channels.snapshot_one(pid)}
         raise HTTPException(status_code=400, detail=f"通道 {pid} 不支持切换")
 
     @app.put("/api/channels/bilibili/config")

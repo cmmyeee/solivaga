@@ -232,3 +232,4 @@ class DeliveryReceipt(BaseModel):
     message_id: str | None = None
     error: str = ""
     retcode: int | None = None
+    deferred_to_review: bool = False

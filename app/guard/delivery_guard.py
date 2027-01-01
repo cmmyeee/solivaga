@@ -30,8 +30,14 @@ class DeliveryGuard:
         chat_type: str,
         is_direct_trigger: bool = False,
         is_owner: bool = False,
+        manual_review: bool = False,
         now: datetime | None = None,
     ) -> GuardCheckResult:
+        """统一出站闸门。
+
+        manual_review=True 表示主人在审阅箱里刚手动点批准：保留 paused_speaking / 熔断 /
+        每小时硬上限，但跳过夜间静默与全局/群冷却（拟人节奏不该拦人工放行）。
+        """
         # Web console owner chat never blocked by QQ anti-spam limits
         if platform == "web":
             if self.config.app.guard.paused_speaking:
@@ -45,7 +51,7 @@ class DeliveryGuard:
             return GuardCheckResult(False, f"risk_breaker:{self.breaker.last_reason}")
 
         g = self.config.app.guard
-        if g.quiet_hours_enabled and is_quiet_hour(g.quiet_start_hour, g.quiet_end_hour, now):
+        if not manual_review and g.quiet_hours_enabled and is_quiet_hour(g.quiet_start_hour, g.quiet_end_hour, now):
             if not (chat_type == "private" and is_owner):
                 return GuardCheckResult(False, "quiet_hours")
 
@@ -53,11 +59,11 @@ class DeliveryGuard:
         bypass_group = is_direct_trigger and chat_type == "group"
         ok, reason = self.limiter.check(
             stream_id,
-            is_group=(chat_type == "group" and not bypass_group),
-            global_cooldown_sec=g.global_cooldown_sec,
-            group_cooldown_sec=g.group_cooldown_sec,
+            is_group=(chat_type == "group" and not bypass_group and not manual_review),
+            global_cooldown_sec=0 if manual_review else g.global_cooldown_sec,
+            group_cooldown_sec=0 if manual_review else g.group_cooldown_sec,
             max_per_hour=g.max_replies_per_hour,
-            bypass_cooldown=(chat_type == "private" and is_owner),
+            bypass_cooldown=(chat_type == "private" and is_owner) or manual_review,
         )
         return GuardCheckResult(ok, reason)
 

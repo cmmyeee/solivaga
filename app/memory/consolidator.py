@@ -62,6 +62,13 @@ def _default_side_product_rules() -> str:
     from app.brain.prompt_overrides import DEFAULT_CONSOLIDATOR_SIDE_PRODUCTS
 
     return DEFAULT_CONSOLIDATOR_SIDE_PRODUCTS
+
+
+def _default_consolidator_core() -> str:
+    """整编主干字段与槽位规则（可在「系统提示词」页热编辑，未覆盖时与旧硬编码逐字一致）。"""
+    from app.brain.prompt_overrides import DEFAULT_CONSOLIDATOR_CORE
+
+    return DEFAULT_CONSOLIDATOR_CORE
 _V1_JSON_TAIL = (
     "严格输出 JSON：{\"skip\":false,\"summary\":\"...\",\"keywords\":\"词1 词2 词3\","
     "\"emotion\":\"neutral|happy|funny|tired|annoyed\",\"importance\":0.5,"
@@ -646,38 +653,14 @@ class MemoryConsolidator(ThreadClusterMixin):
                 f"以“我({self_name})”为主语写自己看了/想了/做了什么；严禁编造“对 [群聊]/对 [某人] 说了”这种不存在的对象，也不要虚构听众。\n"
             )
 
+        _core_rules = (
+            self.config.get_prompt("consolidator_core", _default_consolidator_core())
+            if hasattr(self.config, "get_prompt")
+            else _default_consolidator_core()
+        )
         sys_prompt = (
             summary_rule
-            + "字段要求：\n"
-            "1. summary：45~150 字忠实摘要，只陈述本段原文明确发生的事与具体发言人；"
-            "**严禁猜测或补全原文未出现的人名**，原文使用模糊指代（如“他/那个人/主人/主人大人”）时原样保留（例如“某机器人称其主人开播”），绝不脑补归属。\n"
-            "2. entities：字符串数组，仅含关键人名/物品/食物/地点/专有名词（禁含“已核实/meme/日常”等废标签）。\n"
-            "3. keywords_aliases：字符串，补充 4~8 个口语近义/同义搜索词（空格分隔，例如“理了光头”补“秃头 没头发 剃光”）。\n"
-            "4. category：'episode' | 'stream_lore' | 'knowledge'。\n"
-            "5. mem_action：'ADD' | 'UPDATE' | 'DELETE' | 'NONE' 四选一。"
-            "NONE=本段核心信息已有 M* 完整涵盖，或纯水聊拌嘴/斗图/发呆，跳过；"
-            "UPDATE=对某条 M* 有新进展/补充/更正，填 target_alias 并给出合并后的完整 summary；"
-            "DELETE=有人明确否认/指出某条 M* 记错了，填 target_alias（不新写垃圾条）；"
-            "ADD=确属库里没有的新事件/新知识。"
-            "target_alias 只允许填本轮【库里已有相似旧记忆】列出的 M0..M4；严禁填真实 memory_id 或自造编号。\n"
-            "6. supersedes：兼容旧协议的数组，只允许填本轮列出的 M0..M4；绝不能填真实 memory_id。\n"
-            "7. facts：数组，仅提取跨天有用事实，每项 {person_id, category('identity'|'preference'|'taboo'|'temporary_state'|'bot_meta'), "
-            "slot_key, content, addressee_target('SELF'|'OTHER_BOT'|'PEER'), is_banter(bool), confidence(0~1), ttl_days(int|null)}。\n"
-            "   - 单值槽不加后缀（如 nickname_for_bot）；多值偏好/禁忌槽**必须带子实体后缀**（如 diet_dislike:香菜, game_fav:以撒, drink_fav:美式咖啡）；\n"
-            "   - 若【已有槽位】中已有同语义事实，**必须沿用其完全相同的 slot_key**；\n"
-            "   - slot_key 只写**属性名**，不写具体值、更不写整句：写 `reply_length_pref`，不要写 `reply_length_pref:嫌机器人回消息字数太多`；"
-            "写 `taboo_video_stats`，不要写 `taboo_video_stats:爱听人提自己视频播放量`；写 `game_fav:以撒`，不要写 `game_fav:卡关时会开以撒控制台作弊`；\n"
-            "   - slot_key 标识部分 ≤ 24 字符，冒号后的后缀只放**子实体名**且 ≤ 8 字；\n"
-            "   - 这几个常用单值键固定用现成的，别自造同义变体：`nickname_for_bot`(对我的称呼)、`speech_style`(说话风格)、"
-            "`student_status`(学生身份)、`qq_number`、`bilibili_up`、`relation_to_bot`；\n"
-            "   - **一个键只装一条规则**：同一个键第二次写入会覆盖上一次。意思不同的要求必须另起更具体的键"
-            "（“别每条都回长段”用 `reply_length_pref`、“别把一句拆成两条发”用 `reply_split_pref`、"
-            "“别抬杠反问”用 `taboo_contest`），严禁把两件事塞进同一个键；\n"
-            "   - **绝对禁止**为群内其他机器人（如 `[其他机器人:某某]` 及其名字本身）建立任何规则或槽位（不要用 `:某某` 之类的机器人名后缀）；"
-            "凡针对 `[其他机器人:...]` 说的称呼/回复字数/闭嘴/态度要求，addressee_target 必须标 'OTHER_BOT'，且不得提取进任何人的事实；\n"
-            "   - **绝对禁止**提取针对机器人调试/运维的临时抱怨（例如“太人机/话多/出bug重启/热记忆只有几条/默认表情包/少刷屏”）；\n"
-            "   - 发言人陈述自身客观偏好/禁忌/饮食习惯（即使是对其他机器人或群友说的，如不吃香菜/玩某款游戏），仍正常提取为该发言人事实；\n"
-            "   - 明显玩笑起哄/夸张反话/斗图斗嘴不要提取为人格事实；确需记录时必须标 is_banter: true、confidence <= 0.45。\n"
+            + _core_rules
             + _SKIP_RULE
             + (
                 self.config.get_prompt("consolidator_side_products", _default_side_product_rules())
@@ -1395,12 +1378,23 @@ class MemoryConsolidator(ThreadClusterMixin):
             str(r["display_name"]).strip() for r in bot_rows if str(r.get("display_name") or "").strip()
         }
         if cfg_bot_uids:
-            all_p_rows = await self.db.fetchall("SELECT person_id, platform_uid, display_name FROM persons")
+            # onebot.bot_ids 只对 QQ 账号生效：合并档案的主平台可能不是 QQ，必须查身份映射表。
+            all_p_rows = await self.db.fetchall(
+                "SELECT person_id, platform_uid, display_name FROM persons WHERE platform = 'qq'"
+            )
             for pr in all_p_rows:
                 if str(pr.get("platform_uid") or "") in cfg_bot_uids and pr.get("person_id"):
                     bot_pids.add(str(pr["person_id"]))
                     if str(pr.get("display_name") or "").strip():
                         bot_names.add(str(pr["display_name"]).strip())
+            i_rows = await self.db.fetchall(
+                "SELECT person_id, platform_uid, latest_nickname FROM person_identities WHERE platform = 'qq'"
+            )
+            for ir in i_rows:
+                if str(ir.get("platform_uid") or "") in cfg_bot_uids and ir.get("person_id"):
+                    bot_pids.add(str(ir["person_id"]))
+                    if str(ir.get("latest_nickname") or "").strip():
+                        bot_names.add(str(ir["latest_nickname"]).strip())
         return bot_pids, bot_names
 
     # ------------------------------------------------------------------

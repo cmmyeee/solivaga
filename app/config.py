@@ -236,6 +236,10 @@ class HeartFlowConfig(BaseModel):
     # 若接入 OpenAI/Anthropic 等 ~5 分钟内存缓存模型，可显式设为 360 秒，闲置超时且窗口 >= min_tokens 时自动轻装换窗。
     hot_session_stale_cache_idle_sec: int = 0
     hot_session_stale_cache_min_tokens: int = 16000
+    # 群聊跨场静默温和换窗：群聊冷场 >= 该秒数且本热窗已累计 >= min_turns 轮时平滑重置（0 关闭；合法值 0 或 >=300）。
+    # 不按轮数硬切，群聊连续活跃对聊期间完全不触发，保热聊 KV-Cache。
+    hot_session_group_topic_gap_sec: int = 1800
+    hot_session_group_topic_gap_min_turns: int = 6
     # 单条超大工具输出在回合提交入热窗口时一次性截断压缩，后续轮次不再原地改写历史（保 KV 前缀不变）。
     hot_session_tool_commit_max_chars: int = 3200
     # 单个热窗口内最多原生保留多少张 user 原图（提交时不剥离，后续追问直接命中 KV-Cache 零延迟不失忆）；
@@ -250,6 +254,26 @@ class HeartFlowConfig(BaseModel):
         except (TypeError, ValueError):
             return 4
         return max(0, min(12, n))
+
+    @field_validator("hot_session_group_topic_gap_sec", mode="before")
+    @classmethod
+    def _clamp_group_topic_gap(cls, v: Any) -> int:
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            return 1800
+        if n <= 0:
+            return 0
+        return max(300, n)
+
+    @field_validator("hot_session_group_topic_gap_min_turns", mode="before")
+    @classmethod
+    def _clamp_group_topic_gap_turns(cls, v: Any) -> int:
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            return 6
+        return max(1, min(50, n))
 
 
 class GuardConfig(BaseModel):

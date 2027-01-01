@@ -518,12 +518,15 @@ export async function renderChat(root, ctx) {
     $("modal-thread-close").onclick = closeModal;
   };
 
-  window.__sfRefreshChatTimeline = async () => {
-    if (state.page !== "chat") return;
-    await ctx.syncTopBar();
-    drawStreamList();
-    await loadActiveTimeline();
-  };
+  // 新消息事件（app.js 的 WS 分发）→ 只刷新聊天时间线，不整页重绘
+  if (ctx && ctx.onBus) {
+    ctx.onBus("chat:message", async () => {
+      if (state.page !== "chat") return;
+      await ctx.syncTopBar();
+      drawStreamList();
+      await loadActiveTimeline();
+    });
+  }
 
   const inp = $("chat-input");
   async function sendMessage() {

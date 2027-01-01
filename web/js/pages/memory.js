@@ -2,7 +2,6 @@ import { esc, renderInlineMarkdown, renderMarkdown } from "../../md.js";
 import { $, api, closeModal, fmtDateTime, showModal, toast, toggleSwitchHtml } from "../api.js";
 import { state } from "../state.js";
 import { renderGrowthAndSkills } from "./growth_skills.js";
-import { renderPersona } from "./persona.js?v=166";
 
 const POOL_META = {
   knowledge: { label: "通用知识", badge: "accent" },
@@ -62,10 +61,6 @@ function shortVisibility(v) {
 export async function renderMemory(root, ctx) {
   if (state.memTab === "growth") {
     await renderGrowthAndSkills(root, ctx);
-    return;
-  }
-  if (state.memTab === "self_model" || state.memTab === "identity" || state.memTab === "voice") {
-    await renderPersona(root, ctx, { embedded: true, embeddedTab: state.memTab });
     return;
   }
   const cfg = await api("/api/config/app");
@@ -189,103 +184,6 @@ export async function renderMemory(root, ctx) {
     const seq = (state.memSeq = (state.memSeq || 0) + 1);
     const ws = $("mem-workspace");
     if (!ws) return;
-
-    // --- TAB: 临时笔记 ---
-    if (state.memTab === "self_notes") {
-      const sn = await api("/api/memory/self_notes");
-      if (seq !== state.memSeq) return;
-      const active = sn.active || [];
-      const archived = sn.archived || [];
-
-      ws.innerHTML = `
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>临时自我笔记</h2>
-              <small>机器人平时顺手记下的短期感受（共 ${active.length} 条），复盘整理后会合并进「自我认知」</small>
-            </div>
-            <button class="btn small primary" id="sn-consolidate-into-self">立即整理进自我认知</button>
-          </div>
-          <div class="panel-body stack">
-            <div class="item-box" style="flex-wrap:wrap;background:var(--surface-2)">
-              <input id="sn-new-txt" style="flex:2;min-width:220px" placeholder="写一条最近的心得或近况..." />
-              <input id="sn-new-trigger" style="flex:1;min-width:160px" placeholder="由什么事触发（可选）" />
-              <input id="sn-new-weight" type="number" step="0.1" min="0.1" max="2.0" value="1.0" style="width:72px" title="重要度 (0.1~2.0)" />
-              <button class="btn small primary" id="sn-add-btn">添加笔记</button>
-            </div>
-
-            <div class="list-stack" style="max-height:520px">
-              ${
-                active.length
-                  ? active
-                      .map((n) => {
-                        const used = Number(n.used_count || 0);
-                        return `<div class="item-box">
-                          <div style="flex:1;min-width:0">
-                            <div class="md-prose" style="font-size:13.5px">${renderInlineMarkdown(n.narrative || "")}</div>
-                            <div class="row" style="gap:8px;margin-top:5px">
-                              <small>${n.trigger_text ? `起因：${esc(n.trigger_text)} · ` : ""}${fmtDateTime(n.created_at)}</small>
-                              ${used > 0 ? `<span class="badge accent">已引用 ${used} 次</span>` : ""}
-                            </div>
-                          </div>
-                          <button class="btn xs danger" data-del-sn="${esc(n.note_id)}">删除</button>
-                        </div>`;
-                      })
-                      .join("")
-                  : `<div class="empty-state">暂无临时笔记</div>`
-              }
-            </div>
-
-            ${
-              archived.length
-                ? `<details class="mem-archived">
-                    <summary>已合并归档的历史笔记 (${archived.length} 条)</summary>
-                    <div class="list-stack" style="max-height:220px;margin-top:8px">
-                      ${archived.map((n) => `<div class="item-box"><small>[${fmtDateTime(n.created_at)}] ${esc(n.narrative)}</small></div>`).join("")}
-                    </div>
-                  </details>`
-                : ""
-            }
-          </div>
-        </div>
-      `;
-
-      $("sn-consolidate-into-self").onclick = async () => {
-        $("sn-consolidate-into-self").disabled = true;
-        toast("正在整理笔记并更新自我认知...");
-        try {
-          const r = await api("/api/self_model/consolidate", { method: "POST", body: JSON.stringify({ mode: "sleep" }) });
-          const res = r.result || {};
-          toast(`整理完成：已吸收 ${(res.retired_notes || []).length} 条笔记`);
-          loadTab();
-        } catch (e) {
-          toast(`整理失败: ${e.message}`, true);
-          $("sn-consolidate-into-self").disabled = false;
-        }
-      };
-      $("sn-add-btn").onclick = async () => {
-        const txt = $("sn-new-txt").value.trim();
-        if (!txt) return toast("请输入笔记内容", true);
-        await api("/api/memory/self_notes", {
-          method: "POST",
-          body: JSON.stringify({
-            narrative: txt,
-            trigger: $("sn-new-trigger").value.trim(),
-            weight: Number($("sn-new-weight").value) || 1.0,
-          }),
-        });
-        toast("已添加临时笔记");
-        loadTab();
-      };
-      ws.querySelectorAll("[data-del-sn]").forEach((btn) => {
-        btn.onclick = async () => {
-          await api(`/api/memory/self_notes/${encodeURIComponent(btn.dataset.delSn)}`, { method: "DELETE" });
-          toast("已删除笔记");
-          loadTab();
-        };
-      });
-      return;
-    }
 
     // --- TAB: 入库记录 ---
     if (state.memTab === "routes") {

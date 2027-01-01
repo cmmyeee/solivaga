@@ -118,12 +118,50 @@ def _extract_image_ids_from_msg(msg: dict[str, Any]) -> list[str]:
     return out
 
 
+def _image_ids_in_msg_order(msg: dict[str, Any]) -> list[str]:
+    """按 image_url part 的出现顺序取它紧邻上文锚点里的 #img_xxx（取不到给空串）。"""
+    content = msg.get("content")
+    if not isinstance(content, list):
+        return []
+    out: list[str] = []
+    last_text = ""
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        ptype = part.get("type")
+        if ptype == "text":
+            last_text = str(part.get("text") or "")
+        elif ptype == "image_url":
+            ids = _IMG_ID_RE.findall(last_text)
+            out.append(ids[-1] if ids else "")
+    return out
+
+
+def _downgrade_stub_text(
+    ids: list[str],
+    image_summary_lookup: Callable[[str], str] | Mapping[str, str] | None = None,
+) -> str:
+    """本轮被降级为轻存根的图片说明（commit 时一次性写入，之后永不改写旧轮字节）。"""
+    stub_items: list[str] = []
+    for iid in ids[:4]:
+        cap = _lookup_image_summary(iid, image_summary_lookup) if iid else ""
+        stub_items.append(f"#{iid}({cap})" if (iid and cap) else (f"#{iid}" if iid else ""))
+    tag = "；".join(x for x in stub_items if x)
+    if not tag:
+        return _IMAGE_STUB_TEXT
+    return (
+        f"[历史附图 {tag} 已看过，为省流略去原图；看清小字/细节调 vision_read，"
+        "查梗图含义/认脸/出处调 search_image（query 留空最准）]"
+    )
+
+
 def sanitize_message_for_hot_history(
     msg: dict[str, Any],
     *,
     tool_commit_max_chars: int = 0,
     image_summary_lookup: Callable[[str], str] | Mapping[str, str] | None = None,
     keep_images: bool = False,
+    keep_image_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Normalize a committed turn message for multi-turn storage:
     1. Strip DeepSeek intra-turn `reasoning_content` (official multi-turn rule).
@@ -137,8 +175,25 @@ def sanitize_message_for_hot_history(
     out: dict[str, Any] = {"role": role}
     content = msg.get("content")
     if isinstance(content, list):
-        if keep_images and role == "user" and _images_within_retain_byte_budget(msg):
+        _keep_nonempty_set = (
+            {str(x).strip() for x in keep_image_ids if str(x).strip()}
+            if keep_image_ids is not None
+            else None
+        )
+        _selective = role == "user" and bool(_keep_nonempty_set)
+        _keep_all = (
+            bool(keep_images)
+            and keep_image_ids is None
+            and role == "user"
+            and _images_within_retain_byte_budget(msg)
+        )
+        if _selective or _keep_all:
+            _within_budget = _images_within_retain_byte_budget(msg)
+            _keep_set: set[str] | None = None if _keep_all else _keep_nonempty_set
             clean_parts: list[dict[str, Any]] = []
+            _dropped: list[str] = []
+            _kept_any_img = False
+            _last_text = ""
             for part in content:
                 if not isinstance(part, dict):
                     continue
@@ -147,6 +202,7 @@ def sanitize_message_for_hot_history(
                     text = str(part.get("text") or "")
                     if text:
                         clean_parts.append({"type": "text", "text": text})
+                    _last_text = text
                 elif ptype == "image_url":
                     image = part.get("image_url")
                     if not isinstance(image, dict):
@@ -154,11 +210,29 @@ def sanitize_message_for_hot_history(
                     url = str(image.get("url") or "").strip()
                     if not url:
                         continue
+                    _ids = _IMG_ID_RE.findall(_last_text)
+                    _iid = _ids[-1] if _ids else ""
+                    _keep = _within_budget and (_keep_set is None or (_iid and _iid in _keep_set))
+                    if not _keep:
+                        _dropped.append(_iid)
+                        continue
                     clean_image: dict[str, Any] = {"url": url}
                     if isinstance(image.get("detail"), str):
                         clean_image["detail"] = image["detail"]
                     clean_parts.append({"type": "image_url", "image_url": clean_image})
-            out["content"] = clean_parts or ""
+                    _kept_any_img = True
+            if _dropped:
+                clean_parts.append(
+                    {"type": "text", "text": _downgrade_stub_text(_dropped, image_summary_lookup)}
+                )
+            if not _kept_any_img:
+                out["content"] = "\n".join(
+                    str(p.get("text") or "").strip()
+                    for p in clean_parts
+                    if p.get("type") == "text" and str(p.get("text") or "").strip()
+                )
+            else:
+                out["content"] = clean_parts or ""
         else:
             text_chunks: list[str] = []
             had_img = False
@@ -180,15 +254,7 @@ def sanitize_message_for_hot_history(
                 if role == "tool":
                     text_chunks.append(_TOOL_IMG_STUB_TEXT)
                 elif seen_img_ids:
-                    stub_items = []
-                    for iid in seen_img_ids[:4]:
-                        cap = _lookup_image_summary(iid, image_summary_lookup)
-                        stub_items.append(f"#{iid}({cap})" if cap else f"#{iid}")
-                    id_tag = "；".join(stub_items)
-                    text_chunks.append(
-                        f"[历史附图 {id_tag} 已看过，为省流略去原图；看清小字/细节调 vision_read，"
-                        "查梗图含义/认脸/出处调 search_image（query 留空最准）]"
-                    )
+                    text_chunks.append(_downgrade_stub_text(seen_img_ids, image_summary_lookup))
                 else:
                     text_chunks.append(_IMAGE_STUB_TEXT)
             out["content"] = "\n".join(text_chunks)
@@ -354,6 +420,12 @@ class HotSessionManager:
             return False
         if not recent_msg_ids or sess.last_msg_id not in set(recent_msg_ids):
             return False
+        # 群聊明显冷场换场：与 prepare_turn() 严格同口径（否则召回会误判为热增量）
+        if chat_type == "group":
+            _gap_sec = int(self._cfg("hot_session_group_topic_gap_sec", 1800) or 0)
+            _min_turns = int(self._cfg("hot_session_group_topic_gap_min_turns", 6) or 0)
+            if _gap_sec > 0 and idle_sec >= _gap_sec and sess.turn_count >= _min_turns:
+                return False
         stale_idle = int(self._cfg("hot_session_stale_cache_idle_sec", 0) or 0)
         stale_min_tok = int(self._cfg("hot_session_stale_cache_min_tokens", 16000) or 16000)
         cur_tokens = sess.approx_tokens()
@@ -425,6 +497,18 @@ class HotSessionManager:
             self._sessions.pop(stream_id, None)
             self._stats["misses"] += 1
             return None, ""
+
+        # 群聊跨场静默温和换窗：只在明显冷场换场（默认 30 分钟）且本热窗已累计足够轮次时平滑重置，
+        # 不按轮数硬切——群聊连续活跃对聊期间完全不触发，KV-Cache 命中率维持 ~90%。
+        if chat_type == "group":
+            gap_sec = int(self._cfg("hot_session_group_topic_gap_sec", 1800) or 0)
+            min_turns = int(self._cfg("hot_session_group_topic_gap_min_turns", 6) or 0)
+            if gap_sec > 0 and idle_sec >= gap_sec and sess.turn_count >= min_turns:
+                handover = self._build_handover_note(sess)
+                self._sessions.pop(stream_id, None)
+                self._stats["rollovers"] += 1
+                self._stats["misses"] += 1
+                return None, handover
 
         # Optional stale-cache smart rollover (default 0/disabled for DeepSeek's multi-hour disk KV cache;
         # users on ~5-min RAM-cache providers like OpenAI/Anthropic can set e.g. 360s).
@@ -510,6 +594,7 @@ class HotSessionManager:
         image_summary_lookup: Callable[[str], str] | Mapping[str, str] | None = None,
         attached_image_ids: list[str] | set[str] | None = None,
         retain_images_allowed: bool = True,
+        retainable_image_ids: list[str] | set[str] | None = None,
         delta_recalled_count: int = 0,
         memewiki_title: str = "",
     ) -> bool:
@@ -553,30 +638,49 @@ class HotSessionManager:
         tool_cap = int(self._cfg("hot_session_tool_commit_max_chars", 3200) or 0)
         max_retained = max(0, int(self._cfg("hot_session_max_retained_images", 4) or 0))
         msg_img_count = _count_image_url_parts(user_msg) if user_msg.get("role") == "user" else 0
-        can_retain_imgs = bool(
-            retain_images_allowed
-            and max_retained > 0
-            and msg_img_count > 0
-            and (sess.retained_image_count + msg_img_count) <= max_retained
-            and _images_within_retain_byte_budget(user_msg)
-        )
+        _within_budget = _images_within_retain_byte_budget(user_msg)
+        keep_image_ids: set[str] | None = None
+        if retainable_image_ids is not None:
+            # 调用方显式指定了「只留这些信息图」：其余（纯动画表情/顺手 same_sender_prev 图）
+            # 在 commit 当轮一次性降级为轻存根，绝不回改旧轮字节。
+            _want_ids = {str(x).strip() for x in retainable_image_ids if str(x).strip()}
+            _remaining = max(0, max_retained - sess.retained_image_count)
+            if retain_images_allowed and _remaining > 0 and msg_img_count > 0 and _within_budget and _want_ids:
+                _ordered = [iid for iid in _image_ids_in_msg_order(user_msg) if iid in _want_ids]
+                keep_image_ids = set(_ordered[:_remaining])
+            else:
+                keep_image_ids = set()
+            can_retain_imgs = False
+        else:
+            can_retain_imgs = bool(
+                retain_images_allowed
+                and max_retained > 0
+                and msg_img_count > 0
+                and (sess.retained_image_count + msg_img_count) <= max_retained
+                and _within_budget
+            )
         sanitized_user = sanitize_message_for_hot_history(
             user_msg,
             image_summary_lookup=image_summary_lookup,
             keep_images=can_retain_imgs,
+            keep_image_ids=keep_image_ids,
         )
         sess.messages.append(sanitized_user)
-        if can_retain_imgs and isinstance(sanitized_user.get("content"), list):
-            kept_cnt = _count_image_url_parts(sanitized_user)
-            if kept_cnt > 0:
-                sess.retained_image_count += kept_cnt
-                ids_to_record = (
-                    [str(x).strip() for x in attached_image_ids if str(x).strip()]
-                    if attached_image_ids is not None
-                    else _extract_image_ids_from_msg(user_msg)
-                )
-                for iid in ids_to_record:
-                    sess.retained_image_ids.add(iid)
+        kept_cnt = (
+            _count_image_url_parts(sanitized_user)
+            if isinstance(sanitized_user.get("content"), list)
+            else 0
+        )
+        if kept_cnt > 0:
+            sess.retained_image_count += kept_cnt
+            # 只登记「确实还留在热窗里」的图（按 image_url part 顺序取锚点 id）。
+            kept_ids = [iid for iid in _image_ids_in_msg_order(sanitized_user) if iid]
+            if not kept_ids and attached_image_ids is not None:
+                kept_ids = [str(x).strip() for x in attached_image_ids if str(x).strip()]
+            if not kept_ids:
+                kept_ids = _extract_image_ids_from_msg(user_msg)
+            for iid in kept_ids:
+                sess.retained_image_ids.add(iid)
         for m in turn_exchange:
             sess.messages.append(sanitize_message_for_hot_history(m, tool_commit_max_chars=tool_cap))
         sess.last_active_ms = now

@@ -85,6 +85,8 @@ export const KNOB_GROUPS = [
       ["heartflow.hot_session_stale_cache_idle_sec", "短缓存模型提前换窗 (秒，0关闭；OpenAI/Claude可设360)", "number", 0],
       ["heartflow.hot_session_max_tokens", "热窗口单窗上限 (tok，70%微压缩 / 100%换窗)", "number", 50000],
       ["heartflow.hot_session_max_turns", "可选轮数上限（0=不限，仅按token与冷场结束）", "number", 0],
+      ["heartflow.hot_session_group_topic_gap_sec", "群聊跨场换窗静默阈值 (秒，默认1800；0关闭，最小300)", "number", 1800],
+      ["heartflow.hot_session_group_topic_gap_min_turns", "群聊换窗所需最少累计轮数 (默认6)", "number", 6],
     ],
   },
   {
@@ -149,8 +151,6 @@ export const KNOB_GROUPS = [
       ["plugins.vision.tall_aspect", "长截图判定高宽比", "number", 1.9],
       ["plugins.vision.detail_max_tokens", "细看输出上限（实际夹取 1200~2048；重试 800）", "number", 2048],
       ["plugins.vision.cache_max_files", "图片缓存上限 (张)", "number", 200],
-      ["plugins.memes.auto_steal", "自动偷群友表情", "bool", true],
-      ["plugins.memes.send_probability", "随机盲附概率 (0关闭)", "number", 0],
       ["plugins.memes.cooldown_turns", "配图冷却 (轮)", "number", 1],
       ["plugins.memes.max_library_size", "表情库上限 (张)", "number", 350],
     ],
@@ -214,119 +214,186 @@ export const STAGE_TO_PROMPT_KEY = {
   constitution_gate: "constitution_gate",
 };
 
-// 6 个一级页面
+// 8 个一级入口（4 组：工作台 / 聊天通道 / 角色与记忆 / 系统与扩展）
 export const PAGE_CODES = {
   home: "00",
   chat: "01",
-  memory: "02",
-  channels: "03",
-  brain: "04",
-  debug: "05",
+  channels: "02",
+  persona: "03",
+  memory: "04",
+  brain: "05",
+  extensions: "06",
+  debug: "07",
 };
 
 export const PAGE_TITLES = {
   home: "总览",
   chat: "对话",
-  memory: "人设与记忆",
-  channels: "平台与插件",
-  brain: "模型与设置",
-  debug: "运行日志",
+  channels: "聊天通道",
+  persona: "人设与自我",
+  memory: "记忆与成长",
+  brain: "模型与提示词",
+  extensions: "插件与能力",
+  debug: "调用与日志",
 };
 
+// 全站导航严格 2 层：一级入口 → 顶栏一行平铺二级 Tab（home / chat 无二级）。
+// 扁平结构 { page: Array<[tabId, label]> }，不再有 children 嵌套（旧版三级套娃已删除）。
 export const WORKSPACE_SUBTABS = {
   home: [],
   chat: [],
-  memory: [
-    {
-      id: "archive_group",
-      label: "聊天记忆",
-      defaultTab: "units",
-      children: [
-        ["units", "记忆列表"],
-        ["diaries", "长对话摘要"],
-        ["routes", "入库记录"],
-      ],
-    },
-    { id: "persons", label: "认识的人", defaultTab: "persons", children: [] },
-    {
-      id: "self_group",
-      label: "人设与自我",
-      defaultTab: "identity",
-      children: [
-        ["identity", "基础人设"],
-        ["self_model", "自我认知"],
-        ["voice", "说话风格"],
-        ["self_notes", "临时笔记"],
-      ],
-    },
-    { id: "growth", label: "成长与技能", defaultTab: "growth", children: [] },
-  ],
   channels: [
-    {
-      id: "platform_group",
-      label: "平台与草稿",
-      defaultTab: "hub",
-      children: [
-        ["hub", "多平台总览 & 草稿箱"],
-        ["qq", "QQ 连接与风控"],
-      ],
-    },
-    {
-      id: "ext_group",
-      label: "插件与联网",
-      defaultTab: "overview",
-      children: [
-        ["overview", "内置能力与插件"],
-        ["network", "B站 · 联网 · 梗库"],
-        ["mcp", "MCP 工具扩展"],
-      ],
-    },
-    {
-      id: "media_group",
-      label: "表情与视觉",
-      defaultTab: "media",
-      children: [
-        ["media", "表情包图库"],
-      ],
-    },
+    ["hub", "多平台总览 & 审阅箱"],
+    ["qq", "QQ 接入与风控"],
+    ["bilibili", "B 站接入"],
+  ],
+  persona: [
+    ["identity", "基础人设"],
+    ["self_model", "自我认知"],
+    ["voice", "说话风格"],
+    ["self_notes", "临时自我笔记"],
+  ],
+  memory: [
+    ["units", "记忆列表"],
+    ["persons", "认识的人"],
+    ["diaries", "长对话摘要"],
+    ["routes", "入库记录"],
+    ["growth", "成长与技能"],
   ],
   brain: [
-    {
-      id: "model_group",
-      label: "模型与回复",
-      defaultTab: "routing",
-      children: [
-        ["routing", "模型分工与节奏"],
-        ["models", "模型服务商 (API Key)"],
-      ],
-    },
-    { id: "prompts", label: "系统提示词", defaultTab: "prompts", children: [] },
-    {
-      id: "auto_group",
-      label: "自主与参数",
-      defaultTab: "autonomy",
-      children: [
-        ["autonomy", "自主活动与待办"],
-        ["knobs", "高级参数"],
-      ],
-    },
+    ["routing", "模型分工与节奏"],
+    ["models", "模型服务商 (API Key)"],
+    ["prompts", "系统提示词"],
+    ["autonomy", "自主活动与待办"],
+    ["knobs", "高级参数"],
+  ],
+  extensions: [
+    ["plugins", "插件"],
+    ["network", "联网与梗库"],
+    ["memes", "表情包图库"],
+    ["mcp", "MCP 工具扩展"],
   ],
   debug: [
-    {
-      id: "live_group",
-      label: "状态与调试",
-      defaultTab: "live",
-      children: [
-        ["live", "状态与手动触发"],
-        ["raw", "原始状态 JSON"],
-      ],
-    },
-    { id: "flow", label: "模型调用记录", defaultTab: "flow", children: [] },
-    { id: "traces", label: "运行日志", defaultTab: "traces", children: [] },
+    ["flow", "模型调用透视"],
+    ["live", "状态与手动触发"],
+    ["traces", "思考轨迹与日志"],
+    ["raw", "原始状态 JSON"],
   ],
 };
 
-// 向下兼容全部历史 URL hash（不破坏任何书签/跳转）
+export const PAGE_DEFAULT_TAB = {
+  home: "",
+  chat: "",
+  channels: "hub",
+  persona: "identity",
+  memory: "units",
+  brain: "routing",
+  extensions: "plugins",
+  debug: "flow",
+};
+
+/** 每个一级入口对应的 state 字段（顶栏高亮 / 写回都走这里）。 */
+export const TAB_FIELDS = {
+  channels: "channelsTab",
+  persona: "personaTab",
+  memory: "memTab",
+  brain: "brainTab",
+  extensions: "extTab",
+  debug: "debugTab",
+};
+
+export function selectedSubtabFor(st, page = st.page) {
+  const field = TAB_FIELDS[page];
+  return field ? String(st[field] || "") : "";
+}
+
+export function setSubtabFor(st, page, tab) {
+  const field = TAB_FIELDS[page];
+  if (!field) return;
+  const tabs = WORKSPACE_SUBTABS[page] || [];
+  const valid = tabs.some(([id]) => id === tab) ? tab : PAGE_DEFAULT_TAB[page] || (tabs[0] && tabs[0][0]) || "";
+  st[field] = valid;
+}
+
+/**
+ * 统一路由解析：所有历史 hash / 旧 navigate() / 后端 nav_target 都在这里无感落到新位置。
+ * 返回值对规范路由再次调用严格幂等（见 tests/test_frontend_refactor_contracts.py）。
+ */
+export function resolveRoute(rawPage, rawSub = "") {
+  const key = String(rawPage || "home").trim() || "home";
+  let page = key;
+  let sub = String(rawSub || "").trim();
+
+  // ---- 一级别名（旧页面名 → 新一级入口） ----
+  if (key === "terminal" || key === "dashboard") {
+    page = "home";
+  } else if (key === "overview") {
+    page = "debug";
+    sub = sub || "live";
+  } else if (key === "logs") {
+    page = "debug";
+    sub = sub || "traces";
+  } else if (key === "flow") {
+    page = "debug";
+    sub = sub || "flow";
+  } else if (key === "prompts") {
+    if (sub === "flow") {
+      page = "debug";
+    } else {
+      page = "brain";
+      sub = !sub || sub === "studio" ? "prompts" : sub;
+    }
+  } else if (key === "models") {
+    page = "brain";
+    sub = sub || "models";
+  } else if (key === "bindings") {
+    page = "brain";
+    sub = sub || "routing";
+  } else if (key === "personas") {
+    page = "persona";
+    sub = sub || "identity";
+  } else if (key === "qq") {
+    page = "channels";
+    sub = sub || "qq";
+  } else if (key === "plugins") {
+    page = "extensions";
+    sub = sub || "plugins";
+  }
+
+  // ---- 二级重映射（平台/插件解耦、人设从记忆里独立） ----
+  if (page === "channels") {
+    if (sub === "overview") {
+      page = "extensions";
+      sub = "plugins";
+    } else if (sub === "network") {
+      page = "extensions";
+      sub = "network";
+    } else if (sub === "media") {
+      page = "extensions";
+      sub = "memes";
+    } else if (sub === "mcp") {
+      page = "extensions";
+      sub = "mcp";
+    }
+  } else if (page === "extensions") {
+    if (sub === "overview") sub = "plugins";
+    else if (sub === "media") sub = "memes";
+  } else if (page === "memory") {
+    if (["identity", "self_model", "voice", "self_notes"].includes(sub)) {
+      page = "persona";
+    }
+  }
+
+  if (!PAGE_TITLES[page]) {
+    return ["home", ""];
+  }
+  const tabs = WORKSPACE_SUBTABS[page] || [];
+  if (!tabs.length) return [page, ""];
+  if (!tabs.some(([id]) => id === sub)) sub = PAGE_DEFAULT_TAB[page] || tabs[0][0];
+  return [page, sub];
+}
+
+// 旧 hash 别名（保留导出：外部脚本/旧代码仍可能引用；navigate 内部已改用 resolveRoute）
 export const PAGE_ALIASES = {
   terminal: "home",
   dashboard: "home",
@@ -336,35 +403,38 @@ export const PAGE_ALIASES = {
   prompts: "brain",
   models: "brain",
   bindings: "brain",
-  persona: "memory",
-  personas: "memory",
+  persona: "persona",
+  personas: "persona",
   qq: "channels",
-  plugins: "channels",
+  plugins: "extensions",
 };
 
 export const state = {
   page: "home",
-  debugTab: "live",         // live | flow | traces | raw
-  brainTab: "routing",      // routing | models | prompts | knobs | autonomy
-  promptsTab: "studio",     // kept for backward compatibility
-  personaTab: "self_model", // self_model | identity | voice
+  debugTab: "flow",        // flow | live | traces | raw
+  brainTab: "routing",     // routing | models | prompts | autonomy | knobs
+  promptsTab: "studio",    // kept for backward compatibility
+  personaTab: "identity",  // identity | self_model | voice | self_notes
   selfModelPreview: true,
   lastSleepResult: null,
-  memTab: "units",          // units | persons | growth | self_model | identity | voice | self_notes | diaries | routes
-  channelsTab: "hub",       // hub | qq | mcp | overview | media | network
-  pluginsTab: "overview",   // overview | media | network
+  memTab: "units",         // units | persons | diaries | routes | growth
+  channelsTab: "hub",      // hub | qq | bilibili
+  extTab: "plugins",       // plugins | network | memes | mcp
   pendingProposalsCount: 0,
   pendingOutboxCount: 0,
   mcpConnectedCount: 0,
   outboxStatusFilter: "pending",
+  outboxPlatformFilter: "",
   growthProposalFilter: "pending",
   debugDrawerOpen: false,
   lastDebugAction: null,
-  activePromptKey: "planner_rules",
+  activePromptKey: "__assembled__",
   promptFilter: "",
   showDefaultDiff: false,
+  assembledTab: "planner_chat",
   flowStageFilter: "",
   activeFlowTurnId: "",
+  homeFlowFilter: "all",
   memViewMode: "preview",   // preview | edit | split
   memPreviewText: "",
   memEditable: false,

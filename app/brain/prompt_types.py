@@ -77,6 +77,8 @@ class ChannelHints:
 
     channel_style_hint: str = ""
     skill_index: str = ""
+    channel_label: str = ""
+    include_meme_palette: bool = True
 
 
 @dataclass(slots=True)
@@ -163,6 +165,8 @@ class TurnPromptInput:
         channel_style_hint: str = "",
         thread_context: dict[str, Any] | None = None,
         skill_index: str = "",
+        channel_label: str = "",
+        include_meme_palette: bool = True,
     ) -> "TurnPromptInput":
         return cls(
             self_state=self_state,
@@ -209,6 +213,8 @@ class TurnPromptInput:
             channel_hints=ChannelHints(
                 channel_style_hint=channel_style_hint,
                 skill_index=skill_index,
+                channel_label=channel_label,
+                include_meme_palette=include_meme_palette,
             ),
             outputs=PromptOutputs(
                 mem_index_out=mem_index_out,

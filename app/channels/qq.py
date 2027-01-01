@@ -13,6 +13,7 @@ from .base import ChannelAdapter, ChannelCapabilities, ChannelModeProfile, Chann
 class QQOneBotChannelAdapter(ChannelAdapter):
     platform_id = "qq"
     display_name = "QQ (OneBot v11)"
+    short_name = "QQ"
     description = "通过 Napuketto / External (OneBot v11) 接入 QQ 群聊与私聊，支持表情包、引用、合并转发与扫码登录"
     capabilities = ChannelCapabilities(
         supports_dm=True,

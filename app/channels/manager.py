@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import time
 import uuid
@@ -180,11 +181,16 @@ class ChannelManager:
         *,
         on_log: Callable[[str, str, str], None] | None = None,
         broadcast: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
+        guard: Any = None,
+        on_draft_sent: Callable[[OutboxDraft, str, DeliveryReceipt], Awaitable[Any] | Any] | None = None,
     ) -> None:
         self._adapters: dict[str, ChannelAdapter] = {}
         self.outbox: OutboxReviewQueue | None = OutboxReviewQueue(db) if db is not None else None
         self.on_log = on_log
         self.broadcast = broadcast
+        # 审阅箱放行同样必须过 DeliveryGuard（manual_review 语义）并回写自身消息
+        self.guard = guard
+        self.on_draft_sent = on_draft_sent
         # 原子在途集合：单进程事件循环内同步占坑，零 await 竞态且 100% 兼容既有 channel_outbox CHECK 约束
         self._in_flight_drafts: set[str] = set()
 
@@ -218,6 +224,18 @@ class ChannelManager:
     def capabilities_for(self, platform_id: str) -> ChannelCapabilities:
         adapter = self.get(platform_id)
         return adapter.capabilities if adapter is not None else ChannelCapabilities()
+
+    def label_for(self, platform_id: str) -> str:
+        """Short human label for prompts; external adapters only need to declare short_name."""
+        adapter = self.get(platform_id)
+        if adapter is None:
+            return str(platform_id or "").strip()
+        return str(
+            getattr(adapter, "short_name", "")
+            or getattr(adapter, "display_name", "")
+            or adapter.platform_id
+            or platform_id
+        ).strip()
 
     def mode_profile_for(self, platform_id: str, *, chat_type: str = "", stream_id: str = "") -> ChannelModeProfile:
         adapter = self.get(platform_id)
@@ -358,16 +376,42 @@ class ChannelManager:
             meta = dict(draft.target_meta or {})
             meta["approved_from_outbox"] = True
             reply_to = str(meta.get("reply_to_msg_id") or "")
+            mention_uid = str(meta.get("mention_uid") or "").strip()
+            if self.guard is not None:
+                gate = self.guard.can_send(
+                    draft.stream_id,
+                    platform=draft.platform,
+                    chat_type=draft.chat_type,
+                    is_direct_trigger=True,
+                    manual_review=True,
+                )
+                if not gate.allowed:
+                    # 被守卫拒绝 = 根本没发出去：绝不改草稿状态，交主人稍后重试
+                    return {"ok": False, "error": gate.reason, "blocked_by_guard": True}
             try:
                 receipt = await adapter.send_message(
                     draft.stream_id,
                     final_text,
                     reply_to_msg_id=reply_to,
+                    mention_uid=mention_uid,
                     meta=meta,
                 )
             except Exception as exc:
                 receipt = DeliveryReceipt(ok=False, error=f"send_exception:{type(exc).__name__}:{str(exc)[:120]}")
             if receipt.ok:
+                if self.guard is not None:
+                    try:
+                        self.guard.record_sent(draft.stream_id, draft.platform)
+                    except Exception as exc:
+                        self._log("warning", f"审阅放行后 guard.record_sent 失败（不影响已发出）: {type(exc).__name__}")
+                if self.on_draft_sent is not None:
+                    try:
+                        cb_res = self.on_draft_sent(draft, final_text, receipt)
+                        if inspect.isawaitable(cb_res):
+                            await cb_res
+                    except Exception as exc:
+                        # 已真实发出，回调异常绝不能把结果改写成失败
+                        self._log("warning", f"审阅放行后 on_draft_sent 回调失败（不影响已发出）: {type(exc).__name__}: {exc}")
                 updated = await self.outbox.mark_sent(
                     draft.draft_id,
                     edited_text=final_text if final_text != draft.draft_text else "",

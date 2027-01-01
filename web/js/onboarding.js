@@ -97,9 +97,9 @@ async function fetchSetupSnapshot() {
   const hasPlannerKey = Boolean(plannerProv && plannerProv.has_api_key);
   const anyKey = providers.some((p) => p && p.has_api_key);
 
-  const persona = (appCfg && appCfg.persona) || {};
-  const botName = String(persona.name || getBotName() || "SoulBot").trim();
-  const ownerName = String(persona.owner_name || "主人").trim();
+  const pCfg = (appCfg && appCfg.persona) || {};
+  const botName = String(pCfg.name || getBotName() || "SoulBot").trim();
+  const ownerName = String(pCfg.owner_name || "主人").trim();
   const isDefaultName = botName === "SoulBot";
 
   const ob = (appCfg && appCfg.onebot) || {};
@@ -173,7 +173,7 @@ function renderStepBody(stepIdx, snap) {
             <span class="badge ${snap.isDefaultName ? "accent" : "green"}">${snap.isDefaultName ? "默认模板" : "已自定义"}</span>
           </div>
           <small>当前角色：<b>${esc(snap.botName)}</b> · 对你的称呼：<b>${esc(snap.ownerName)}</b></small>
-          <button type="button" class="btn xs tonal" data-ob-jump="memory:identity">编辑人设与名字 →</button>
+          <button type="button" class="btn xs tonal" data-ob-jump="persona:identity">编辑人设与名字 →</button>
         </div>
 
         <div class="ob-check-card ${snap.qqState.level === "ok" ? "is-ok" : snap.qqState.level === "warn" ? "is-warn" : "is-info"}">
@@ -195,14 +195,16 @@ function renderStepBody(stepIdx, snap) {
         </div>
       </div>
 
-      <div class="ob-section-title">左侧 6 个页面分工</div>
+      <div class="ob-section-title">左侧 8 个入口分工（4 组，导航最多两层）</div>
       <div class="ob-map-grid">
-        <div class="ob-map-item"><div><strong>总览</strong><small>当前状态、待办提醒、活跃会话快捷入口</small></div></div>
+        <div class="ob-map-item"><div><strong>总览</strong><small>模型缓存 KPI、待处理提醒、全平台状态与实时调用流</small></div></div>
         <div class="ob-map-item"><div><strong>对话</strong><small>网页直接聊天测试、查看各个群聊消息</small></div></div>
-        <div class="ob-map-item"><div><strong>人设与记忆</strong><small>看聊天记忆、管认识的人、改人设和审阅成长</small></div></div>
-        <div class="ob-map-item"><div><strong>平台与插件</strong><small>QQ 扫码与白名单、B 站草稿箱、联网和插件</small></div></div>
-        <div class="ob-map-item"><div><strong>模型与设置</strong><small>填 API Key、调思考强度、改系统提示词</small></div></div>
-        <div class="ob-map-item"><div><strong>运行日志</strong><small>看每次模型收发详情、思考过程和排错日志</small></div></div>
+        <div class="ob-map-item"><div><strong>聊天通道</strong><small>多平台总览与审阅箱、QQ 接入、B 站接入</small></div></div>
+        <div class="ob-map-item"><div><strong>人设与自我</strong><small>基础人设、自我认知、说话风格、临时笔记</small></div></div>
+        <div class="ob-map-item"><div><strong>记忆与成长</strong><small>记忆列表、认识的人、长对话摘要、入库记录与成长</small></div></div>
+        <div class="ob-map-item"><div><strong>模型与提示词</strong><small>模型分工、API Key、系统提示词、自主与高级参数</small></div></div>
+        <div class="ob-map-item"><div><strong>插件与能力</strong><small>插件、联网与梗库、表情包图库、MCP 工具</small></div></div>
+        <div class="ob-map-item"><div><strong>调用与日志</strong><small>模型调用透视、实时状态、思考轨迹与原始 JSON</small></div></div>
       </div>
     `;
   }
@@ -257,7 +259,7 @@ function renderStepBody(stepIdx, snap) {
             <li><b>其他机器人称呼</b>：填群里别的 Bot 名字，避免它把别人和别的 Bot 的约定记错到自己头上。</li>
             <li><b>persona.md 正文</b>：写清性格底色、说话长短偏好、边界禁忌（如不代写代码/不泄密）。</li>
           </ul>
-          <button type="button" class="btn small primary" data-ob-jump="memory:identity">编辑核心人格与称呼 →</button>
+          <button type="button" class="btn small primary" data-ob-jump="persona:identity">编辑核心人格与称呼 →</button>
         </div>
 
         <div class="ob-info-card">
@@ -357,7 +359,7 @@ function renderStepBody(stepIdx, snap) {
             <li><b>标准 MCP 扩展</b>：可挂载本地/远端外部工具，默认仅限<b>主人私聊</b>可用。</li>
             <li><b>本地热插拔插件 & 联网/梗库</b>：把自定义 Python 放到 <code>user_data/plugins/</code> 即可注册新工具、定时任务、WebUI 面板或新平台通道（升级不覆盖，详见目录内 <code>README_PLUGINS.md</code>）。</li>
           </ul>
-          <button type="button" class="btn small" data-ob-jump="channels:mcp">管理 MCP 与扩展 →</button>
+          <button type="button" class="btn small" data-ob-jump="extensions:mcp">管理 MCP 与扩展 →</button>
         </div>
       </div>
     `;
@@ -456,7 +458,7 @@ export async function openOnboardingModal(ctx, opts = {}) {
         <nav class="ob-stepper" aria-label="新手引导步骤">
           ${STEPS.map(
             (s, i) => `<button type="button" class="ob-step-pill ${i === stepIdx ? "active" : i < stepIdx ? "done" : ""}" data-ob-step="${i}">
-              <span class="ak-mono-code">${s.code}</span>
+              <span class="mono-code">${s.code}</span>
               <span>${esc(s.short)}</span>
             </button>`,
           ).join("")}

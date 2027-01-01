@@ -12,6 +12,7 @@ from .base import ChannelAdapter, ChannelCapabilities, ChannelModeProfile, Chann
 class WebChannelAdapter(ChannelAdapter):
     platform_id = "web"
     display_name = "网页控制台"
+    short_name = "网页"
     description = "本地 WebUI 主人直聊通道（owner_private 最高权限）"
     capabilities = ChannelCapabilities(
         supports_dm=True,

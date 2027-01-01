@@ -10,12 +10,100 @@ const SEC_BADGE = {
   voice_awareness: { label: "表达自觉", cls: "" },
 };
 
+async function renderSelfNotes(body, rerender) {
+  const sn = await api("/api/memory/self_notes");
+  const active = sn.active || [];
+  const archived = sn.archived || [];
+  body.innerHTML = `
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>临时自我笔记</h2>
+              <small>机器人平时顺手记下的短期感受（共 ${active.length} 条），复盘整理后会合并进「自我认知」</small>
+            </div>
+            <button class="btn small primary" id="sn-consolidate-into-self">立即整理进自我认知</button>
+          </div>
+          <div class="panel-body stack">
+            <div class="item-box" style="flex-wrap:wrap;background:var(--surface-2)">
+              <input id="sn-new-txt" style="flex:2;min-width:220px" placeholder="写一条最近的心得或近况..." />
+              <input id="sn-new-trigger" style="flex:1;min-width:160px" placeholder="由什么事触发（可选）" />
+              <input id="sn-new-weight" type="number" step="0.1" min="0.1" max="2.0" value="1.0" style="width:72px" title="重要度 (0.1~2.0)" />
+              <button class="btn small primary" id="sn-add-btn">添加笔记</button>
+            </div>
+
+            <div class="list-stack" style="max-height:520px">
+              ${
+                active.length
+                  ? active
+                      .map((n) => {
+                        const used = Number(n.used_count || 0);
+                        return `<div class="item-box">
+                          <div style="flex:1;min-width:0">
+                            <div class="md-prose" style="font-size:13.5px">${renderInlineMarkdown(n.narrative || "")}</div>
+                            <div class="row" style="gap:8px;margin-top:5px">
+                              <small>${n.trigger_text ? `起因：${esc(n.trigger_text)} · ` : ""}${fmtDateTime(n.created_at)}</small>
+                              ${used > 0 ? `<span class="badge accent">已引用 ${used} 次</span>` : ""}
+                            </div>
+                          </div>
+                          <button class="btn xs danger" data-del-sn="${esc(n.note_id)}">删除</button>
+                        </div>`;
+                      })
+                      .join("")
+                  : `<div class="empty-state">暂无临时笔记</div>`
+              }
+            </div>
+
+            ${
+              archived.length
+                ? `<details class="mem-archived">
+                    <summary>已合并归档的历史笔记 (${archived.length} 条)</summary>
+                    <div class="list-stack" style="max-height:220px;margin-top:8px">
+                      ${archived.map((n) => `<div class="item-box"><small>[${fmtDateTime(n.created_at)}] ${esc(n.narrative)}</small></div>`).join("")}
+                    </div>
+                  </details>`
+                : ""
+            }
+          </div>
+        </div>
+      `;
+
+  $("sn-consolidate-into-self").onclick = async () => {
+    $("sn-consolidate-into-self").disabled = true;
+    toast("正在整理笔记并更新自我认知...");
+    try {
+      const r = await api("/api/self_model/consolidate", { method: "POST", body: JSON.stringify({ mode: "sleep" }) });
+      const res = r.result || {};
+      toast(`整理完成：已吸收 ${(res.retired_notes || []).length} 条笔记`);
+      rerender();
+    } catch (e) {
+      toast(`整理失败: ${e.message}`, true);
+      $("sn-consolidate-into-self").disabled = false;
+    }
+  };
+  $("sn-add-btn").onclick = async () => {
+    const txt = $("sn-new-txt").value.trim();
+    if (!txt) return toast("请输入笔记内容", true);
+    await api("/api/memory/self_notes", {
+      method: "POST",
+      body: JSON.stringify({
+        narrative: txt,
+        trigger: $("sn-new-trigger").value.trim(),
+        weight: Number($("sn-new-weight").value) || 1.0,
+      }),
+    });
+    toast("已添加临时笔记");
+    rerender();
+  };
+  body.querySelectorAll("[data-del-sn]").forEach((btn) => {
+    btn.onclick = async () => {
+      await api(`/api/memory/self_notes/${encodeURIComponent(btn.dataset.delSn)}`, { method: "DELETE" });
+      toast("已删除笔记");
+      rerender();
+    };
+  });
+}
 export async function renderPersona(root, ctx, opts = {}) {
-  const embedded = Boolean(opts && opts.embedded);
-  if (opts && opts.embeddedTab) {
-    state.personaTab = opts.embeddedTab;
-  }
-  const rerender = () => renderPersona(root, ctx, embedded ? { embedded, embeddedTab: state.personaTab } : { embedded });
+  const rerender = () => renderPersona(root, ctx, opts);
   const [p, sm, cfg, promptsRes] = await Promise.all([
     api("/api/config/persona"),
     api("/api/self_model").catch(() => ({
@@ -42,48 +130,37 @@ export async function renderPersona(root, ctx, opts = {}) {
   const plannerRulesItem = ((promptsRes && promptsRes.items) || []).find((x) => x.key === "planner_rules") || null;
   const sched = sm.schedule || { enabled: true, mode: "interval", interval_hours: 6, daily_time: "03:30" };
 
-  root.innerHTML = embedded
-    ? `<div class="row-between" style="margin-bottom:10px">
-        <span style="padding:2px 0;font-size:12px;color:var(--muted)">
-          ${state.personaTab === "self_model"
-            ? `自我认知 (SELF.md) · v${Number(sm.version || 0)} · ${Number(sm.char_count || 0)}/${Number(sm.char_budget || 400)} 字`
-            : state.personaTab === "voice"
-              ? "说话风格与规则"
-              : `基础人设 (persona.md)${bornDays ? ` · 已运行第 ${bornDays} 天` : ""}`}
-        </span>
-        <div class="row">
-          <button class="btn small" id="btn-persona-branding">外观与头像</button>
-          <button class="btn small" id="btn-goto-prompts-studio">系统提示词 →</button>
-        </div>
-      </div>
-      <div id="persona-body"></div>`
-    : `<div class="page-heading">
+  const tabHint =
+    state.personaTab === "self_model"
+      ? `自我认知 (SELF.md) · v${Number(sm.version || 0)} · ${Number(sm.char_count || 0)}/${Number(sm.char_budget || 400)} 字`
+      : state.personaTab === "voice"
+        ? "说话风格与规则"
+        : state.personaTab === "self_notes"
+          ? "临时自我笔记：短期感受，复盘后并入自我认知"
+          : `基础人设 (persona.md)${bornDays ? ` · 已运行第 ${bornDays} 天` : ""}`;
+
+  // 独立一级页面：二级导航统一由顶栏 subnav 承担，页面内不再重复一层 Tab。
+  root.innerHTML = `<div class="page-heading">
         <div>
-          <h1>人设与自我认知</h1>
-          <p>管理基础人设、自我认知和说话风格。</p>
+          <h1>人设与自我</h1>
+          <p>${esc(tabHint)}</p>
         </div>
         <div class="row">
           <button class="btn small" id="btn-persona-branding">外观与头像</button>
           <button class="btn small" id="btn-goto-prompts-studio">系统提示词</button>
         </div>
       </div>
-      <div class="subtabs">
-        <button class="subtab ${state.personaTab === "identity" ? "active" : ""}" data-ptab="identity">基础人设</button>
-        <button class="subtab ${state.personaTab === "self_model" ? "active" : ""}" data-ptab="self_model">自我认知 <span class="tab-num">v${Number(sm.version || 0)}</span></button>
-        <button class="subtab ${state.personaTab === "voice" ? "active" : ""}" data-ptab="voice">说话风格 <span class="tab-num">${customDemos.length}</span></button>
-      </div>
       <div id="persona-body"></div>`;
 
   $("btn-persona-branding").onclick = () => openBrandingStudioModal(() => rerender());
   $("btn-goto-prompts-studio").onclick = () => ctx.navigate("brain", "prompts");
-  root.querySelectorAll("[data-ptab]").forEach((btn) => {
-    btn.onclick = () => {
-      state.personaTab = btn.dataset.ptab;
-      rerender();
-    };
-  });
 
   const body = $("persona-body");
+
+  if (state.personaTab === "self_notes") {
+    await renderSelfNotes(body, rerender);
+    return;
+  }
 
   if (state.personaTab === "self_model") {
     const secs = sm.sections || [];

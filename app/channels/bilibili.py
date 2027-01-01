@@ -40,6 +40,7 @@ def _format_bili_dev_id() -> str:
 class BilibiliChannelAdapter(ChannelAdapter):
     platform_id = "bilibili"
     display_name = "B站互动 (评论 + 私信)"
+    short_name = "B站"
     description = "复用 B 站扫码登录态：监听评论区 @/回复（公开广场安全隔离 + 草稿审阅箱）与白名单私信"
     capabilities = ChannelCapabilities(
         supports_dm=True,

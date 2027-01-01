@@ -1,120 +1,127 @@
 import { esc } from "../../md.js";
 import { $, api, fmtTime, toast } from "../api.js";
-import { STAGE_LABELS, STAGE_TO_PROMPT_KEY, state, triggerLabel } from "../state.js";
+import { STAGE_LABELS, state, triggerLabel } from "../state.js";
+import { renderFlowStepCard, renderTurnDetailHtml, renderTurnRowHtml } from "../flow_viewer.js?v=171";
 
 const PROMPT_STAGE_TEXT = {
   persona_core: "① 主脑 Planner · 核心人格",
   planner_rules: "① 主脑 Planner · 说话标尺",
   planner_format: "① 主脑 Planner · 输出协议",
   vision_first_pass: "② 图片速记 · 按需批量/长图即时",
+  vision_batch_system: "② 图片速记 · 批量首轮速记",
   vision_detail_scene: "③ 放大重读 · 精细视觉",
   vision_ocr: "③ 放大重读 · 纯文字 OCR",
+  consolidator_core: "③ 记忆整编 · 主干字段与槽位",
   consolidator_side_products: "④ 记忆整编 · 人物与纠错",
   compaction_diary: "⑤ 日记压缩 · 第一人称经历",
   autonomy_system: "⑥ 自主探索 · 冲浪与分享",
+  reflection_interact: "④ 自主与反思 · 互动后证据复盘",
+  reflection_sleep_public: "④ 自主与反思 · 睡眠期公开 SELF.md",
+  reflection_sleep_private: "④ 自主与反思 · 睡眠期私聊体会",
+  growth_critic: "⑤ 审核与辅助 · 成长提案对抗审稿",
+  bilibili_video_summary: "⑤ 审核与辅助 · B 站视频要点备忘",
   constitution_gate: "⑦ 宪法审校 · 人格演化",
 };
 
-function renderFlowStepCard(step, stepIdx) {
-  const m = step.metrics || {};
-  const p = step.params || {};
-  const r = step.response || {};
-  const stId = String(step.stage || step.role || "llm");
-  const stLabel = STAGE_LABELS[stId] || stId;
-  const promptKey = STAGE_TO_PROMPT_KEY[stId] || "";
-  const timeStr = fmtTime(step.ts);
-  const toolChars = Number(p.tool_schema_chars || 0);
-  const toolCharsLbl = toolChars > 0 ? ` · ${(toolChars / 1000).toFixed(1)}k字` : "";
-  const offloadTags = Array.isArray(p.offload_tags) ? p.offload_tags.filter(Boolean) : [];
-  const offloadHtml = offloadTags.length
-    ? `<div class="flow-node-meta" style="margin-bottom:6px">${offloadTags.map((tg) => `<span class="offload-pill">⚡ ${esc(tg)}</span>`).join("")}</div>`
-    : "";
-  const toolsHtml = (p.tool_names || []).length
-    ? `<div class="flow-node-meta" style="margin-bottom:8px"><span>下发工具 (${p.tool_names.length}个${toolCharsLbl})：</span>${p.tool_names.map((t) => `<span class="rc-chip">${esc(t)}</span>`).join("")}</div>`
-    : "";
+// 5 大分组（与后端 PromptSpec.group 对齐）：① 主脑对话 / ② 视觉看图 / ③ 记忆与日记 / ④ 自主与反思演化 / ⑤ 审核与辅助
+const PROMPT_GROUPS = [
+  { id: "planner", title: "① 主脑对话", hint: "日常群聊/私聊/网页 messages[0] 的静态前缀" },
+  { id: "vision", title: "② 视觉看图", hint: "入站速记、批量速记、放大重读与 OCR" },
+  { id: "memory", title: "③ 记忆与日记", hint: "记忆整编与第一人称经历日记压缩" },
+  { id: "autonomy", title: "④ 自主与反思演化", hint: "独处冲浪、互动后证据复盘、睡眠期自我编纂" },
+  { id: "guard", title: "⑤ 审核与辅助", hint: "宪法审校、成长提案对抗审稿、B 站视频备忘" },
+];
 
-  const rawMsgs = step.messages || [];
-  const isMultiTurn = rawMsgs.length > 3;
-  const msgsHtml = rawMsgs
-    .map((msg, mIdx) => {
-      const role = String(msg.role || "msg").toUpperCase();
-      const content = String(msg.content || "");
-      const msgReasoning = String(msg.reasoning_content || "");
-      const imgNote = (msg.images || []).length
-        ? ` · 🖼 ${msg.images.map((im) => `${im.mime || "img"} ~${im.approx_kb || 0}KB`).join(", ")}`
-        : "";
-      const tcNote = (msg.tool_calls || []).length
-        ? ` · 🛠 ${msg.tool_calls.map((tc) => tc.name).join(", ")}`
-        : "";
-      const reasoningNote = msgReasoning ? ` · 💭 ${msgReasoning.length} 字` : "";
-      const openDefault = isMultiTurn ? mIdx >= rawMsgs.length - 2 && role !== "SYSTEM" : role !== "SYSTEM";
-      const preview = content.replace(/\s+/g, " ").slice(0, 88);
-      const tcBody = (msg.tool_calls || []).length
-        ? `\n\n[tool_calls]\n${msg.tool_calls.map((tc) => `${tc.name}(${tc.arguments || ""})`).join("\n")}`
-        : "";
-      return `<details class="flow-msg-box" ${openDefault ? "open" : ""}>
-        <summary>
-          <span><span class="badge ${role === "SYSTEM" ? "accent" : role === "USER" ? "green" : role === "TOOL" ? "gold" : ""}">${esc(role)}</span> <small>#${mIdx + 1} · ${content.length} 字${esc(imgNote)}${esc(tcNote)}${esc(reasoningNote)}</small></span>
-          <small style="max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)">${esc(preview)}</small>
-        </summary>
-        <pre class="flow-msg-pre">${esc(content + tcBody)}</pre>
-        ${msgReasoning ? `<details class="flow-msg-box" open style="margin:8px">
-          <summary><span><span class="badge accent">💭 该轮历史思考链</span> <small>${msgReasoning.length} 字</small></span><small>来自之前的助手轮次</small></summary>
-          <pre class="flow-msg-pre">${esc(msgReasoning)}</pre>
-        </details>` : ""}
-      </details>`;
+const SEG_SOURCE_BADGE = {
+  editable_prompt: ["可编辑提示词", "accent"],
+  dynamic_store: ["来自文件 / SELF.md", "gold"],
+  auto_generated: ["自动生成", "green"],
+};
+
+function renderAssembledSegments(asm) {
+  const segs = asm.segments || [];
+  const total = Math.max(1, Number(asm.total_chars || 0));
+  return segs
+    .map((seg, i) => {
+      const src = SEG_SOURCE_BADGE[seg.source_type] || [seg.source_type || "未知", ""];
+      const pct = Math.min(100, Math.round((Number(seg.chars || 0) / total) * 100));
+      const inactive = !seg.active;
+      return `<div class="prompt-seg-card" style="border:1px solid var(--border,#2a2f3a);border-radius:10px;padding:10px 12px;margin-bottom:10px;${inactive ? "opacity:.62" : ""}">
+        <div class="row-between" style="gap:8px;flex-wrap:wrap">
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <span class="badge ${esc(src[1])}">${esc(src[0])}</span>
+            <strong>${i + 1}. ${esc(seg.label || seg.id || "")}</strong>
+            <code style="font-size:11px">${esc(seg.xml_section || "")}</code>
+            ${inactive ? `<span class="badge">未启用·空</span>` : ""}
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <small>${Number(seg.chars || 0)} 字 · ${pct}%</small>
+            ${seg.prompt_key ? `<button class="btn small" data-jump-prompt="${esc(seg.prompt_key)}">✏️ 去编辑</button>` : ""}
+            ${seg.nav_target ? `<button class="btn small" data-nav-target="${esc(seg.nav_target)}">↗ 去查看</button>` : ""}
+          </div>
+        </div>
+        <div style="height:5px;border-radius:3px;background:rgba(127,127,127,.18);margin:8px 0"><div style="height:5px;border-radius:3px;width:${pct}%;background:var(--accent,#5b8def)"></div></div>
+        ${seg.note ? `<small style="color:var(--muted)">${esc(seg.note)}</small>` : ""}
+        <details class="flow-msg-box" ${inactive ? "" : "open"} style="margin-top:6px">
+          <summary><span><small>当前生效原文 · ${Number(seg.chars || 0)} 字</small></span></summary>
+          <pre class="flow-msg-pre">${esc(seg.content || "（空）")}</pre>
+        </details>
+      </div>`;
     })
     .join("");
+}
 
-  const reasoningHtml = r.reasoning_content
-    ? `<details class="flow-msg-box">
-        <summary><span><span class="badge accent">💭 本轮思考链 (reasoning)</span> <small>${r.reasoning_content.length} 字</small></span><small>点击展开</small></summary>
-        <pre class="flow-msg-pre">${esc(r.reasoning_content)}</pre>
-      </details>`
-    : "";
-
-  const respToolHtml = (r.tool_calls || []).length
-    ? `<details class="flow-msg-box" open>
-        <summary><span><span class="badge gold">🛠 模型决定调用工具 (${r.tool_calls.length})</span></span></summary>
-        <pre class="flow-msg-pre">${esc(r.tool_calls.map((tc) => `${tc.name}(${tc.arguments || ""})`).join("\n\n"))}</pre>
-      </details>`
-    : "";
-
-  const respContentHtml = r.content
-    ? `<details class="flow-msg-box" open>
-        <summary><span><span class="badge green">📤 模型返回正文</span> <small>${r.content.length} 字${r.finish_reason ? ` · ${esc(r.finish_reason)}` : ""}</small></span></summary>
-        <pre class="flow-msg-pre">${esc(r.content)}</pre>
-      </details>`
-    : "";
-
-  const errHtml = m.error ? `<div class="alert-box warn" style="margin-bottom:8px">调用异常：${esc(m.error)}</div>` : "";
-
-  return `<div class="flow-step-card">
-    <div class="flow-step-head">
-      <div class="row" style="gap:6px;flex-wrap:wrap">
-        <strong>Step ${stepIdx + 1} · ${esc(stLabel)}</strong>
-        <span class="badge ${m.ok ? "green" : "amber"}">${m.ok ? "OK" : "ERR"}</span>
-        ${isMultiTurn ? `<span class="badge gold">上下文 · ${rawMsgs.length}条</span>` : ""}
-        ${step.fallback_used ? `<span class="badge amber">降级回主脑</span>` : ""}
-        <span class="rc-chip">${esc(step.model_name || "-")}</span>
-        <span class="rc-chip">role:${esc(step.role || "-")}</span>
-        ${p.reasoning_effort ? `<span class="rc-chip accent">effort:${esc(String(p.reasoning_effort))}</span>` : ""}
-        ${p.temperature != null ? `<span class="rc-chip">T=${esc(String(p.temperature))}</span>` : ""}
-        ${p.top_p != null ? `<span class="rc-chip">top_p=${esc(String(p.top_p))}</span>` : ""}
-      </div>
-      <div class="row" style="gap:8px;flex-wrap:wrap">
-        <small>Prompt ${Number(m.prompt_tokens || 0)} (缓存 ${Number(m.cached_tokens || 0)} · <b>${Number(m.cache_hit_pct || 0)}%</b>) · Out ${Number(m.completion_tokens || 0)} · ${Number(m.latency_ms || 0)}ms · ${esc(timeStr)}</small>
-        ${promptKey ? `<button class="btn small" data-jump-prompt="${esc(promptKey)}" title="跳到该阶段的主要提示词">✏️ 改相关提示词</button>` : ""}
-      </div>
-    </div>
-    ${errHtml}
-    ${offloadHtml}
-    ${toolsHtml}
-    ${msgsHtml}
-    ${reasoningHtml}
-    ${respToolHtml}
-    ${respContentHtml}
-  </div>`;
+function renderAssembledHtml(assembled) {
+  const asms = (assembled && assembled.assemblies) || [];
+  const nudges = (assembled && assembled.runtime_nudges) || [];
+  const tab = state.assembledTab || "planner_chat";
+  const tabs = [
+    ["planner_chat", "💬 主脑日常对话 System"],
+    ["autonomy_explore", "🌊 自主探索 System"],
+    ["nudges", "⚙️ 运行时兜底提示"],
+  ];
+  const tabHtml = tabs
+    .map(([id, label]) => `<button class="btn small ${tab === id ? "primary" : ""}" data-assembled-tab="${id}">${label}</button>`)
+    .join("");
+  let content = "";
+  if (tab === "nudges") {
+    content = nudges.length
+      ? nudges
+          .map(
+            (n, i) => `<div class="prompt-seg-card" style="border:1px solid var(--border,#2a2f3a);border-radius:10px;padding:10px 12px;margin-bottom:10px">
+              <div class="row-between" style="gap:8px;flex-wrap:wrap">
+                <strong>${esc(n.title || n.id || "")}</strong>
+                <button class="btn small" data-copy-sel="#nudge-pre-${i}">📋 复制</button>
+              </div>
+              <small style="color:var(--muted)">何时触发：${esc(n.when || "")} · 来源：<code>${esc(n.source || "")}</code></small>
+              <pre class="flow-msg-pre" id="nudge-pre-${i}">${esc(n.content || "")}</pre>
+            </div>`,
+          )
+          .join("")
+      : `<div class="empty-state">暂无运行时兜底提示。</div>`;
+  } else {
+    const asm = asms.find((x) => x.id === tab) || asms[0] || null;
+    if (!asm) {
+      content = `<div class="empty-state">暂无拼接数据。</div>`;
+    } else {
+      const segs = asm.segments || [];
+      const activeCount = segs.filter((s) => s.active).length;
+      content = `<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          <span class="rc-chip">总字数 ${Number(asm.total_chars || 0)}</span>
+          <span class="rc-chip">约 ${Number(asm.approx_tokens || 0)} tokens</span>
+          <span class="rc-chip accent">system_hash ${esc(asm.system_hash || "-")}</span>
+          <span class="rc-chip">已启用 ${activeCount} / ${segs.length} 段</span>
+          <button class="btn small" data-copy-sel="#assembled-full-text">📋 一键复制完整原文</button>
+        </div>
+        <p style="font-size:12px;color:var(--muted)">${esc(asm.description || "")}</p>
+        ${renderAssembledSegments(asm)}
+        <details class="flow-msg-box" style="margin-top:12px">
+          <summary><span><strong>📄 查看字节级完整拼接原文（与实际发送给 API 的 messages[0].content 一字不差）</strong> <small>${Number(asm.total_chars || 0)} 字</small></span></summary>
+          <pre class="flow-msg-pre" id="assembled-full-text">${esc(asm.full_text || "")}</pre>
+        </details>`;
+    }
+  }
+  return `<div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">${tabHtml}</div>${content}`;
 }
 
 export async function renderPrompts(root, ctx = null, opts = {}) {
@@ -128,6 +135,8 @@ export async function renderPrompts(root, ctx = null, opts = {}) {
   ]);
   const promptItems = ((promptRes && promptRes.items) || [])
     .map((it) => ({ ...it, stage: PROMPT_STAGE_TEXT[String(it.key || "")] || it.stage }));
+  // 完整拼接透视（后端复用真实组装函数，与线上 messages[0] 字节一致）
+  const assembled = (promptRes && promptRes.assembled) || { assemblies: [], runtime_nudges: [] };
   const overriddenCnt = promptItems.filter((it) => Boolean(it.overridden)).length;
   // 旧版提示词覆盖检测：识别仍停留在退役协议、科普早报 KPI 或废弃 V1 侧产物的覆盖。
   const legacyOverrides = promptItems.filter((it) => {
@@ -158,8 +167,13 @@ export async function renderPrompts(root, ctx = null, opts = {}) {
   const flowWarnings = (flowRes && flowRes.warnings) || [];
   const totalBuffered = turns.reduce((n, t) => n + (t.steps || []).length, 0);
 
-  if (!promptItems.find((x) => x.key === state.activePromptKey) && promptItems.length) {
-    state.activePromptKey = promptItems[0].key;
+  if (
+    state.activePromptKey !== "__assembled__" &&
+    !promptItems.find((x) => x.key === state.activePromptKey) &&
+    promptItems.length
+  ) {
+    // 首次进入默认展示「完整拼接总览」：一眼看清最终发给 Bot 的完整系统前缀。
+    state.activePromptKey = "__assembled__";
   }
   if (!turns.find((t) => t.turn_id === state.activeFlowTurnId) && turns.length) {
     state.activeFlowTurnId = turns[0].turn_id;
@@ -194,30 +208,11 @@ export async function renderPrompts(root, ctx = null, opts = {}) {
     const activeTurn = turns.find((t) => t.turn_id === state.activeFlowTurnId) || turns[0] || null;
     const turnListHtml = turns.length
       ? turns
-          .map((t) => {
-            const isSel = activeTurn && t.turn_id === activeTurn.turn_id;
-            const hitPct = t.total_prompt_tokens > 0 ? Math.round((t.total_cached_tokens / t.total_prompt_tokens) * 100) : 0;
-            return `<button class="turn-item ${isSel ? "active" : ""}" data-flow-turn="${esc(t.turn_id)}">
-              <div class="row-between">
-                <strong>${esc(t.stream_name || "后台任务")}</strong>
-                <small>${fmtTime(t.started_at)}</small>
-              </div>
-              <div class="turn-stages">${(t.stages || []).map((st) => `<span class="stage-pill ${esc(st)}">${esc(STAGE_LABELS[st] || st)}</span>`).join("")}${(t.offload_tags || []).map((tg) => `<span class="offload-pill">⚡ ${esc(tg)}</span>`).join("")}</div>
-              <small>${esc(triggerLabel(t.trigger_type))} · ${(t.steps || []).length} 次调用 · ${t.total_latency_ms}ms · 缓存 ${hitPct}%${t.all_ok ? "" : " · ⚠报错"}</small>
-            </button>`;
-          })
+          .map((t) => renderTurnRowHtml(t, { active: Boolean(activeTurn && t.turn_id === activeTurn.turn_id) }))
           .join("")
       : `<div class="empty-state">本进程启动后尚未产生模型调用；发一句话或等 QQ 群触发后，可在此查看请求快照、模型返回的思考内容（若有）与返回（超长文本会截断、图片只保留摘要）。</div>`;
 
-    const activeDetailHtml = activeTurn
-      ? `<div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
-          <div>
-            <strong>${esc(activeTurn.stream_name || activeTurn.stream_id || "后台任务")}</strong>
-            <small style="margin-left:8px">Turn: ${esc(activeTurn.turn_id)} · 触发: ${esc(triggerLabel(activeTurn.trigger_type))} · 共 ${(activeTurn.steps || []).length} 步 · ${activeTurn.total_latency_ms}ms · Prompt ${activeTurn.total_prompt_tokens} (缓存 ${activeTurn.total_cached_tokens})</small>
-          </div>
-        </div>
-        ${(activeTurn.steps || []).map((st, idx) => renderFlowStepCard(st, idx)).join("")}`
-      : `<div class="empty-state">在左侧选择一个回合，查看发给主脑、视觉或后台记忆模型的 system/user/tool 请求快照与每轮思考输出（超长文本会截断、图片只保留摘要）。</div>`;
+    const activeDetailHtml = renderTurnDetailHtml(activeTurn);
 
     const warnBannerHtml = flowWarnings.length
       ? flowWarnings
@@ -274,22 +269,41 @@ export async function renderPrompts(root, ctx = null, opts = {}) {
     const filteredPrompts = kw
       ? promptItems.filter((it) => `${it.stage} ${it.title} ${it.key} ${it.role} ${it.description}`.toLowerCase().includes(kw))
       : promptItems;
-    const active = promptItems.find((it) => it.key === state.activePromptKey) || filteredPrompts[0] || null;
+    const isAssembled = state.activePromptKey === "__assembled__";
+    const active = isAssembled ? null : promptItems.find((it) => it.key === state.activePromptKey) || filteredPrompts[0] || null;
 
-    const listHtml = filteredPrompts
-      .map((it) => {
-        const isSel = active && it.key === active.key;
-        return `<button class="prompt-nav-item ${isSel ? "active" : ""}" data-prompt-key="${esc(it.key)}">
+    const renderNavItem = (it) => {
+      const isSel = active && it.key === active.key;
+      return `<button class="prompt-nav-item ${isSel ? "active" : ""}" data-prompt-key="${esc(it.key)}">
           <div class="row-between">
             <strong>${esc(it.stage)}</strong>
             ${it.overridden ? `<span class="badge amber">已自定义</span>` : `<span class="badge">${esc(it.role)}</span>`}
           </div>
           <small>${esc(it.title)}</small>
         </button>`;
-      })
-      .join("");
+    };
+    const knownGroups = new Set(PROMPT_GROUPS.map((g) => g.id));
+    const groupedHtml = PROMPT_GROUPS.map((g) => {
+      const items = filteredPrompts.filter((it) => (it.group || "planner") === g.id);
+      if (!items.length) return "";
+      return `<div class="prompt-group-head" style="margin:10px 0 4px">
+          <div class="row-between"><strong style="font-size:12px">${esc(g.title)}</strong><span class="badge">${items.length}</span></div>
+          <small style="color:var(--muted);font-size:11px">${esc(g.hint)}</small>
+        </div>${items.map(renderNavItem).join("")}`;
+    }).join("");
+    const otherItems = filteredPrompts.filter((it) => !knownGroups.has(it.group || "planner"));
+    const listHtml = groupedHtml + otherItems.map(renderNavItem).join("");
+    const assembledNav = `<button class="prompt-nav-item ${isAssembled ? "active" : ""}" data-prompt-key="__assembled__" style="border:1px solid var(--accent,#5b8def);margin-bottom:10px">
+        <div class="row-between">
+          <strong>🧩 完整拼接总览（最终发给 Bot）</strong>
+          <span class="badge accent">${(assembled.assemblies || []).length} 份</span>
+        </div>
+        <small>分段积木 + 字节级原文 · 一眼看清 messages[0] 到底长什么样</small>
+      </button>`;
 
-    const editorHtml = active
+    const editorHtml = isAssembled
+      ? renderAssembledHtml(assembled)
+      : active
       ? `
         <div class="row-between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
           <div>
@@ -334,14 +348,15 @@ export async function renderPrompts(root, ctx = null, opts = {}) {
               <input id="prompt-search-inp" placeholder="搜索阶段 / 提示词..." value="${esc(state.promptFilter)}" style="flex:1;padding:6px 10px;font-size:12px" />
               ${overriddenCnt > 0 ? `<button class="btn small danger" id="prompt-reset-all">全恢复</button>` : ""}
             </div>
+            ${assembledNav}
             <div class="list-stack" style="max-height:600px">${listHtml}</div>
           </div>
         </section>
 
         <section class="panel">
           <div class="panel-header">
-            <h3>📝 提示词热编辑工作台</h3>
-            <small>保存后下一轮立即生效，无需重启后端</small>
+            <h3>${isAssembled ? "🧩 完整拼接总览（最终发给 Bot）" : "📝 提示词热编辑工作台"}</h3>
+            <small>${isAssembled ? "分段积木按真实拼接顺序排列；原文与线上 messages[0] 字节一致" : "保存后下一轮立即生效，无需重启后端"}</small>
           </div>
           <div class="panel-body">${editorHtml}</div>
         </section>
@@ -397,6 +412,30 @@ export async function renderPrompts(root, ctx = null, opts = {}) {
       } catch {
         toast(btn.dataset.copyPh);
       }
+    };
+  });
+  root.querySelectorAll("[data-assembled-tab]").forEach((btn) => {
+    btn.onclick = () => {
+      state.assembledTab = btn.dataset.assembledTab;
+      renderPrompts(root, ctx, opts);
+    };
+  });
+  root.querySelectorAll("[data-copy-sel]").forEach((btn) => {
+    btn.onclick = async () => {
+      const el = root.querySelector(String(btn.dataset.copySel || ""));
+      const txt = el ? el.textContent || "" : "";
+      try {
+        await navigator.clipboard.writeText(txt);
+        toast("已复制完整原文");
+      } catch {
+        toast("复制失败，请手动选择文本复制");
+      }
+    };
+  });
+  root.querySelectorAll("[data-nav-target]").forEach((btn) => {
+    btn.onclick = () => {
+      const [pg, tab] = String(btn.dataset.navTarget || "").split(":");
+      if (ctx && ctx.navigate && pg) ctx.navigate(pg, tab || "");
     };
   });
   root.querySelectorAll("[data-flow-filter]").forEach((btn) => {
@@ -509,13 +548,13 @@ export async function renderPrompts(root, ctx = null, opts = {}) {
     };
   }
 
-  window.__sfRefreshPromptsFlow = () => {
-    const isFlowVisible = (state.page === "debug" && state.debugTab === "flow") || (state.page === "prompts" && state.promptsTab === "flow");
-    if (!isFlowVisible) return;
-    clearTimeout(window.__sfFlowTimer);
-    window.__sfFlowTimer = setTimeout(() => {
-      const stillVisible = (state.page === "debug" && state.debugTab === "flow") || (state.page === "prompts" && state.promptsTab === "flow");
-      if (stillVisible) renderPrompts(root, ctx, opts);
-    }, 500);
-  };
+  if (ctx && ctx.onBus) {
+    ctx.onBus("llm:call", () => {
+      if (!(state.page === "debug" && state.debugTab === "flow")) return;
+      clearTimeout(window.__sfFlowTimer);
+      window.__sfFlowTimer = setTimeout(() => {
+        if (state.page === "debug" && state.debugTab === "flow") renderPrompts(root, ctx, opts);
+      }, 500);
+    });
+  }
 }

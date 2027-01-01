@@ -665,6 +665,11 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                         expected_session_id=str(hot_sess.session_id) if hot_sess is not None else "",
                         attached_image_ids=hot_meta_out.get("attached_image_ids") or (),
                         retain_images_allowed=planner_effective_vision(self),
+                        retainable_image_ids=(
+                            hot_meta_out.get("retainable_image_ids")
+                            if "retainable_image_ids" in hot_meta_out
+                            else None
+                        ),
                         image_summary_lookup=(
                             self.image_cache.summary_for
                             if getattr(self, "image_cache", None) is not None and hasattr(self.image_cache, "summary_for")

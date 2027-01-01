@@ -22,6 +22,7 @@ from app.brain.persona_store import PersonaEvolutionStore
 from app.brain.autonomy import IntentionStore, register_autonomy_tools
 from app.brain.planner import CognitivePlanner
 from app.brain.prompt_builder import PromptBuilder
+from app.brain.prompt_overrides import DEFAULT_VISION_BATCH_SYSTEM
 from app.brain.self_core import SelfCore
 from app.config import ConfigManager
 from app import runtime_plugins
@@ -60,14 +61,8 @@ from app.sensory.vision_clean import clean_screenshot_text, clean_vision_descrip
 from app.server.ws_hub import WSHub
 
 
-_VISION_BATCH_SYSTEM_PROMPT = (
-    "你是聊天图片的首轮速记员。你会收到一组按编号排列的聊天图片，请逐张看图，"
-    "用 25~90 字客观大白话记录看得见的画面事实与图中原文字；不要分析笑点、不要总结氛围、"
-    "不要编造未看见的内容，不要输出思考过程或 Markdown。\n"
-    "请严格只输出一个 JSON 对象，键为图片编号字符串（\"1\"、\"2\"...），值为对应图片的中文速记。"
-    "每张图都要有独立结果，不要把一张图的内容写到另一张图；看不清的文字写“…”；"
-    "如果某张图无法读取或没有可用画面，值写空字符串。"
-)
+# 视觉批量速记系统提示词：单一真相源在 app.brain.prompt_overrides（可在「系统提示词」页热编辑）。
+_VISION_BATCH_SYSTEM_PROMPT = DEFAULT_VISION_BATCH_SYSTEM
 
 # Embedding maintenance timing stays in one place so event wakeups remain
 # low-priority and coalesce bursts without changing the 15-minute idle cadence.
@@ -203,6 +198,8 @@ class SoulFlowRuntime:
             db=self.db,
             on_log=self.add_log,
             broadcast=self.ws_hub.broadcast,
+            guard=self.guard,
+            on_draft_sent=self._on_outbox_draft_sent,
         )
         self.web_channel = WebChannelAdapter()
         self.qq_channel = QQOneBotChannelAdapter(self.config, self.qq_adapter)
@@ -622,8 +619,13 @@ class SoulFlowRuntime:
             return {}
         count = len(included)
         parts.append({"type": "text", "text": f"\n请按编号返回 {count} 个结果；只输出 JSON 对象。"})
+        _vision_sys = (
+            self.config.get_prompt("vision_batch_system", _VISION_BATCH_SYSTEM_PROMPT)
+            if hasattr(self.config, "get_prompt")
+            else _VISION_BATCH_SYSTEM_PROMPT
+        )
         messages = [
-            {"role": "system", "content": _VISION_BATCH_SYSTEM_PROMPT},
+            {"role": "system", "content": _vision_sys},
             {"role": "user", "content": parts},
         ]
         raw_effort = str(getattr(self.config.app.plugins.vision, "reasoning_effort", "high") or "").strip().lower()
@@ -833,6 +835,33 @@ class SoulFlowRuntime:
             return int(hot.invalidate_all(reason=reason) or 0)
         except Exception:
             return 0
+
+    async def _on_outbox_draft_sent(self, draft: Any, final_text: str, receipt: Any) -> None:
+        """审阅箱草稿放行后的通用回写：自身消息落库 + 失效该窗口 HotSession。
+
+        任何一步失败都不影响「已真实发出」的结论（由 ChannelManager 的 try/except 兜底）。
+        """
+        try:
+            if str(getattr(draft, "chat_type", "")) not in ("group", "private"):
+                return
+            hf = getattr(self, "heartflow", None)
+            if hf is None:
+                return
+            stream = await self.streams.get_stream(draft.stream_id)
+            if stream is None:
+                return
+            msg_id = str(getattr(receipt, "message_id", "") or "") or f"self_draft_{draft.draft_id}"
+            await hf._record_self_message(
+                stream,
+                final_text,
+                msg_id=msg_id,
+                raw_meta={"approved_from_outbox": True},
+            )
+            hot = getattr(hf, "hot_sessions", None)
+            if hot is not None:
+                hot.invalidate(draft.stream_id, reason="outbox_draft_sent")
+        except Exception as exc:
+            self.add_log("warning", "channels", f"审阅放行后自我消息回写失败（不影响已发出）: {type(exc).__name__}: {exc}")
 
     def active_qq_engine_mode(self) -> str:
         mode = str(getattr(self.config.app.onebot, "engine_mode", "napuketto") or "napuketto").strip().lower()

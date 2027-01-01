@@ -234,9 +234,9 @@ export async function renderQQ(root) {
 
   root.innerHTML = `
     <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
-      <div class="ak-seg-bar" role="tablist" aria-label="QQ 协议引擎模式">
+      <div class="seg-tabs" role="tablist" aria-label="QQ 协议引擎模式">
         ${ENGINE_MODES.map(
-          (m) => `<button type="button" class="ak-seg-btn ${viewMode === m.id ? "active" : ""}" data-qq-engine-tab="${m.id}">
+          (m) => `<button type="button" class="seg-btn ${viewMode === m.id ? "active" : ""}" data-qq-engine-tab="${m.id}">
             ${esc(m.label)}${activeMode === m.id ? " ●" : ""}
           </button>`,
         ).join("")}

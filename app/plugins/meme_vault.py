@@ -155,6 +155,7 @@ class MemeVault:
         self._palette_cache_text: str = ""
         self._palette_cache_at: float = 0.0
         self._palette_cache_limit: int = 0
+        self._palette_cache_ids: set[str] = set()
         self._load()
         self.ensure_starter_pack()
 
@@ -162,6 +163,26 @@ class MemeVault:
         self._palette_cache_text = ""
         self._palette_cache_at = 0.0
         self._palette_cache_limit = 0
+        self._palette_cache_ids = set()
+
+    def palette_meme_ids(self, limit: int = 16) -> set[str]:
+        """返回当前已渲染常驻表情包清单（system 前缀 KV-locked）里的 meme_id 集合。
+
+        供 turn_context 做去重：常驻清单里已经有的表情不再重复塞进【可用表情包】。
+        """
+        lim = max(1, min(24, int(limit or 16)))
+        if (
+            self._palette_cache_at > 0
+            and self._palette_cache_limit == lim
+        ):
+            return set(self._palette_cache_ids)
+        try:
+            self.render_palette_block(limit=lim)
+        except Exception:
+            return set()
+        if self._palette_cache_limit == lim:
+            return set(self._palette_cache_ids)
+        return set()
 
     def render_palette_block(self, limit: int = 16, *, refresh_interval_sec: int = 3600) -> str:
         """Render a compact, diversity-balanced meme palette for the static system prompt.
@@ -194,6 +215,7 @@ class MemeVault:
             self._palette_cache_text = ""
             self._palette_cache_at = now
             self._palette_cache_limit = lim
+            self._palette_cache_ids = set()
             return ""
 
         # Prefer manually uploaded & already-used & tagged memes, deterministic tie-breaker on meme_id
@@ -254,6 +276,7 @@ class MemeVault:
         self._palette_cache_text = rendered
         self._palette_cache_at = now
         self._palette_cache_limit = lim
+        self._palette_cache_ids = set(picked_ids)
         return rendered
 
     def _seed_builtin_enabled(self) -> bool:
@@ -697,8 +720,10 @@ class MemeVault:
         with_ids: bool = False,
         query_text: str = "",
         mood_label: str = "",
+        exclude_ids: set[str] | None = None,
     ) -> str:
         """Compact summary of clear, well-described stickers (context-matched + diverse curated) for Planner."""
+        _excluded = {str(x) for x in (exclude_ids or ()) if str(x)}
         named: list[str] = []
         seen_ids: set[str] = set()
         seen_labels: set[str] = set()
@@ -720,6 +745,8 @@ class MemeVault:
             return "·".join(p for p in parts if p)[:22]
 
         def _append_rec(r: MemeRecord) -> bool:
+            if r.meme_id in _excluded:
+                return False
             if r.meme_id in seen_ids or self.is_placeholder_desc(r.description):
                 return False
             label = r.title or (
@@ -744,7 +771,8 @@ class MemeVault:
         q = str(query_text or "").strip()
         m = str(mood_label or "").strip()
         if (q or m) and limit >= 4:
-            match_cap = max(2, limit // 2)
+            # 去重模式（exclude_ids）：只补最多 limit 个贴合话题的新表情；否则维持原来的半数配比
+            match_cap = int(limit) if _excluded else max(2, limit // 2)
             for _score, rec in self._search_scored(q or m, limit=match_cap * 2, mood_label=m):
                 if _score < 1.2:
                     continue
@@ -752,6 +780,10 @@ class MemeVault:
                     break
 
         # 2) 补齐常驻多情绪槽精标图（避免永远只露按时间排序最新的 12 张）
+        #    若调用方传了 exclude_ids（常驻 palette 已有清单），只补充「贴合当前话题的新表情」，
+        #    没有额外匹配就直接返回空串——绝不重复塞一份菜单去暗示模型多发梗图。
+        if _excluded:
+            return "/".join(named)
         ordered = sorted(self._records.values(), key=lambda r: (0 if r.title else 1, -r.created_at))
         seen_emotions: set[str] = set()
         for r in ordered:

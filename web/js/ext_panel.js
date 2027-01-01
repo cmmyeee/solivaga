@@ -46,6 +46,8 @@ export function openExternalPluginPanel(ep) {
   const routes = ep.routes || [];
   const checklistState = {};
   const summaryRaw = new Map();
+  const dirtyFields = new Set();
+  const loadedChecklists = new Set();
   let activeIdx = 0;
 
   const renderChecklistBody = (panelIdx, f, options, selectedVals) => {
@@ -92,6 +94,7 @@ export function openExternalPluginPanel(ep) {
       cb.onchange = () => {
         if (cb.checked) selectedSet.add(cb.value);
         else selectedSet.delete(cb.value);
+        dirtyFields.add(key);
         if (cntEl) cntEl.textContent = `已选 ${selectedSet.size} / 共 ${merged.length}`;
       };
     });
@@ -228,6 +231,15 @@ export function openExternalPluginPanel(ep) {
   if ($("ep-panel-close")) $("ep-panel-close").onclick = closeModal;
   if ($("ep-cancel-btn")) $("ep-cancel-btn").onclick = closeModal;
 
+  // 记录用户已编辑字段，避免状态刷新覆盖未提交输入
+  document.querySelectorAll(".ep-pane input, .ep-pane select, .ep-pane textarea").forEach((el) => {
+    const m = /^epf-(\d+)-(.+)$/.exec(String(el.id || ""));
+    if (!m) return;
+    const mark = () => dirtyFields.add(`${m[1]}:${m[2]}`);
+    el.addEventListener("input", mark);
+    el.addEventListener("change", mark);
+  });
+
   const fmtResp = (data) => (typeof data === "string" ? data : JSON.stringify(data, null, 2));
 
   const syncDevSummary = () => {
@@ -273,14 +285,18 @@ export function openExternalPluginPanel(ep) {
     for (const f of p.fields || []) {
       const hasCfgVal = Object.prototype.hasOwnProperty.call(cfg, f.key);
       const val = hasCfgVal ? cfg[f.key] : f.default;
+      const fieldKey = `${idx}:${f.key}`;
       if (f.type === "checklist") {
+        if (dirtyFields.has(fieldKey)) continue;
         const dynOpts = f.options_from && Array.isArray(res[f.options_from]) ? res[f.options_from] : f.options || [];
+        loadedChecklists.add(fieldKey);
         const sel = Array.isArray(val) ? val : [];
         renderChecklistBody(idx, f, dynOpts, sel);
         continue;
       }
       const el = $(`epf-${idx}-${f.key}`);
       if (!el) continue;
+      if (dirtyFields.has(fieldKey) || document.activeElement === el) continue;
       if (f.type === "select" && f.options_from && Array.isArray(res[f.options_from])) {
         const dynOpts = res[f.options_from];
         const curVal = String(val ?? "");
@@ -404,17 +420,34 @@ export function openExternalPluginPanel(ep) {
     const alertBox = $(`ep-alert-${idx}`);
     const hintEl = $("ep-foot-hint");
     const payload = {};
+    if (p.panel_id) payload.panel_id = p.panel_id;
     for (const f of p.fields || []) {
       if (f.type === "checklist") {
-        const st = checklistState[`${idx}:${f.key}`];
+        const fkey = `${idx}:${f.key}`;
+        const st = checklistState[fkey];
+        if (f.options_from && !loadedChecklists.has(fkey) && !dirtyFields.has(fkey)) continue;
         payload[f.key] = st ? Array.from(st.selected) : [];
         continue;
       }
       const el = $(`epf-${idx}-${f.key}`);
       if (!el) continue;
       if (f.type === "checkbox") payload[f.key] = Boolean(el.checked);
-      else if (f.type === "number") payload[f.key] = el.value === "" ? null : Number(el.value);
-      else payload[f.key] = el.value;
+      else if (f.type === "number") {
+        if (el.value === "") payload[f.key] = null;
+        else {
+          const num = Number(el.value);
+          if (!Number.isFinite(num)) {
+            if (alertBox) {
+              alertBox.className = "alert-box danger";
+              alertBox.textContent = `字段「${f.label || f.key}」必须是有限数字`;
+              alertBox.classList.remove("hidden");
+            }
+            toast(`字段「${f.label || f.key}」必须是有限数字`, true);
+            return;
+          }
+          payload[f.key] = num;
+        }
+      } else payload[f.key] = el.value;
     }
     const method = String(p.action_method || "POST").toUpperCase();
     let url = `/api/plugins/external/${encodeURIComponent(pid)}/ext/${p.action_route}`;
@@ -445,7 +478,7 @@ export function openExternalPluginPanel(ep) {
           alertBox.className = "alert-box warn";
           alertBox.textContent = res.error || "部分配置未生效，请展开底部开发者信息查看详情";
         }
-        if (hintEl) hintEl.textContent = "已保存本地项，部分同步未完成";
+        if (hintEl) hintEl.textContent = "保存未完全成功，请查看提示或调试信息";
         toast(`提示: ${res.error || "未全部生效"}`, true);
       } else {
         if (hintEl) hintEl.textContent = "已保存并刷新状态";

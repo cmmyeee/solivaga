@@ -38,7 +38,7 @@ BETA_TEMPLATE = REPO_ROOT / "desktop" / "beta_template"
 DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soulflow-desktop.exe"
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_CHANGELOG = "v1.2.34：连续时间自我、历史上下文重构、自然语感回归与 Plugin SDK 依赖自动安装——新增 48 小时统一跨窗时间轴（【最近这阵子】，相对时间锚点 + KV 稳定键不击穿缓存）、统一池打通【自我备忘】/【其他窗口】/热增量召回（cos_floor=0.58）；默认停用流水账日记自动压缩与注入（保留表与只读接口）、>=24h 长断档收口仅留 6 条衔接并拦截无主题短寒暄召回；精简 chat_history_read 返回并支持查询自主足迹，过滤 bot_meta 技术能力清单污染；新增第 18 项固定提示词 voice_anchors（前置语感示范）并修复 SELF.md 非空时跳过 voice_style 的问题，退场伪人味正则与 34 字逗号强切（split_threshold=110），重写反播报式自主提示词；Plugin SDK manifest 新增 dependencies（pip --target 自动装入 <plugin>/lib，拒绝 URL/路径/选项注入，SOULFLOW_PLUGINS_AUTO_INSTALL=0 可关闭）与 requires_sdk 版本校验。"
+DEFAULT_CHANGELOG = "v1.2.35：全面审查修复批次（安全/并发/稳定性）——公开仓：压缩原话窗口与 KV 块对齐、严格模式隔离 autonomy 足迹、自我笔记/念头/插件直发后失效热会话、OneBot 入站幂等与旧反连关闭、插件禁用重载/保留 ID/依赖预检与 --upgrade/最小化 sys.path 污染、工具 ctx 隔离与超时、外部插件写/卸载容错、安全 HTTP 对端校验、审阅箱并发丢弃保护、跨平台/配置/构建脚本红线加固（导出边界、审计脱敏、更新清单同步、版本号路径校验）；私有桥接：DLL 门控 Fail-Closed、运行期重定位微信与重读账号、私聊昵称歧义拒绝、/config 原子回滚与限速 NaN 校验、全局间隔热更新、Windows 进程树清理、频率限制面板独立路由、媒体/回显/幂等与白名单基线加固。"
 
 EXCLUDE_RUNTIME_DIRS = {"__pycache__", ".agents"}
 EXCLUDE_RUNTIME_SUFFIXES = {".pyc", ".pyo", ".pdb"}

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import time
 import uuid
 from typing import Any
 
@@ -24,7 +25,17 @@ def atomic_write_text(path: Path | str, content: str) -> None:
     tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         tmp.write_text(content, encoding="utf-8")
-        os.replace(tmp, target)
+        last_exc: OSError | None = None
+        for _ in range(6):
+            try:
+                os.replace(tmp, target)
+                last_exc = None
+                break
+            except PermissionError as exc:
+                last_exc = exc
+                time.sleep(0.05)
+        if last_exc is not None:
+            raise last_exc
     finally:
         if tmp.exists():
             try:

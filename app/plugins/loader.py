@@ -75,6 +75,7 @@ _RESERVED_IDS = {
     "autonomy",
     "external",
     "web",
+    "skills",
 }
 _RESERVED_CHANNELS = frozenset({"web", "qq", "bilibili"})
 _VALID_TRUST_TIERS = frozenset({"owner_private", "trusted_dm", "group_social", "public_square"})
@@ -98,6 +99,31 @@ def _version_tuple(raw: str) -> tuple[int, int, int]:
     while len(parts) < 3:
         parts.append(0)
     return parts[0], parts[1], parts[2]
+
+
+def _norm_dist_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", str(name or "")).strip("-").lower()
+
+
+def _version_meets_comparators(version: str, comparators: list[tuple[str, str]]) -> bool:
+    if not comparators:
+        return True
+    have = _version_tuple(version)
+    for op, want_raw in comparators:
+        want = _version_tuple(want_raw)
+        if op == "==" and have != want:
+            return False
+        if op == "!=" and have == want:
+            return False
+        if op == ">=" and have < want:
+            return False
+        if op == "<=" and have > want:
+            return False
+        if op == ">" and have <= want:
+            return False
+        if op == "<" and have >= want:
+            return False
+    return True
 
 
 def parse_requirement_spec(raw: Any) -> tuple[str, str, list[str], list[tuple[str, str]]] | None:
@@ -134,34 +160,21 @@ def parse_requirement_spec(raw: Any) -> tuple[str, str, list[str], list[tuple[st
     return normalized, name, extras, comparators
 
 
-def _requirement_satisfied(dep: str) -> bool:
+def _requirement_satisfied(dep: str, *, local_dir: Path | None = None) -> bool:
     """True when the distribution is importable and its version meets the constraint."""
     parsed = parse_requirement_spec(dep)
     if parsed is None:
         return True
     _, name, _extras, comparators = parsed
-    try:
-        version = importlib.metadata.version(name)
-    except Exception:
-        return False
-    if not comparators:
-        return True
-    have = _version_tuple(version)
-    for op, want_raw in comparators:
-        want = _version_tuple(want_raw)
-        if op == "==" and have != want:
+    version: str | None = None
+    if local_dir is not None:
+        version = _distribution_version_in_dir(local_dir, name)
+    if version is None:
+        try:
+            version = importlib.metadata.version(name)
+        except Exception:
             return False
-        if op == "!=" and have == want:
-            return False
-        if op == ">=" and have < want:
-            return False
-        if op == "<=" and have > want:
-            return False
-        if op == ">" and have <= want:
-            return False
-        if op == "<" and have >= want:
-            return False
-    return True
+    return _version_meets_comparators(version, comparators)
 
 
 def _sdk_satisfied(requires: Any) -> bool:
@@ -190,22 +203,27 @@ def _sdk_satisfied(requires: Any) -> bool:
     return True
 
 
-def _distribution_in_dir(target_dir: Path, name: str) -> bool:
-    """True when ``target_dir`` holds a ``*.dist-info`` for distribution ``name``."""
-    want = str(name or "").lower().replace("-", "_")
-    if not want:
-        return False
+def _distribution_version_in_dir(target_dir: Path, name: str) -> str | None:
+    """Return installed distribution version inside ``target_dir``, or ``None``."""
+    want = _norm_dist_name(name)
+    if not want or not target_dir.is_dir():
+        return None
     try:
         for dist in importlib.metadata.distributions(path=[str(target_dir)]):
             try:
-                got = str(dist.metadata["Name"] or "").lower().replace("-", "_")
+                got = _norm_dist_name(str(dist.metadata["Name"] or ""))
             except Exception:
                 continue
             if got == want:
-                return True
+                return str(dist.version or "")
     except Exception:
-        return False
-    return False
+        return None
+    return None
+
+
+def _distribution_in_dir(target_dir: Path, name: str) -> bool:
+    """True when ``target_dir`` holds a ``*.dist-info`` for distribution ``name``."""
+    return _distribution_version_in_dir(target_dir, name) is not None
 
 
 def _pip_install_requirements(deps: list[str], target_dir: Path, *, timeout: float = 240.0) -> tuple[bool, str]:
@@ -216,6 +234,8 @@ def _pip_install_requirements(deps: list[str], target_dir: Path, *, timeout: flo
     """
     if not deps:
         return True, ""
+    if importlib.util.find_spec("pip") is None:
+        return False, "pip_unavailable: 当前 Python 环境未安装 pip，请手动安装到 user_data/plugins/_libs/"
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         cmd = [
@@ -223,6 +243,7 @@ def _pip_install_requirements(deps: list[str], target_dir: Path, *, timeout: flo
             "-m",
             "pip",
             "install",
+            "--upgrade",
             "--disable-pip-version-check",
             "--no-input",
             "--no-warn-script-location",
@@ -307,6 +328,7 @@ class PluginRecord:
     dependencies: list[str] = field(default_factory=list)
     missing_dependencies: list[str] = field(default_factory=list)
     deps_error: str = ""
+    extra_paths: list[str] = field(default_factory=list)
 
 
 class PluginAPI:
@@ -374,7 +396,9 @@ class PluginAPI:
         if clean_name in ("tool_discover", "tool_invoke"):
             raise ValueError(f"Cannot override reserved tool name '{clean_name}'")
         for existing in self._manager.tools.list_specs():
-            if existing.name == clean_name and existing.category != self.plugin_id:
+            if existing.name == clean_name and (
+                existing.category in _RESERVED_IDS or existing.category != self.plugin_id
+            ):
                 raise ValueError(f"工具名冲突：{clean_name} 已被内置或其它插件 ({existing.category}) 占用")
 
         tiers_tuple: tuple[str, ...] | None = None
@@ -719,6 +743,8 @@ class PluginAPI:
 
     async def send_message(self, stream_id: str, text: str, reply_to_msg_id: str = "") -> dict[str, Any]:
         """Send an outbound message to a stream through SoulFlow's delivery guard & handlers."""
+        if not self._manager.is_enabled(self.plugin_id):
+            return {"ok": False, "error": f"Plugin {self.plugin_id} is disabled"}
         if self._manager.send_fn is None:
             return {"ok": False, "error": "Outbound dispatcher not attached"}
         return await self._manager.send_fn(stream_id, text, reply_to_msg_id)
@@ -898,10 +924,12 @@ class ExternalPluginManager:
         rec.dependencies = list(deps)
         if invalid:
             rec.deps_error = "invalid_dependency_spec: " + ", ".join(invalid[:5])
-            return
+            if not deps:
+                return
         if not deps:
             return
-        missing = [d for d in deps if not _requirement_satisfied(d)]
+        target = rec.entry_path.parent / "lib"
+        missing = [d for d in deps if not _requirement_satisfied(d, local_dir=target)]
         if not missing:
             return
         auto = bool(self.auto_install_deps)
@@ -912,7 +940,6 @@ class ExternalPluginManager:
             rec.missing_dependencies = missing
             rec.deps_error = "dependencies_missing: " + ", ".join(missing[:5])
             return
-        target = rec.entry_path.parent / "lib"
         ok, err = await asyncio.to_thread(_pip_install_requirements, missing, target)
         if not ok:
             rec.missing_dependencies = missing
@@ -922,13 +949,7 @@ class ExternalPluginManager:
             return
         importlib.invalidate_caches()
 
-        def _satisfied_now(dep: str) -> bool:
-            if _requirement_satisfied(dep):
-                return True
-            parsed_dep = parse_requirement_spec(dep)
-            return bool(parsed_dep and _distribution_in_dir(target, parsed_dep[1]))
-
-        still = [d for d in deps if not _satisfied_now(d)]
+        still = [d for d in deps if not _requirement_satisfied(d, local_dir=target)]
         if still:
             rec.missing_dependencies = still
             rec.deps_error = "dependencies_still_missing: " + ", ".join(still[:5])
@@ -972,14 +993,14 @@ class ExternalPluginManager:
                 continue
             if child.is_file() and child.suffix == ".py":
                 pid = child.stem
-                if _SAFE_ID_RE.match(pid) and pid not in _RESERVED_IDS:
+                if _SAFE_ID_RE.match(pid) and pid.lower() not in _RESERVED_IDS:
                     found[pid] = (child, False, {})
             elif child.is_dir():
                 entry = child / "plugin.py"
                 if not entry.is_file():
                     continue
                 pid = child.name
-                if not _SAFE_ID_RE.match(pid) or pid in _RESERVED_IDS:
+                if not _SAFE_ID_RE.match(pid) or pid.lower() in _RESERVED_IDS:
                     continue
                 manifest: dict[str, Any] = {}
                 mpath = child / "manifest.json"
@@ -988,8 +1009,10 @@ class ExternalPluginManager:
                         raw_m = json.loads(mpath.read_text(encoding="utf-8"))
                         if isinstance(raw_m, dict):
                             manifest = raw_m
-                    except Exception:
-                        pass
+                        else:
+                            manifest = {"__manifest_error__": "manifest.json 必须是 JSON 对象"}
+                    except Exception as exc:
+                        manifest = {"__manifest_error__": f"manifest.json 解析失败: {type(exc).__name__}"}
                 found[pid] = (entry, True, manifest)
         return found
 
@@ -1058,7 +1081,11 @@ class ExternalPluginManager:
                 enabled=bool(prev_enabled),
             )
             self._records[plugin_id] = rec
-            ok = await self._load_locked(rec, manifest)
+            if not rec.enabled:
+                rec.status = "disabled"
+                ok = True
+            else:
+                ok = await self._load_locked(rec, manifest)
             self._write_persisted_state()
             return {"ok": ok, "plugin": self._serialize_record(rec), "error": rec.last_error}
 
@@ -1144,6 +1171,10 @@ class ExternalPluginManager:
         return asyncio.create_task(_runner(), name=f"ext-plugin-{plugin_id}-{spec.name}")
 
     async def _load_locked(self, rec: PluginRecord, manifest: dict[str, Any]) -> bool:
+        if not rec.enabled:
+            rec.loaded = False
+            rec.status = "disabled"
+            return False
         pid = rec.plugin_id
         mod_name = f"soulflow_ext_plugin_{pid}"
         for mkey in list(sys.modules):
@@ -1151,21 +1182,28 @@ class ExternalPluginManager:
                 sys.modules.pop(mkey, None)
 
         extra_paths: list[str] = []
+        pkg_root_added = False
+        pkg_root = str(rec.entry_path.parent.resolve())
         api = PluginAPI(self, pid, self.data_dir / pid)
         activated_channels: list[str] = []
         spawned_tasks: list[asyncio.Task[Any]] = []
         try:
+            if isinstance(manifest, dict) and manifest.get("__manifest_error__"):
+                raise RuntimeError(str(manifest.get("__manifest_error__")))
             if isinstance(manifest, dict) and not _sdk_satisfied(manifest.get("requires_sdk")):
                 raise RuntimeError(
                     f"requires_sdk {str(manifest.get('requires_sdk'))!r} 与当前 SDK {PLUGIN_SDK_VERSION} 不兼容"
                 )
             if rec.is_package:
                 await self._ensure_dependencies(rec, manifest)
-                for cand in (rec.entry_path.parent, rec.entry_path.parent / "lib", rec.entry_path.parent / "vendor"):
+                if Path(pkg_root).is_dir() and pkg_root not in sys.path:
+                    sys.path.insert(0, pkg_root)
+                    pkg_root_added = True
+                for cand in (rec.entry_path.parent / "lib", rec.entry_path.parent / "vendor"):
                     if cand.is_dir():
                         s = str(cand.resolve())
                         if s not in sys.path:
-                            sys.path.insert(0, s)
+                            sys.path.append(s)
                             extra_paths.append(s)
 
             spec = importlib.util.spec_from_file_location(mod_name, str(rec.entry_path))
@@ -1190,9 +1228,12 @@ class ExternalPluginManager:
 
             setup_fn = getattr(module, "setup", None)
             if callable(setup_fn):
-                res = setup_fn(api)
-                if inspect.isawaitable(res):
-                    await res
+                if inspect.iscoroutinefunction(setup_fn):
+                    await asyncio.wait_for(setup_fn(api), timeout=20.0)
+                else:
+                    res = await asyncio.wait_for(asyncio.to_thread(setup_fn, api), timeout=20.0)
+                    if inspect.isawaitable(res):
+                        await asyncio.wait_for(res, timeout=20.0)
 
             # Activate registered custom channels after setup() completes without errors
             if api._channels and self.register_channel_fn is not None:
@@ -1224,6 +1265,7 @@ class ExternalPluginManager:
                 for j in api._schedules
             ]
             rec.tasks = spawned_tasks
+            rec.extra_paths = list(extra_paths)
             rec.loaded = True
             rec.status = "loaded"
             rec.last_error = ""
@@ -1267,16 +1309,12 @@ class ExternalPluginManager:
                 self.on_log("error", "plugins", f"加载外部插件 {pid} 失败：{rec.last_error} | {tb[-140:]}")
             return False
         finally:
-            # Keep per-plugin lib/vendor dirs out of global sys.path only if loading failed;
-            # on success keep pkg_dir out to avoid shadowing stdlib, while keeping lib/vendor if needed.
+            if pkg_root_added and pkg_root in sys.path:
+                sys.path.remove(pkg_root)
             if not rec.loaded:
                 for p_str in extra_paths:
                     if p_str in sys.path:
                         sys.path.remove(p_str)
-            else:
-                pkg_root = str(rec.entry_path.parent.resolve())
-                if pkg_root in sys.path:
-                    sys.path.remove(pkg_root)
 
     async def _unload_locked(self, plugin_id: str) -> None:
         rec = self._records.get(plugin_id)
@@ -1289,7 +1327,10 @@ class ExternalPluginManager:
             if not t.done():
                 t.cancel()
         if rec.tasks:
-            await asyncio.gather(*rec.tasks, return_exceptions=True)
+            try:
+                await asyncio.wait_for(asyncio.gather(*rec.tasks, return_exceptions=True), timeout=5.0)
+            except asyncio.TimeoutError:
+                pass
         rec.tasks = []
 
         # 2. Stop & unregister any custom channels registered by this plugin
@@ -1307,9 +1348,12 @@ class ExternalPluginManager:
             teardown_fn = getattr(rec.module, "teardown", None)
             if callable(teardown_fn):
                 try:
-                    res = teardown_fn(rec.api)
-                    if inspect.isawaitable(res):
-                        await res
+                    if inspect.iscoroutinefunction(teardown_fn):
+                        await asyncio.wait_for(teardown_fn(rec.api), timeout=10.0)
+                    else:
+                        res = await asyncio.wait_for(asyncio.to_thread(teardown_fn, rec.api), timeout=10.0)
+                        if inspect.isawaitable(res):
+                            await asyncio.wait_for(res, timeout=10.0)
                 except Exception as exc:
                     if self.on_log is not None:
                         self.on_log("warn", "plugins", f"卸载插件 {plugin_id} teardown 异常：{exc}")
@@ -1321,6 +1365,14 @@ class ExternalPluginManager:
             rec.api._schedules.clear()
 
         self.tools.unregister_category(plugin_id)
+        for p_str in list(rec.extra_paths):
+            still_used = any(
+                other_id != plugin_id and p_str in other_rec.extra_paths
+                for other_id, other_rec in self._records.items()
+            )
+            if not still_used and p_str in sys.path:
+                sys.path.remove(p_str)
+        rec.extra_paths = []
         mod_prefix = rec.module_name or f"soulflow_ext_plugin_{plugin_id}"
         for mkey in list(sys.modules):
             if mkey == mod_prefix or mkey.startswith(mod_prefix + "."):

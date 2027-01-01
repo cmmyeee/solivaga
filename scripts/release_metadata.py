@@ -11,7 +11,7 @@ import re
 import sys
 from typing import Any
 
-DEFAULT_VERSION = "1.2.34"
+DEFAULT_VERSION = "1.2.35"
 DEFAULT_MIN_RUNTIME = "1.0.0"
 CODE_TOP_DIRS = ("app", "web")
 CODE_EXCLUDE_DIRS = frozenset({
@@ -155,9 +155,9 @@ def scan_text_payloads(
             if in_site_pkg and _SITE_PKG_BENIGN_RE.search(line):
                 continue
             if NAME_RE.search(line):
-                name_hits.append(f"{rel}:{index}: {line.strip()[:160]}")
+                name_hits.append(f"{rel}:{index}: matched NAME_RE")
             if SECRETISH_RE.search(line):
-                secret_hits.append(f"{rel}:{index}: {line.strip()[:160]}")
+                secret_hits.append(f"{rel}:{index}: matched SECRETISH_RE")
     return {
         "text_files": text_count,
         "paths": int(path_count),

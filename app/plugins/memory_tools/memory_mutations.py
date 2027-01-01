@@ -11,6 +11,7 @@ from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
 from app.brain.self_model import sanitize_private_self_text
+from app.policy import policy_for, privacy_mode_from_config
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
 from .common import (
     _BAD_MEMORY_RE,
@@ -196,6 +197,13 @@ def build_memory_mutations_handlers(env):
                         break
             if not nid:
                 return {"ok": False, "error": "未找到匹配的近况备忘"}
+            _row = await self_notes.db.fetchone(
+                "SELECT note_id, source_stream FROM self_notes WHERE note_id = ?", (nid,)
+            )
+            if not _row:
+                return {"ok": False, "error": f"未找到自我笔记 {nid}"}
+            if str(_row.get("source_stream") or "") == "dsh_evolution":
+                return {"ok": False, "error": "系统内部记录不可通过 memory_correct 改删"}
             if action == "delete":
                 ok = await self_notes.delete_note(nid)
                 if ok:
@@ -392,6 +400,18 @@ def build_memory_mutations_handlers(env):
     async def handle_context_compact(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         act = str(args.get("action") or "status").strip().lower()
         target_sid = str(args.get("stream_id") or ctx.stream_id).strip()
+        if target_sid != ctx.stream_id:
+            _surf = policy_for(ctx).surface
+            _is_group = ":group:" in target_sid or target_sid.startswith("weixin:group:")
+            _allowed = False
+            if _surf == "owner_private":
+                _allowed = not target_sid.startswith("bilibili:comment:")
+            elif _surf in ("autonomy_solo", "autonomy_evolve"):
+                _allowed = _is_group or target_sid == "autonomy:self"
+            elif _surf in ("group_social", "trusted_dm") and privacy_mode_from_config(config) == "unified":
+                _allowed = not target_sid.startswith("bilibili:comment:")
+            if not _allowed:
+                return {"ok": False, "error": "当前场景无权对其他会话执行上下文压缩"}
         if act == "compact_now":
             res = await compaction.compact_stream_if_needed(target_sid, force=True)
             return {"ok": True, **res}

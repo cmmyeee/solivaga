@@ -141,6 +141,8 @@ def policy_for(ctx: Any) -> SurfacePolicy:
 def tool_allowed_by_policy(spec: Any, ctx: Any) -> bool:
     """Apply the single capability matrix to tool visibility/execution."""
     policy = policy_for(ctx)
+    if policy.surface == "public_square" and not bool(getattr(spec, "public_safe", False)):
+        return False
     if bool(getattr(spec, "owner_private_only", False)) and not policy.can_use_owner_tools:
         return False
     allowed_tiers = getattr(spec, "allowed_tiers", None)
@@ -149,8 +151,6 @@ def tool_allowed_by_policy(spec: Any, ctx: Any) -> bool:
         if tiers == {"owner_private"}:
             return policy.can_use_owner_tools
         return policy.trust_tier in tiers
-    if policy.surface == "public_square" and not bool(getattr(spec, "public_safe", False)):
-        return False
     return True
 
 

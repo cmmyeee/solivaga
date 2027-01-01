@@ -194,6 +194,14 @@ fn parse_semver_parts(v: &str) -> ((u64, u64, u64), Option<String>) {
     )
 }
 
+pub fn version_is_safe(v: &str) -> bool {
+    let s = v.trim().trim_start_matches('v');
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.contains("..")
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
+}
+
 pub fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
     let (ac, ap) = parse_semver_parts(a);
     let (bc, bp) = parse_semver_parts(b);

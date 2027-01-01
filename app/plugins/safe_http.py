@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import ipaddress
 import inspect
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
@@ -92,6 +93,17 @@ async def request_once(
                 method, url, headers=dict(headers) if headers else None, params=params, data=data,
                 follow_redirects=False,
             ) as resp:
+                try:
+                    net = resp.extensions.get("network_stream")
+                    peer = net.get_extra_info("server_addr") if net is not None and hasattr(net, "get_extra_info") else None
+                    if peer:
+                        peer_host = peer[0] if isinstance(peer, (tuple, list)) else peer
+                        if peer_host and not ipaddress.ip_address(str(peer_host)).is_global:
+                            return {"status": 0, "headers": {}, "body": b"", "error": "private_or_internal_ip"}
+                except ValueError:
+                    pass
+                except Exception:
+                    pass
                 status = int(resp.status_code)
                 resp_headers = {k.lower(): v for k, v in resp.headers.items()}
                 if status in REDIRECT_STATUSES or status != 200:

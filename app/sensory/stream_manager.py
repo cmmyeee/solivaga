@@ -126,6 +126,7 @@ class StreamManager:
             )
         if inserted:
             await self._tag_offline_burst(ev.stream_id, ev.created_at)
+        return inserted
 
     async def _tag_offline_burst(self, stream_id: str, created_at: int) -> None:
         """把「断线后一次性补发」的那一簇消息标上 batch_id。

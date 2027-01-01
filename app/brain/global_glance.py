@@ -139,7 +139,7 @@ async def build_global_recent_notes(
         if not sid or sid == current_stream.stream_id:
             return False
         if sid == "autonomy:self":
-            return True
+            return owner_global or mode == "unified" or surface in ("autonomy_solo", "autonomy_evolve")
         if ctype == "public_thread" or scope_is_public_thread(sid):
             return False
         # 严格白名单：只允许已启用且在 other_streams 里的窗口，已禁用群(enabled=0)的旧轨迹不漏入
@@ -351,4 +351,3 @@ async def build_global_recent_notes(
         used_chars += add_len
     picked.reverse()
     return picked
-

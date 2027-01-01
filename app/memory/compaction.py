@@ -100,7 +100,7 @@ def _exchange_boundaries(rows: list[dict[str, Any]]) -> list[int]:
 class ContextCompactionEngine:
     """1M-Context High/Low-Watermark & Source-Bound First-Person Experience Diary Compactor.
 
-    Design principles (synthesized from memory-diary/session-context, DSH compaction-basic,
+    Design principles (synthesized from legacy design, DSH compaction-basic,
     AstrBot watermark compression, and Letta/MemGPT):
     1. Generous Verbatim Window for 1M Models: keeps active history 100% verbatim up to the high watermark
        (default 80% of context_budget_tokens, e.g. 96,000 tokens / hundreds of messages) and always preserves
@@ -281,7 +281,7 @@ class ContextCompactionEngine:
         raw_tokens = sum(msg_costs)
         total_active_tokens = diary_tokens_sum + raw_tokens
 
-        # Check age boundary beyond short_term_min_messages (sliding memoryWindow)
+        # Check age boundary beyond short_term_min_messages (legacy design)
         min_keep = 2 if force else caps["short_term_min_messages"]
         age_cutoff_ms = now_val - caps["short_term_days"] * 86_400_000
         aged_boundary = 0
@@ -750,10 +750,13 @@ class ContextCompactionEngine:
                     break
                 used_msg_tokens += mtok
                 fit_count += 1
-            first_fit_idx = max(0, len(rows) - fit_count, len(rows) - max_keep_msgs)
-            start_idx = select_kv_stable_tail_start(len(rows), first_fit_idx, block=16, min_keep=12)
+            fit_idx = max(0, len(rows) - fit_count)
+            keep_idx = max(0, len(rows) - max_keep_msgs)
+            start_idx = select_kv_stable_tail_start(
+                len(rows), min(fit_idx, keep_idx), block=16, min_keep=max_keep_msgs
+            )
             kept_msgs: list[dict[str, Any]] = list(rows[start_idx:])
-            _, meter = self.select_compaction_prefix(rows, 0, force=False, is_group=is_grp)
+            _, meter = self.select_compaction_prefix(kept_msgs, 0, force=False, is_group=is_grp)
             meter["diary_count"] = 0
             meter["retained_verbatim_count"] = len(kept_msgs)
             return {

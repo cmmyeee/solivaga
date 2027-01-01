@@ -326,6 +326,9 @@ impl DesktopActions {
             &format!("Checking remote update manifest (url={manifest_url}, proxy={proxy_hint})"),
         );
         let manifest = updater::fetch_remote_manifest(&manifest_url)?;
+        if !updater::version_is_safe(&manifest.version) {
+            return Err(format!("更新清单版本号非法：{}", manifest.version));
+        }
         let (cur_ver, _, _) = self.sidecar.current_info();
         append_desktop_log(
             &self.sidecar.paths.data_dir,

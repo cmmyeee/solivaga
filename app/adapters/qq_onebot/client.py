@@ -638,6 +638,12 @@ class QQOneBotAdapter:
             await ws.close(code=4003)
             return
         await ws.accept()
+        old_ws = getattr(self, "_ws", None)
+        if old_ws is not None and old_ws is not ws:
+            try:
+                await old_ws.close(code=4001)
+            except Exception:
+                pass
         self._ws = ws
         self._ws_is_fastapi = True
         try:

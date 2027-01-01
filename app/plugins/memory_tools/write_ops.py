@@ -116,6 +116,8 @@ def build_write_ops_handlers(env):
                 target_stream_id=ctx.stream_id,
                 due_minutes=due_min,
             )
+            iid = str(item.get("intention_id") or "") if isinstance(item, dict) else ""
+            _notify_memory_mutated([iid] if iid else [], stream_id=ctx.stream_id, reason="intention_add")
             return await _log_route({"ok": True, "pool": "intention", "note_id": item.get("intention_id"), "item": item, "routed_reason": reason})
 
         if pool == "knowledge":

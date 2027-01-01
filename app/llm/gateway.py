@@ -90,7 +90,7 @@ def encode_reasoning_messages(
     messages: list[dict[str, Any]],
     compat: ReasoningCompatibility | None,
 ) -> list[dict[str, Any]]:
-    """Reasoning-field compatibility helper: preserve DeepSeek reasoning fields on tool turns."""
+    """Ported from legacy design"""
     if not compat:
         return messages
     target = compat.request_field or "reasoning_content"

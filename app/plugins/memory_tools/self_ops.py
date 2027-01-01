@@ -90,6 +90,8 @@ def build_self_ops_handlers(env):
                 ok = await self_notes.update_note(nid, txt, weight=w)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+            if ok:
+                _notify_memory_mutated([nid], stream_id=ctx.stream_id, reason="self_note_update")
             return {"ok": ok, "action": "update", "note_id": nid, "narrative": txt[:200]}
         if act == "delete":
             nid = str(args.get("note_id") or "").strip()
@@ -103,6 +105,8 @@ def build_self_ops_handlers(env):
             if str(existing.get("source_stream") or "") == "dsh_evolution":
                 return {"ok": False, "error": "系统内部记录不可通过自我笔记工具改删"}
             ok = await self_notes.delete_note(nid)
+            if ok:
+                _notify_memory_mutated([nid], stream_id=ctx.stream_id, reason="self_note_delete")
             return {"ok": ok, "action": "delete", "note_id": nid}
         if act == "milestone":
             if self_timeline is None or not hasattr(self_timeline, "append_self_milestone"):
@@ -113,7 +117,10 @@ def build_self_ops_handlers(env):
             )
             if _gate is not None:
                 return _gate
-            return self_timeline.append_self_milestone(txt, max_per_7_days=2)
+            mres = self_timeline.append_self_milestone(txt, max_per_7_days=2)
+            if isinstance(mres, dict) and mres.get("ok"):
+                _notify_memory_mutated([], stream_id=ctx.stream_id, reason="self_milestone_add")
+            return mres
 
         txt = str(args.get("narrative") or "").strip()
         if not txt:
@@ -137,6 +144,8 @@ def build_self_ops_handlers(env):
             )
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
+        nid_new = str(res.get("note_id") or "") if isinstance(res, dict) else ""
+        _notify_memory_mutated([nid_new] if nid_new else [], stream_id=ctx.stream_id, reason="self_note_add")
         return {"ok": True, **res}
 
     async def handle_memory_archive_note(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:

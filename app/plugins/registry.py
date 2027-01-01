@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
 from dataclasses import dataclass, field
 import re
 from typing import Any, Awaitable, Callable
@@ -186,8 +187,12 @@ class ToolRegistry:
                 continue
             if not tool_allowed_by_policy(spec, ctx):
                 continue
-            if spec.context_filter is not None and not spec.context_filter(ctx):
-                continue
+            if spec.context_filter is not None:
+                try:
+                    if not spec.context_filter(ctx):
+                        continue
+                except Exception:
+                    continue
             out.append(spec)
         return out
 
@@ -368,17 +373,24 @@ class ToolRegistry:
             if spec.owner_private_only:
                 return {"ok": False, "error": f"安全限制：工具 {name} 仅允许在网页端或主人私聊中使用"}
             return {"ok": False, "error": f"公开广场安全限制：工具 {name} 未标注 public_safe，禁止执行"}
-        if enforce_context_filter and spec.context_filter is not None and not spec.context_filter(ctx):
-            return {"ok": False, "error": f"安全限制：工具 {name} 在当前会话上下文中不可用"}
+        if enforce_context_filter and spec.context_filter is not None:
+            try:
+                allowed = bool(spec.context_filter(ctx))
+            except Exception:
+                allowed = False
+            if not allowed:
+                return {"ok": False, "error": f"安全限制：工具 {name} 在当前会话上下文中不可用"}
         try:
             timeout = float(getattr(spec, "timeout_sec", 0) or 0)
+            handler_ctx = copy.copy(ctx)
+            handler_ctx.trace_calls = ctx.trace_calls
             scope = _ToolExecutionScope(ctx=ctx)
             token = _CURRENT_TOOL_SCOPE.set(scope)
             try:
                 if timeout > 0:
-                    res = await asyncio.wait_for(spec.handler(args, ctx), timeout=timeout)
+                    res = await asyncio.wait_for(spec.handler(args, handler_ctx), timeout=timeout)
                 else:
-                    res = await spec.handler(args, ctx)
+                    res = await spec.handler(args, handler_ctx)
             finally:
                 scope.active = False
                 _CURRENT_TOOL_SCOPE.reset(token)

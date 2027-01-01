@@ -389,7 +389,9 @@ class TurnIngressMixin:
                                 old_db.cancel()
                             self._pending_direct_meta.pop(ev.stream_id, None)
 
-        await self.streams.ingest_message(ev)
+        inserted = await self.streams.ingest_message(ev)
+        if not inserted:
+            return
         await self._emit(
             "message_received",
             {

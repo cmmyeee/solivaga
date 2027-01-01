@@ -375,6 +375,7 @@ class ChannelManager:
                 return {"ok": False, "error": "回复正文不能为空"}
             meta = dict(draft.target_meta or {})
             meta["approved_from_outbox"] = True
+            meta["draft_id"] = str(draft.draft_id or did)
             reply_to = str(meta.get("reply_to_msg_id") or "")
             mention_uid = str(meta.get("mention_uid") or "").strip()
             if self.guard is not None:
@@ -450,6 +451,15 @@ class ChannelManager:
         # 否则外部确实发出的内容会被 UI/重试逻辑误判为没发。此判定必须在任何 await 之前。
         if did in self._in_flight_drafts:
             return {"ok": False, "error": "该草稿正在发送中，发送完成前不能丢弃"}
+        self._in_flight_drafts.add(did)
+        try:
+            return await self._discard_draft_locked(did)
+        finally:
+            self._in_flight_drafts.discard(did)
+
+    async def _discard_draft_locked(self, did: str) -> dict[str, Any]:
+        if self.outbox is None:
+            return {"ok": False, "error": "审阅箱未初始化"}
         draft = await self.outbox.get(did)
         if draft is None:
             return {"ok": False, "error": "草稿不存在"}

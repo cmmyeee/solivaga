@@ -70,7 +70,16 @@ async def send_from_plugin(runtime: Any, stream_id: str, text: str, reply_to_msg
     if receipt.ok:
         runtime.guard.record_sent(stream_id, st.platform)
         await runtime.heartflow._record_self_message(st, text, msg_id=receipt.message_id or "")
-    return {"ok": receipt.ok, "message_id": receipt.message_id, "error": receipt.error}
+        hot = getattr(getattr(runtime, "heartflow", None), "hot_sessions", None)
+        if hot is not None and hasattr(hot, "invalidate"):
+            try:
+                hot.invalidate(stream_id, reason="plugin_send")
+            except Exception:
+                pass
+    out: dict[str, Any] = {"ok": receipt.ok, "message_id": receipt.message_id, "error": receipt.error}
+    if getattr(receipt, "deferred_to_review", False):
+        out["deferred_to_review"] = True
+    return out
 
 
 async def send_media_from_plugin(

@@ -605,6 +605,8 @@ class ContextCompactionEngine:
     ) -> dict[str, Any]:
         """Checks watermark on `stream_id` and compacts the oldest complete exchanges into a source-bound diary if needed."""
         async with self._get_stream_lock(stream_id):
+            if not force and not bool(getattr(self.config.app.memory, "diary_compaction_enabled", False)):
+                return {"compacted": False, "reason": "diary_compaction_disabled"}
             diaries, uncovered = await self._uncovered_stream_messages(stream_id)
             from app.memory.scopes import scope_is_group, scope_is_public_thread
 
@@ -720,12 +722,47 @@ class ContextCompactionEngine:
 
     async def assemble_stream_context(self, stream_id: str) -> dict[str, Any]:
         """Assembles source-bound diaries + full verbatim message window within the 1M-model token budget."""
-        diaries, uncovered = await self._uncovered_stream_messages(stream_id)
         caps = self.resolve_capacities()
         from app.memory.scopes import scope_is_group
 
         single_cap = caps["single_msg_max_chars"]
         is_grp = scope_is_group(stream_id)
+        inject_enabled = bool(getattr(self.config.app.memory, "diary_inject_enabled", False))
+        if not inject_enabled:
+            # 停用日记注入时不受旧 max_diary_end_ts 截断，直接取尾部纯净原话并对齐 KV 块边界
+            rows = await self.db.fetchall(
+                """
+                SELECT * FROM raw_messages
+                WHERE stream_id = ?
+                ORDER BY created_at DESC, message_seq DESC, rowid DESC
+                LIMIT ?
+                """,
+                (stream_id, 1500),
+            )
+            rows.reverse()
+            msg_budget = max(1_000, caps["budget_tokens"])
+            max_keep_msgs = caps["group_keep_verbatim_messages"] if is_grp else caps["short_term_min_messages"]
+            fit_count = 0
+            used_msg_tokens = 0
+            for m in reversed(rows):
+                mtok = estimate_raw_msg_tokens(m, single_cap)
+                if fit_count > 0 and used_msg_tokens + mtok > msg_budget:
+                    break
+                used_msg_tokens += mtok
+                fit_count += 1
+            first_fit_idx = max(0, len(rows) - fit_count, len(rows) - max_keep_msgs)
+            start_idx = select_kv_stable_tail_start(len(rows), first_fit_idx, block=16, min_keep=12)
+            kept_msgs: list[dict[str, Any]] = list(rows[start_idx:])
+            _, meter = self.select_compaction_prefix(rows, 0, force=False, is_group=is_grp)
+            meter["diary_count"] = 0
+            meter["retained_verbatim_count"] = len(kept_msgs)
+            return {
+                "diaries": [],
+                "verbatim_messages": kept_msgs,
+                "meter": meter,
+            }
+
+        diaries, uncovered = await self._uncovered_stream_messages(stream_id)
 
         kept_diaries, used_diary_tokens = self._active_diary_slice(stream_id, diaries, caps)
 
@@ -753,6 +790,8 @@ class ContextCompactionEngine:
 
     async def run_watermark_pass(self) -> list[dict[str, Any]]:
         """Scans active chat streams and runs high-watermark compaction on any stream crossing trigger_percent."""
+        if not bool(getattr(self.config.app.memory, "diary_compaction_enabled", False)):
+            return []
         rows = await self.db.fetchall("SELECT stream_id FROM chat_streams ORDER BY last_msg_at DESC LIMIT 20")
         results: list[dict[str, Any]] = []
         for r in rows:

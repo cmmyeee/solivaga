@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "solivaga"
-version = "1.2.33"
+version = "1.2.34"
 description = "Single-ego multi-platform AI agent & Windows desktop app with Memory V3 hybrid vector/FTS5 recall, 6-surface privacy policy, evidence-backed self-growth, Plugin SDK v2.1, MCP, and OneBot v11 / Bilibili / Web channels."
 readme = "README.md"
 license = { text = "MIT" }

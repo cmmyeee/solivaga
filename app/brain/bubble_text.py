@@ -11,9 +11,6 @@ from typing import Any
 _RP_STAGE_DIR_RE = re.compile(
     r"^(?:\*[^*\n]{1,30}\*|[（(](?:笑|低笑|轻笑|微笑|叹气|点头|摇头|托腮|翻白眼|摸头|摆手|沉默|盯|捂脸|撇嘴)[^）)\n]{0,16}[）)]|安静地笑|轻轻叹气|微笑着)$"
 )
-_POISON_PATTERN_RE = re.compile(
-    r"您好|抱歉|不好意思|[\*:：#`]|\[图片加载失败|https?://|主人大人|吾[不没也]|笑点(?:在于?|就是|压根不在)|最大的感想|反差笑点|二创原型|气泡尾巴|合体版|提示词|如图所示|寒酸得有点可爱|一律不接|也不认输|爱复读同一问题"
-)
 # 混进气泡里的「写作指令 / 思考过程」痕迹：宁可少说一句，也不能把内心旁白念出来。
 _COT_LEAK_RE = re.compile(
     r"用户想让我|改写成|输出格式|示例\d|JSON\s*数组|拆成单字|要表达[:：]"
@@ -28,11 +25,8 @@ _QUOTED_SPAN_RE = re.compile(r'(“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|
 
 
 def _replace_unquoted_em_dash(text: str) -> str:
-    """只把引号外的破折号（AI 书面腔）收成逗号，保留引号/书名号内的原标题原字（如“吾去！录晚矣——”）。"""
-    parts = _QUOTED_SPAN_RE.split(text)
-    for i in range(0, len(parts), 2):
-        parts[i] = re.sub(r"\s*[—─]{2,}\s*", "，", parts[i])
-    return "".join(parts)
+    """Retired style-rewriting regex; kept as a safe no-op passthrough."""
+    return text
 
 
 def _unwrap_jsonish_line(s: str) -> list[str]:
@@ -222,24 +216,21 @@ def sanitize_bubbles(raw_lines: list[str], *, max_bubbles: int = 3) -> list[str]
     return [b for b in out if b][:cap]
 
 
-_SENT_SPLIT_RE = re.compile(r"(?<=[。；！？!?])\s*|(?<=，)\s*")
+_SENT_SPLIT_RE = re.compile(r"(?<=[。；！？!?])\s*")
 
 
 def _strip_casual_period(text: str) -> str:
-    """Drops stiff trailing Chinese periods while preserving ellipsis, ?, !, ~."""
-    s = text.strip()
-    if s.endswith("。") and not s.endswith("。。"):
-        s = s[:-1].strip()
-    return s
+    """Retired punctuation-stripping regex; preserves natural punctuation as written by the model."""
+    return text.strip()
 
 
 def humanize_chat_bubbles(
     bubbles: list[str],
     *,
     max_bubbles: int = 3,
-    split_threshold: int = 34,
+    split_threshold: int = 110,
 ) -> list[str]:
-    """Breaks genuinely long dense AI paragraphs into 1~2 natural QQ bursts without force-splitting normal single sentences."""
+    """Splits only genuinely long multi-sentence paragraphs (>split_threshold chars at sentence-ending punctuation)."""
     out: list[str] = []
     for raw in bubbles:
         s = _strip_casual_period(str(raw or ""))

@@ -10,7 +10,7 @@
 
 - **单一自我 + 混合向量记忆 V3**：
   - 机器人在 QQ 群、QQ 私聊、B 站和网页控制台里是“同一个人”，跨平台共享 `SelfCore` 与跨端人物档案（`person_identities` + 按群名片 `group_cards`）；
-  - 采用 **原话优先 + 混合检索（FTS5 + 向量 RRF）**：可选本地轻量 INT8 向量模型（`fastembed`）或云端 Embedding API，支持热增量精准召回、后台线程整编与事件即时唤醒补算。
+  - 采用 **原话优先 + 混合检索（FTS5 + 向量 RRF）**：可选本地轻量 INT8 向量模型（`fastembed`）或云端 Embedding API，支持 48 小时跨窗时间轴（`【最近这阵子】`）、长断档收口与热增量精准召回、后台线程整编与事件即时唤醒补算。
 - **6 档统一隐私与权限底座（`app/policy.py`）**：
   - 全链路统一收口为 6 档互斥场景（`owner_private` / `trusted_dm` / `group_social` / `public_square` / `autonomy_solo` / `autonomy_evolve`）；
   - 默认多端单脑互通，**公开广场（如 B 站评论区）物理硬锁死只读 `global`**；支持一键开启**严格按窗隔离（`strict_group_privacy`）**；自我层编辑与主人私有档案在非主人入口始终隔离。
@@ -33,12 +33,12 @@
   - 扁平二级导航（8 入口 / 4 分组），首页集中展示状态条、需你关注、4 项 KPI、渠道矩阵、实时调用流与活跃会话；
   - 外部扩展独立成页（含 B 站统一互动页），插件配置升级为固定头 + 标签页 + 粘底保存栏的独立弹窗，长表单不再裁切。
 - **全量固定提示词工作台**：
-  - 17 项固定提示词按 5 大分组全量暴露可编辑，`/api/config/prompts` 同源返回 `assembled` 完整拼装透视，改一处即可看清最终提示词。
+  - 18 项固定提示词按 5 大分组全量暴露可编辑（含前置语感示范 `voice_anchors`），`/api/config/prompts` 同源返回 `assembled` 完整拼装透视，改一处即可看清最终提示词。
 - **多平台能力解耦**：
   - 窗口头自动带通道名，按 `ChannelCapabilities` 条件化表情包清单与出站标记清洗，纯文本回复通道不再注入无关表情清单；
   - 跨平台合并主人档案入站自动回认（群内仍锁 `group_social`），`onebot.bot_ids` 严格限定 QQ 平台。
 - **Plugin SDK v2.1、MCP 与热更新桌面端**：
-  - **本地 Python 插件**：支持 WebUI 上传 ZIP 安全导入（默认关闭，含防路径穿越/符号链接校验）与热加载，支持新增工具、消息入站增强、定时任务、前端面板及自定义平台通道，且升级不覆盖用户数据；随包附带默认关闭的样板插件；
+  - **本地 Python 插件**：支持 WebUI 上传 ZIP 安全导入（默认关闭，含防路径穿越/符号链接校验）与热加载，`manifest.json` 支持声明 `dependencies`（纯 PyPI 需求串，启用时自动 `--target` 装入 `<plugin>/lib`）与 `requires_sdk` 版本校验；支持新增工具、消息入站增强、定时任务、前端面板及自定义平台通道，且升级不覆盖用户数据；随包附带默认关闭的样板插件；
   - **标准 MCP & 梗百科**：控制台直接接入本地 `stdio` 或远端 HTTP MCP 服务；内置本地梗百科并支持一键拉取官方词库更新；
   - **双槽热更新桌面端（Tauri v2）**：Windows 便携绿色版解压即用，内置新人引导，支持应用内一键检查并安装 `<1 MB` 热更新包。
 
@@ -49,9 +49,9 @@
 ### 方式一：直接下载 Windows 便携版（推荐，免配环境）
 
 1. 前往 [GitHub Releases](https://github.com/cmmyeee/solivaga/releases) 按需选择其一：
-   - **全能零依赖绿色版** `soulflow-public-v1.2.33.zip`（约 147 MB）：内置桌面端、便携 Python、便携 Node.js 24、开源 QQ 协议端 Napuketto、离线梗词库与视频抽帧组件，解压双击即用。
-   - **轻量纯协议绿色版** `solivaga-lite-v1.2.33.zip`（约 66 MB）：仅含桌面端与便携 Python，适合先用网页直聊，或已自备 NapCat / Lagrange / LLOneBot 等外部 OneBot v11 协议端的用户。
-   - **桌面端热更新包** `solivaga-update-v1.2.33.zip`（约 0.9 MB）：已有桌面端用户可直接在应用内点击「检查更新」自动平滑升级，保留全部本地配置与记忆数据。
+   - **全能零依赖绿色版** `soulflow-public-v1.2.34.zip`（约 147 MB）：内置桌面端、便携 Python、便携 Node.js 24、开源 QQ 协议端 Napuketto、离线梗词库与视频抽帧组件，解压双击即用。
+   - **轻量纯协议绿色版** `solivaga-lite-v1.2.34.zip`（约 66 MB）：仅含桌面端与便携 Python，适合先用网页直聊，或已自备 NapCat / Lagrange / LLOneBot 等外部 OneBot v11 协议端的用户。
+   - **桌面端热更新包** `solivaga-update-v1.2.34.zip`（约 0.9 MB）：已有桌面端用户可直接在应用内点击「检查更新」自动平滑升级，保留全部本地配置与记忆数据。
 2. 解压到有写权限的短路径（例如 `D:\Solivaga`），双击 `SoulFlow.exe`。
 3. 跟着弹出的「新人教程」填好大模型 API Key，先在 **对话** 体验网页直聊，满意后再去 **渠道 → QQ 与草稿** 配置白名单并接入 QQ 或 B 站（外部插件与扩展在 **外部扩展** 页管理）。
 

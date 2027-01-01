@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import importlib.metadata
 import importlib.util
 import inspect
 import json
@@ -32,6 +33,7 @@ import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 import traceback
@@ -76,6 +78,170 @@ _RESERVED_IDS = {
 }
 _RESERVED_CHANNELS = frozenset({"web", "qq", "bilibili"})
 _VALID_TRUST_TIERS = frozenset({"owner_private", "trusted_dm", "group_social", "public_square"})
+
+# Plugin SDK contract + declarative dependency resolution (manifest.json).
+PLUGIN_SDK_VERSION = "2.1"
+_PLUGIN_SDK_TUPLE = (2, 1, 0)
+_AUTO_INSTALL_ENV = "SOULFLOW_PLUGINS_AUTO_INSTALL"
+_DEP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+_DEP_EXTRAS_RE = re.compile(r"^[A-Za-z0-9._,-]+$")
+_DEP_SPEC_RE = re.compile(r"^(==|!=|<=|>=|<|>)([0-9]+(?:\.[0-9]+)*)$")
+
+
+def _version_tuple(raw: str) -> tuple[int, int, int]:
+    parts: list[int] = []
+    for piece in str(raw or "").split("."):
+        m = re.match(r"^(\d+)", piece)
+        if not m:
+            break
+        parts.append(int(m.group(1)))
+    while len(parts) < 3:
+        parts.append(0)
+    return parts[0], parts[1], parts[2]
+
+
+def parse_requirement_spec(raw: Any) -> tuple[str, str, list[str], list[tuple[str, str]]] | None:
+    """Parse a plain PyPI requirement (name[extras] + simple version comparators).
+
+    Returns ``(normalized, distribution_name, extras, comparators)``; ``None`` for anything
+    that is not a bare package name with version constraints — direct URLs, VCS/local paths,
+    pip options, environment markers and extras with invalid characters are all rejected.
+    """
+    s = str(raw or "").strip().replace(" ", "")
+    if not s or len(s) > 160:
+        return None
+    m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]{0,79})(?:\[([^\]]*)\])?(.*)$", s)
+    if not m:
+        return None
+    name = m.group(1)
+    extras_raw = m.group(2) or ""
+    tail = m.group(3) or ""
+    if extras_raw and not _DEP_EXTRAS_RE.match(extras_raw):
+        return None
+    extras = [e for e in extras_raw.split(",") if e]
+    comparators: list[tuple[str, str]] = []
+    if tail:
+        for part in tail.split(","):
+            cm = _DEP_SPEC_RE.match(part)
+            if not cm:
+                return None
+            comparators.append((cm.group(1), cm.group(2)))
+    normalized = name
+    if extras:
+        normalized += "[" + ",".join(extras) + "]"
+    if comparators:
+        normalized += ",".join(op + ver for op, ver in comparators)
+    return normalized, name, extras, comparators
+
+
+def _requirement_satisfied(dep: str) -> bool:
+    """True when the distribution is importable and its version meets the constraint."""
+    parsed = parse_requirement_spec(dep)
+    if parsed is None:
+        return True
+    _, name, _extras, comparators = parsed
+    try:
+        version = importlib.metadata.version(name)
+    except Exception:
+        return False
+    if not comparators:
+        return True
+    have = _version_tuple(version)
+    for op, want_raw in comparators:
+        want = _version_tuple(want_raw)
+        if op == "==" and have != want:
+            return False
+        if op == "!=" and have == want:
+            return False
+        if op == ">=" and have < want:
+            return False
+        if op == "<=" and have > want:
+            return False
+        if op == ">" and have <= want:
+            return False
+        if op == "<" and have >= want:
+            return False
+    return True
+
+
+def _sdk_satisfied(requires: Any) -> bool:
+    """Check manifest ``requires_sdk`` (e.g. ``>=2.1`` or ``>=2.1,<3``) against this SDK."""
+    s = str(requires or "").strip().replace(" ", "")
+    if not s:
+        return True
+    cur = _PLUGIN_SDK_TUPLE
+    for part in s.split(","):
+        m = _DEP_SPEC_RE.match(part)
+        if not m:
+            return False
+        op, want = m.group(1), _version_tuple(m.group(2))
+        if op == "==" and cur != want:
+            return False
+        if op == "!=" and cur == want:
+            return False
+        if op == ">=" and cur < want:
+            return False
+        if op == "<=" and cur > want:
+            return False
+        if op == ">" and cur <= want:
+            return False
+        if op == "<" and cur >= want:
+            return False
+    return True
+
+
+def _distribution_in_dir(target_dir: Path, name: str) -> bool:
+    """True when ``target_dir`` holds a ``*.dist-info`` for distribution ``name``."""
+    want = str(name or "").lower().replace("-", "_")
+    if not want:
+        return False
+    try:
+        for dist in importlib.metadata.distributions(path=[str(target_dir)]):
+            try:
+                got = str(dist.metadata["Name"] or "").lower().replace("-", "_")
+            except Exception:
+                continue
+            if got == want:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _pip_install_requirements(deps: list[str], target_dir: Path, *, timeout: float = 240.0) -> tuple[bool, str]:
+    """Install validated requirement strings into a plugin-local ``lib/`` directory.
+
+    Runs the current interpreter pip with ``--target`` (never mutates the bundled runtime
+    or the base site-packages). Returns ``(ok, error_summary)`` and never raises.
+    """
+    if not deps:
+        return True, ""
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--no-input",
+            "--no-warn-script-location",
+            "--target",
+            str(target_dir),
+            *deps,
+        ]
+        env = dict(os.environ)
+        env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+        proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, env=env)
+        if proc.returncode == 0:
+            return True, ""
+        lines = [ln for ln in (proc.stderr or proc.stdout or "").strip().splitlines() if ln.strip()]
+        tail = lines[-1] if lines else "pip_failed"
+        return False, f"pip_exit_{proc.returncode}: {tail[:200]}"
+    except subprocess.TimeoutExpired:
+        return False, f"pip_timeout_{int(timeout)}s"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {str(exc)[:160]}"
 
 # Inbound pre-ingress link preview budgets (module-level so tests can shorten them).
 ENRICH_HOOK_TIMEOUT_SEC = 3.0
@@ -138,6 +304,9 @@ class PluginRecord:
     module: ModuleType | None = None
     api: "PluginAPI | None" = None
     tasks: list[asyncio.Task[Any]] = field(default_factory=list)
+    dependencies: list[str] = field(default_factory=list)
+    missing_dependencies: list[str] = field(default_factory=list)
+    deps_error: str = ""
 
 
 class PluginAPI:
@@ -652,6 +821,9 @@ class ExternalPluginManager:
     """Discovers, loads, reloads, enables/disables, and unloads plugins under ``user_data/plugins/``."""
 
     min_schedule_interval_sec: float = 5.0
+    # Manifest dependencies are installed into <plugin>/lib before import unless disabled
+    # (set SOULFLOW_PLUGINS_AUTO_INSTALL=0 to require manual installation).
+    auto_install_deps: bool = True
 
     def __init__(
         self,
@@ -694,6 +866,75 @@ class ExternalPluginManager:
             s = str(shared_libs.resolve())
             if s not in sys.path:
                 sys.path.append(s)
+
+    async def _ensure_dependencies(self, rec: PluginRecord, manifest: dict[str, Any]) -> None:
+        """Resolve manifest ``dependencies`` into ``<plugin>/lib`` before importing the plugin.
+
+        Only plain PyPI requirement specifiers are accepted (no URLs, local paths, pip options
+        or environment markers). Invalid specs and install failures are recorded on the record
+        instead of raised, so the plugin's own ImportError still surfaces through the normal
+        load-error path with a useful ``deps_error`` alongside it.
+        """
+        rec.dependencies = []
+        rec.missing_dependencies = []
+        rec.deps_error = ""
+        if not rec.is_package:
+            return
+        raw = manifest.get("dependencies") if isinstance(manifest, dict) else None
+        if raw is None:
+            return
+        if not isinstance(raw, list):
+            rec.deps_error = "invalid_dependencies: expected a list of requirement strings"
+            return
+        deps: list[str] = []
+        invalid: list[str] = []
+        for item in raw[:40]:
+            parsed = parse_requirement_spec(item)
+            if parsed is None:
+                invalid.append(str(item)[:80])
+                continue
+            if parsed[0] not in deps:
+                deps.append(parsed[0])
+        rec.dependencies = list(deps)
+        if invalid:
+            rec.deps_error = "invalid_dependency_spec: " + ", ".join(invalid[:5])
+            return
+        if not deps:
+            return
+        missing = [d for d in deps if not _requirement_satisfied(d)]
+        if not missing:
+            return
+        auto = bool(self.auto_install_deps)
+        flag = os.environ.get(_AUTO_INSTALL_ENV, "").strip().lower()
+        if flag in {"0", "false", "no", "off"}:
+            auto = False
+        if not auto:
+            rec.missing_dependencies = missing
+            rec.deps_error = "dependencies_missing: " + ", ".join(missing[:5])
+            return
+        target = rec.entry_path.parent / "lib"
+        ok, err = await asyncio.to_thread(_pip_install_requirements, missing, target)
+        if not ok:
+            rec.missing_dependencies = missing
+            rec.deps_error = err or "pip_failed"
+            if self.on_log is not None:
+                self.on_log("warn", "plugins", f"插件 {rec.plugin_id} 依赖安装失败：{rec.deps_error}")
+            return
+        importlib.invalidate_caches()
+
+        def _satisfied_now(dep: str) -> bool:
+            if _requirement_satisfied(dep):
+                return True
+            parsed_dep = parse_requirement_spec(dep)
+            return bool(parsed_dep and _distribution_in_dir(target, parsed_dep[1]))
+
+        still = [d for d in deps if not _satisfied_now(d)]
+        if still:
+            rec.missing_dependencies = still
+            rec.deps_error = "dependencies_still_missing: " + ", ".join(still[:5])
+            return
+        if self.on_log is not None:
+            self.on_log("info", "plugins", f"插件 {rec.plugin_id} 已自动安装依赖：{', '.join(missing[:6])}")
 
     def _read_persisted_state(self) -> dict[str, dict[str, Any]]:
         if not self._state_path.exists():
@@ -910,18 +1151,23 @@ class ExternalPluginManager:
                 sys.modules.pop(mkey, None)
 
         extra_paths: list[str] = []
-        if rec.is_package:
-            for cand in (rec.entry_path.parent, rec.entry_path.parent / "lib", rec.entry_path.parent / "vendor"):
-                if cand.is_dir():
-                    s = str(cand.resolve())
-                    if s not in sys.path:
-                        sys.path.insert(0, s)
-                        extra_paths.append(s)
-
         api = PluginAPI(self, pid, self.data_dir / pid)
         activated_channels: list[str] = []
         spawned_tasks: list[asyncio.Task[Any]] = []
         try:
+            if isinstance(manifest, dict) and not _sdk_satisfied(manifest.get("requires_sdk")):
+                raise RuntimeError(
+                    f"requires_sdk {str(manifest.get('requires_sdk'))!r} 与当前 SDK {PLUGIN_SDK_VERSION} 不兼容"
+                )
+            if rec.is_package:
+                await self._ensure_dependencies(rec, manifest)
+                for cand in (rec.entry_path.parent, rec.entry_path.parent / "lib", rec.entry_path.parent / "vendor"):
+                    if cand.is_dir():
+                        s = str(cand.resolve())
+                        if s not in sys.path:
+                            sys.path.insert(0, s)
+                            extra_paths.append(s)
+
             spec = importlib.util.spec_from_file_location(mod_name, str(rec.entry_path))
             if spec is None or spec.loader is None:
                 raise ImportError(f"Cannot load module spec for {rec.entry_path}")
@@ -1014,6 +1260,8 @@ class ExternalPluginManager:
             rec.loaded = False
             rec.status = "error"
             rec.last_error = f"{type(exc).__name__}: {exc}"
+            if rec.deps_error:
+                rec.last_error += f" | deps: {rec.deps_error}"
             tb = traceback.format_exc(limit=4)
             if self.on_log is not None:
                 self.on_log("error", "plugins", f"加载外部插件 {pid} 失败：{rec.last_error} | {tb[-140:]}")
@@ -1283,6 +1531,10 @@ class ExternalPluginManager:
             "panels": list(rec.panels),
             "channels": list(rec.channels),
             "schedules": list(rec.schedules),
+            "dependencies": list(rec.dependencies),
+            "missing_dependencies": list(rec.missing_dependencies),
+            "deps_error": rec.deps_error,
+            "sdk_version": PLUGIN_SDK_VERSION,
             "can_toggle": True,
         }
 

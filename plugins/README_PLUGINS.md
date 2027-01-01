@@ -25,6 +25,8 @@
 - **单文件插件**：`user_data/plugins/<plugin_id>.py`
 - **多文件包插件**：`user_data/plugins/<plugin_id>/plugin.py`（可选配 `manifest.json`、私有依赖目录 `lib/` 或 `vendor/`）
 
+`manifest.json` 字段：`id` / `name` / `version` / `author` / `description` / `default_enabled`，以及可选的 `dependencies`（纯 PyPI 需求串列表，如 `["feedparser>=6", "httpx"]`）与 `requires_sdk`（如 `">=2.1"`、`">=2.1,<3"`）。`requires_sdk` 不满足时插件拒绝加载（状态 `error`）。
+
 > 注意：`plugin_id` 仅允许字母、数字、`_`、`-`，不能与内置模块名冲突（`qq`、`web`、`bilibili`、`memory`、`vision`、`surf`、`memes`、`memewiki`、`autonomy`、`external`）。以下划线 `_` 或 `.` 开头的文件/目录会被自动忽略。
 
 ### 导入 ZIP 插件（安装即信任）
@@ -198,7 +200,26 @@ async def setup(api):
 
 ## 三、安装第三方 Python 依赖（不污染底座、升级不丢失）
 
-如果插件用到了随包便携 Python 未预装的纯 Python 库，推荐安装到 **`user_data/plugins/_libs/`**（系统启动与扫描插件时会自动把 `_libs/` 及包插件的 `<plugin_id>/lib/` 加入 `sys.path`）：
+### 方式 A：在 manifest 声明，启用时自动安装（推荐）
+
+```json
+{
+  "id": "my_plugin",
+  "dependencies": ["feedparser>=6", "httpx>=0.28,<1"],
+  "requires_sdk": ">=2.1"
+}
+```
+
+- 启用/重载插件时，若依赖尚未安装，管理器会调用当前 Python 的 pip，以 `--target` 装进 `<plugin_id>/lib/`（该目录在加载插件前自动加入 `sys.path`），不会改动底座或便携 runtime 的 site-packages。
+- 只接受纯 PyPI 需求串：`name`、`name[extras]` 加 `== != <= >= < >` 版本约束。**URL、VCS/本地路径、`-r`/`--index-url` 等 pip 选项、环境标记 `;`、`@` 直接引用一律拒绝**（记录 `deps_error=invalid_dependency_spec`，不会触发 pip）。
+- 依赖检查按发行版名（`importlib.metadata`）进行：已安装且版本满足约束则跳过，否则安装缺失项。
+- 安装失败或安装后仍缺失不会中断加载流程：原因记录在插件记录的 `deps_error` / `missing_dependencies`（`GET /api/plugins/external` 列表可见），插件自身的 `ImportError` 仍按原样报错。
+- 想彻底关闭自动安装：设置环境变量 `SOULFLOW_PLUGINS_AUTO_INSTALL=0`（插件管理器的 `auto_install_deps` 也可由宿主置为 `False`）。
+- 首次安装需要能访问 PyPI（或你自己的 pip 源）。
+
+### 方式 B：手动安装到共享目录
+
+如果插件用到了随包便携 Python 未预装的纯 Python 库，也可以手动安装到 **`user_data/plugins/_libs/`**（系统启动与扫描插件时会自动把 `_libs/` 及包插件的 `<plugin_id>/lib/` 加入 `sys.path`）：
 
 ```powershell
 # 在软件根目录执行（以安装 feedparser 为例）：

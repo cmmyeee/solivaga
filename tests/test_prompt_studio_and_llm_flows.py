@@ -148,8 +148,9 @@ async def test_prompts_and_llm_flows_api_end_to_end(tmp_path):
             assert not (retired_keys & {it["key"] for it in p_body["items"]})
             assert p_body["overridden_count"] == 0
             # 17 项固定提示词，按 5 大分组展示（group 元数据由后端 PromptSpec 提供）
-            assert len(p_body["items"]) == 17
+            assert len(p_body["items"]) == 18
             assert {it["key"] for it in p_body["items"]} >= {
+                "voice_anchors",
                 "vision_batch_system",
                 "consolidator_core",
                 "reflection_interact",
@@ -347,7 +348,7 @@ async def test_all_editable_prompts_round_trip_via_api_byte_identically(tmp_path
             transport=ASGITransport(app=app), base_url="http://127.0.0.1:9300", headers=headers
         ) as client:
             body = (await client.get("/api/config/prompts")).json()
-            assert len(body["items"]) == 17
+            assert len(body["items"]) == 18
             keys = [it["key"] for it in body["items"]]
             assert "persona_core" in keys
             for it in body["items"]:
@@ -391,13 +392,14 @@ async def test_assembled_prompts_api_is_byte_identical_and_hot_refreshes(tmp_pat
             assert planner["system_hash"] == system_hash
             assert planner["total_chars"] == len(full_text)
             assert [s["id"] for s in planner["segments"]] == [
-                "persona_core", "voice_style", "self_existence", "self_model",
-                "planner_rules", "meme_palette", "planner_format",
+                "persona_core", "self_existence", "self_model",
+                "planner_rules", "voice_anchors", "voice_style", "meme_palette", "planner_format",
             ]
             auto = asm["assemblies"][1]
             assert auto["total_chars"] > 0 and "<identity>" in auto["full_text"] or "存在事实" in auto["full_text"]
             assert [s["id"] for s in auto["segments"]] == [
                 "persona_core", "self_model", "self_existence", "autonomy_system",
+                "voice_anchors", "voice_style",
             ]
             nudge_ids = {n["id"] for n in asm["runtime_nudges"]}
             assert {

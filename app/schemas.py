@@ -44,7 +44,7 @@ def format_time_gap(prev_ms: int, cur_ms: int) -> str:
         return f"--- 时间间隔 {gap_sec // 60} 分钟 ---"
     if gap_sec < 86400:
         return f"--- 时间间隔 {gap_sec // 3600} 小时 ---"
-    return f"--- 跨越 {gap_sec // 86400} 天（以下为新一天，前面已是旧聊） ---"
+    return f"--- 跨越 {gap_sec // 86400} 天（以下为新对话；更早记录可调 memory_search / chat_history_read）---"
 
 
 VisibilityScope = Literal["public_shared", "group_context", "private_confidential"]

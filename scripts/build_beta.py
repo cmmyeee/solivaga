@@ -38,7 +38,7 @@ BETA_TEMPLATE = REPO_ROOT / "desktop" / "beta_template"
 DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soulflow-desktop.exe"
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_CHANGELOG = "v1.2.33：陪伴型上下文与全量固定提示词工作台——聚焦图时间窗（普通图 180s / 动画表情 45s）、对话时间线原位交错视觉与选择性留图，群聊热窗 1800s / 6 轮自动翻页、常驻表情包 12 条去重，17 项固定提示词全量暴露（5 大分组）与 /api/config/prompts 同源 assembled 完整拼装透视；Plugin SDK v2.1 通用外部通道增强（checklist/options_from 表单、status_items 状态卡与「⚙️ 配置通道」入口、通用审阅箱/防抖/复读机门控与跨平台 @ 称呼透传、DeliveryReceipt.deferred_to_review）；全站前端架构重构与外部插件配置弹窗升级（8 入口扁平导航、可观测首页工作台、B 站统一互动页、独立 ui.js/flow_viewer.js 与粘底保存栏的 ext_panel.js；app.js?v=171 / styles.css?v=81）；多平台通道彻底解耦（窗口头平台标签、按能力位门控表情清单与出站清洗、跨平台合并主人回认、onebot.bot_ids 严格限定 QQ、save_image_to_cache media_kind）。"
+DEFAULT_CHANGELOG = "v1.2.34：连续时间自我、历史上下文重构、自然语感回归与 Plugin SDK 依赖自动安装——新增 48 小时统一跨窗时间轴（【最近这阵子】，相对时间锚点 + KV 稳定键不击穿缓存）、统一池打通【自我备忘】/【其他窗口】/热增量召回（cos_floor=0.58）；默认停用流水账日记自动压缩与注入（保留表与只读接口）、>=24h 长断档收口仅留 6 条衔接并拦截无主题短寒暄召回；精简 chat_history_read 返回并支持查询自主足迹，过滤 bot_meta 技术能力清单污染；新增第 18 项固定提示词 voice_anchors（前置语感示范）并修复 SELF.md 非空时跳过 voice_style 的问题，退场伪人味正则与 34 字逗号强切（split_threshold=110），重写反播报式自主提示词；Plugin SDK manifest 新增 dependencies（pip --target 自动装入 <plugin>/lib，拒绝 URL/路径/选项注入，SOULFLOW_PLUGINS_AUTO_INSTALL=0 可关闭）与 requires_sdk 版本校验。"
 
 EXCLUDE_RUNTIME_DIRS = {"__pycache__", ".agents"}
 EXCLUDE_RUNTIME_SUFFIXES = {".pyc", ".pyo", ".pdb"}

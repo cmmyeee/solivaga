@@ -62,6 +62,14 @@ _POSITIVE_FAV_PREFIXES = frozenset({"game_fav", "food_fav", "drink_fav", "music_
 _NEGATIVE_PREF_RE = re.compile(r"不感兴趣|没兴趣|无兴趣|不喜欢|不爱玩|不爱吃|不爱喝|不吃|不喝|不玩|讨厌|厌恶|反感|无感|劝退|hate|dislike", re.IGNORECASE)
 _VAGUE_INCOMPLETE_FACT_RE = re.compile(r"未说明具体|未说明是哪|具体哪款.{0,4}未|本轮未说明|未知游戏")
 _BANTER_QUESTION_FACT_RE = re.compile(r"(?:自称|开玩笑|玩梗|反串|算不算|是不是很不道德|[？?]$)")
+_TECH_CAPABILITY_SLOT_RE = re.compile(
+    r"^(?:accessible_sites?|supported_sites?|api_caps?|tool_caps?|.*_api|.*_endpoint|capability_list)$",
+    re.IGNORECASE,
+)
+_TECH_CAPABILITY_CONTENT_RE = re.compile(
+    r"(?:可访问.{0,12}(?:站点|网站|接口|API)|支持搜索|接口测试|API\s*测试|能力清单|端点)",
+    re.IGNORECASE,
+)
 
 def is_polluted_short_gist(text: str) -> bool:
     """判定一段候选人物总印象（short_gist）是否属于机器人调试/相处摩擦抱怨。"""
@@ -86,6 +94,10 @@ def is_polluted_person_fact(
     addr_set = {str(a).strip().upper() for a in (addressees or []) if str(a).strip()}
 
     if cat == "bot_meta" and addr == "OTHER_BOT":
+        return True
+    if cat == "bot_meta" and (
+        _TECH_CAPABILITY_SLOT_RE.search(slot) or _TECH_CAPABILITY_CONTENT_RE.search(body)
+    ):
         return True
     if _DEBUG_COMPLAINT_RE.search(f"{slot} {body}"):
         return True

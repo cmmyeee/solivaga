@@ -48,8 +48,6 @@ def _clean_outbound_text(text: str, *, platform: str, allow_react: bool = False)
     face segments; a platform with a registered react handler keeps `[react:...]`.
     """
     s = str(text or "")
-    if platform != "web":
-        s = _strip_ai_corner_brackets(s)
     if platform != "qq":
         s = _NON_QQ_FACE_RE.sub("", s)
     if not allow_react:
@@ -367,7 +365,7 @@ async def deliver_plans(
                 bubbles = humanize_chat_bubbles(
                     cleaned,
                     max_bubbles=max_b,
-                    split_threshold=38,
+                    split_threshold=110,
                 )
 
         mention_uid, mention_label = "", ""

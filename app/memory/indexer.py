@@ -533,8 +533,10 @@ class MemoryIndexer:
         limit: int = 2,
         max_age_hours: float | None = 6.0,
         now_ms: int | None = None,
+        include_cross_stream_recent: bool = False,
+        exclude_current_stream: bool = False,
     ) -> list[MemoryUnit]:
-        """本流最近数小时内活跃事件；超过时效窗的旧事禁止无条件注入，必须靠关键词检索命中。"""
+        """最近数小时内活跃事件；默认仅本流，显式启用 include_cross_stream_recent 时可跨流读取。"""
         sid = str(stream_id or "")
         if not sid:
             return []
@@ -549,6 +551,29 @@ class MemoryIndexer:
             cutoff = now_val - int(float(max_age_hours) * 3_600_000)
             age_sql = " AND event_ts >= ?"
             age_params = (cutoff,)
+        allow_cross = bool(include_cross_stream_recent and ((unified and not strict_group) or is_owner))
+        if allow_cross:
+            if exclude_current_stream:
+                rows = await self.db.fetchall(
+                    f"""
+                    SELECT * FROM memories
+                    WHERE stream_id != ? AND status = 'active' AND legacy = 0{age_sql} AND {vis_sql}
+                    ORDER BY event_ts DESC
+                    LIMIT ?
+                    """,
+                    (sid, *age_params, *vis_params, max(1, int(limit))),
+                )
+            else:
+                rows = await self.db.fetchall(
+                    f"""
+                    SELECT * FROM memories
+                    WHERE status = 'active' AND legacy = 0{age_sql} AND {vis_sql}
+                    ORDER BY CASE WHEN stream_id = ? THEN 0 ELSE 1 END, event_ts DESC
+                    LIMIT ?
+                    """,
+                    (*age_params, *vis_params, sid, max(1, int(limit))),
+                )
+            return [self._row_to_memory(r) for r in rows]
         rows = await self.db.fetchall(
             f"""
             SELECT * FROM memories

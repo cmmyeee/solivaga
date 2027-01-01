@@ -35,6 +35,27 @@ class RecallBundle:
 
 
 _CORE_CHARS_RE = re.compile(r"[a-zA-Z0-9\u4e00-\u9fff]+")
+_LOW_SIGNAL_GREETINGS = frozenset({
+    "在不", "在吗", "在么", "在不在", "在", "早", "早安", "晚安", "午安",
+    "哈喽", "你好", "嗨", "嗨喽", "hi", "hello", "hey",
+    "1", "2", "哦", "嗯", "啊", "唔", "额", "哈哈", "哈哈哈", "呵呵",
+    "好的", "好", "行", "ok", "okk", "收到", "人呢", "睡了吗", "起床了吗",
+})
+_FILLER_ONLY_RE = re.compile(r"^[0-9哦嗯啊唔额哈呵呀呢吧啦哇哦喔诶唉?？。！!]+$")
+
+
+def _is_low_signal_greeting(text: str) -> bool:
+    """Skip fuzzy cold-start recall for empty or ultra-short topic-less greetings."""
+    cleaned = strip_chat_noise_tags(text)
+    core = "".join(_CORE_CHARS_RE.findall(cleaned))
+    if not core:
+        return True
+    low = core.lower()
+    if low in _LOW_SIGNAL_GREETINGS:
+        return True
+    if len(low) <= 4 and _FILLER_ONLY_RE.match(low):
+        return True
+    return False
 
 
 def rewrite_cross_thread_query(focus_text: str, recent_window_msgs: list[dict[str, Any]] | None) -> str:
@@ -268,8 +289,16 @@ class MemoryRecall:
                 seen.add(m.memory_id)
                 memories.append(m)
         try:
+            from app.policy import resolve_privacy_mode
+
+            is_unified_mode = (
+                resolve_privacy_mode(unified_memory_pool=unified, strict_group_privacy=strict_group) == "unified"
+            )
             if is_hot_delta and (hot_delta_budget_exhausted or is_public_square):
                 # 热会话累计被动闪回额度已用完：跳过记忆搜索，人物画像/关系仍照常读取。
+                hits = []
+            elif not is_hot_delta and _is_low_signal_greeting(eff_query):
+                # 无主题短寒暄（在不/早/1 等）不瞎凑低分旧记忆；保留本流近期事件即可。
                 hits = []
             else:
                 hits = await self.indexer.search_memories(
@@ -283,8 +312,8 @@ class MemoryRecall:
                     focus_pids=[] if is_public_square else ordered_pids[:4],
                     limit=limit,
                     min_rrf_score=0.02 if is_hot_delta else 0.015,
-                    cos_floor=0.65 if is_hot_delta else 0.56,
-                    cross_stream_requires_and=is_hot_delta,
+                    cos_floor=(0.58 if is_unified_mode else 0.65) if is_hot_delta else 0.56,
+                    cross_stream_requires_and=(not is_unified_mode) if is_hot_delta else False,
                     allow_single_char=False,
                     strip_tags=True,
                     peak_only=is_hot_delta,

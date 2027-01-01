@@ -12,7 +12,7 @@ from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
 from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault, VaultSecurityError
-from app.policy import can_read_cross_stream_history, policy_for, privacy_mode_from_config
+from app.policy import can_read_cross_stream_history, policy_for, privacy_mode_from_config, resolve_surface
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
 from .common import build_env
 
@@ -89,6 +89,14 @@ def build_history_handlers(env):
             return "、".join(f"{r['stream_id']}({r.get('chat_name') or '未命名'})" for r in visible[:8]) or "（仅当前窗口可用）"
 
         if explicit:
+            if explicit == "autonomy:self":
+                return {
+                    "stream_id": "autonomy:self",
+                    "platform": "autonomy",
+                    "chat_type": "autonomy",
+                    "chat_name": "独处足迹",
+                    "enabled": 1,
+                }, ""
             for r in rows:
                 if str(r["stream_id"]) == explicit:
                     return r, ""
@@ -99,6 +107,14 @@ def build_history_handlers(env):
             return None, f"没有这个窗口：{explicit}。可用窗口：{_options(rows)}"
         if hint:
             low = hint.strip().lower()
+            if any(k in low for k in ("独处", "冲浪", "自主", "足迹", "autonomy:self")):
+                return {
+                    "stream_id": "autonomy:self",
+                    "platform": "autonomy",
+                    "chat_type": "autonomy",
+                    "chat_name": "独处足迹",
+                    "enabled": 1,
+                }, ""
             hits = [
                 r
                 for r in rows
@@ -126,6 +142,12 @@ def build_history_handlers(env):
             return {"ok": False, "error": resolve_err or "窗口解析失败"}
         target_stream = str(target_row["stream_id"])
         target_name = str(target_row.get("chat_name") or "") or target_stream
+        surface = resolve_surface(ctx)
+        if target_stream == "autonomy:self":
+            if surface == "public_square":
+                return {"ok": False, "error": "隐私隔离：公开评论区不允许读取独处足迹。"}
+            if privacy_mode == "strict" and surface not in ("owner_private", "autonomy_solo", "autonomy_evolve"):
+                return {"ok": False, "error": "隐私隔离：严格隔离模式下不允许读取独处足迹。"}
 
         def _resolve_short_msg_id(raw_id: str) -> str:
             """Resolve current-window #N / N shorthand via ctx.msg_index_map; never cross-window."""
@@ -142,7 +164,7 @@ def build_history_handlers(env):
             except (TypeError, ValueError):
                 mapped = None
             return str(mapped) if mapped else rid
-        if target_stream != ctx.stream_id:
+        if target_stream != ctx.stream_id and target_stream != "autonomy:self":
             if not can_read_cross_stream_history(
                 ctx,
                 target_stream,
@@ -159,7 +181,7 @@ def build_history_handlers(env):
             if target_stream != ctx.stream_id and res.get("ok"):
                 res["stream_label"] = target_name
                 res["cross_window"] = True
-                note = f"（以上是「{target_name}」窗口的记录，不是当前窗口；别把别人的原话挪到这边当自己的话说。）"
+                note = f"（跨窗：{target_name}，勿搬原话）"
                 res["hint"] = f"{str(res.get('hint') or '').strip()} {note}".strip()
             return res
 
@@ -416,7 +438,6 @@ def build_history_handlers(env):
                 items.append(
                     {
                         "msg_id": r["msg_id"],
-                        "stream_id": r.get("stream_id") or target_stream,
                         "time": t_txt,
                         "from": who,
                         "text": clipped,
@@ -454,7 +475,7 @@ def build_history_handlers(env):
                 "count": len(items),
                 "oldest_msg_id": items[0]["msg_id"] if items else None,
                 "messages": items,
-                "hint": "以上为锚点消息前后的完整对话现场；可传 oldest_msg_id 给 before_msg_id 往前翻，含 [图片#img_xxx] 可调 vision_read 看原图。",
+                "hint": "传 oldest_msg_id 可继续往前翻。",
             })
             if how in _GUESSED:
                 res = _mark_guess(res, around_msg_id, how, anchor=True)
@@ -501,6 +522,78 @@ def build_history_handlers(env):
             parsed_until = _parse_time_hint_ms(args.get("until_time"))
             if parsed_until is not None:
                 until_ts = parsed_until
+
+        if target_stream == "autonomy:self":
+            sql_t = (
+                "SELECT trace_id, stream_id, trigger_type, decision, planner_out, expressor_out, created_at "
+                "FROM thought_traces WHERE (stream_id = 'autonomy:self' OR trigger_type = 'proactive')"
+            )
+            t_params: list[Any] = []
+            if since_ts is not None:
+                sql_t += " AND created_at >= ?"
+                t_params.append(since_ts)
+            if until_ts is not None:
+                sql_t += " AND created_at <= ?"
+                t_params.append(until_ts)
+            sql_t += " ORDER BY created_at DESC LIMIT ?"
+            t_params.append(max(limit * 3, 30))
+            t_rows = await indexer.db.fetchall(sql_t, tuple(t_params))
+            t_rows.reverse()
+            t_items: list[dict[str, Any]] = []
+            q_low = query.lower()
+            _skip_dec = frozenset({"preempted_by_chat", "blocked_by_guard", "reflected", "error"})
+            for tr in t_rows:
+                if str(tr.get("decision") or "") in _skip_dec:
+                    continue
+                gist = ""
+                raw_p = str(tr.get("planner_out") or "").strip()
+                if raw_p.startswith("{"):
+                    try:
+                        pobj = json.loads(raw_p)
+                        gist = str(pobj.get("thought") or "").strip()
+                        rep = pobj.get("reply")
+                        if not gist and isinstance(rep, list):
+                            gist = " / ".join(str(x).strip() for x in rep if str(x).strip())
+                        elif not gist and isinstance(rep, str):
+                            gist = rep.strip()
+                    except Exception:
+                        gist = ""
+                if not gist:
+                    raw_e = str(tr.get("expressor_out") or "").strip()
+                    if raw_e.startswith("["):
+                        try:
+                            arr = json.loads(raw_e)
+                            if isinstance(arr, list):
+                                gist = " / ".join(str(x).strip() for x in arr if str(x).strip())
+                        except Exception:
+                            gist = raw_e
+                    else:
+                        gist = raw_e
+                gist = " ".join(gist.split())
+                if not gist or gist.startswith(("sensor_skip", "preempted_by_incoming_chat")):
+                    continue
+                if q_low and q_low not in gist.lower():
+                    continue
+                t_txt = datetime.fromtimestamp(int(tr.get("created_at") or 0) / 1000).strftime("%m-%d %H:%M")
+                dest = str(tr.get("stream_id") or "autonomy:self")
+                prefix = f"[→{dest}] " if (dest != "autonomy:self" and str(tr.get("trigger_type") or "") == "proactive") else ""
+                t_items.append({
+                    "msg_id": str(tr.get("trace_id") or ""),
+                    "time": t_txt,
+                    "from": "我(独处)",
+                    "text": (prefix + gist)[:per_msg_cap],
+                })
+                if len(t_items) >= limit:
+                    break
+            return _tag({
+                "ok": True,
+                "mode": "autonomy_trace",
+                "stream_id": "autonomy:self",
+                "count": len(t_items),
+                "oldest_msg_id": t_items[0]["msg_id"] if t_items else None,
+                "messages": t_items,
+                "hint": "以上为近期独处/主动分享足迹。" if t_items else "",
+            })
 
         rows: list[dict[str, Any]] = []
         if onebot_before_seq is None:
@@ -606,7 +699,6 @@ def build_history_handlers(env):
                             ob_items.append(
                                 {
                                     "msg_id": f"seq:{seq_val}" if seq_val else f"ob_{raw.get('message_id') or ''}",
-                                    "stream_id": target_stream,
                                     "time": t_txt,
                                     "from": label,
                                     "text": txt,
@@ -620,7 +712,7 @@ def build_history_handlers(env):
                                 "count": len(ob_items),
                                 "oldest_msg_id": ob_items[0]["msg_id"],
                                 "messages": ob_items,
-                                "hint": "以上为 QQ 协议端补拉的更早历史记录；可继续传 oldest_msg_id 给 before_msg_id 往前翻。",
+                                "hint": "传 oldest_msg_id 可继续往前翻。",
                             })
 
         items = _format_rows(rows, keep_from_head=asc_window)
@@ -631,7 +723,7 @@ def build_history_handlers(env):
             "count": len(items),
             "oldest_msg_id": items[0]["msg_id"] if items else None,
             "messages": items,
-            "hint": "可传 oldest_msg_id 给 before_msg_id 继续往前翻，传某条 msg_id 给 around_msg_id 看那句前后完整上下文，或用 minutes_ago/since_time 查某段时间。",
+            "hint": "已达上限，传 oldest_msg_id 继续前翻。" if len(items) >= limit else "",
         })
 
     return {"handle_chat_history_read": handle_chat_history_read}

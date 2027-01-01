@@ -11,10 +11,17 @@ from app.memory.compaction import select_kv_stable_tail_start
 from app.memory.indexer import clip_memory_summary
 from app.memory.person_store import clean_person_aliases
 from app.memory.scopes import scope_is_private, scope_is_public_thread
+from app.policy import privacy_mode_from_config
 from app.schemas import format_time_gap
+from .global_glance import (
+    format_compact_relative_age,
+    format_relative_time_label,
+    global_note_stable_key,
+)
 from .prompt_types import PromptRuntimeEnv, TurnPromptInput
 from .prompt_static import (
     build_planner_system_prompt,
+    render_meme_palette,
     self_days_online_hint,
 )
 from .prompt_dialogue import (
@@ -188,7 +195,10 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     include_meme_palette = bool(channel_hints.include_meme_palette)
     thread_context = window.thread_context
     skill_index = channel_hints.skill_index
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
+    now_dt = datetime.now()
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M (%A)")
+    now_ms = int(now_dt.timestamp() * 1000)
+    privacy_mode = privacy_mode_from_config(config)
     is_public_thread = stream.chat_type == "public_thread"
     # Cache-prefix ordering: static/append-only blocks first (<history>: window,
     # compacted diaries, immutable chat log), volatile per-turn context (<context>)
@@ -264,6 +274,17 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
                 hot_since_idx = _i
                 break
     is_hot_delta = hot_since_idx is not None
+    # 冷启动长断档收口：仅保留最后一个 >= 24h 断档之前的最后 6 条作衔接，断档后活跃段完整保留；热增量绝不回改旧前缀。
+    if not is_hot_delta and kept_msgs:
+        _last_gap_idx: int | None = None
+        for _i in range(len(kept_msgs) - 1, 0, -1):
+            _prev_ts = int(kept_msgs[_i - 1].get("created_at") or 0)
+            _cur_ts = int(kept_msgs[_i].get("created_at") or 0)
+            if _prev_ts > 0 and _cur_ts > 0 and (_cur_ts - _prev_ts) >= 24 * 3_600_000:
+                _last_gap_idx = _i
+                break
+        if _last_gap_idx is not None and _last_gap_idx > 6:
+            kept_msgs = kept_msgs[_last_gap_idx - 6 :]
     _skip_dids = {str(x) for x in (skip_delta_msg_ids or ()) if x}
     delta_msgs: list[dict[str, Any]] = (
         [
@@ -549,8 +570,8 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
         _n_src = str(n.get("source_stream") or "")
         if _n_src == "dsh_evolution":
             continue
-        # 独处冲浪攒下的长篇反思/科普笔记留在网页与独处窗口，不灌进 QQ 群聊拉偏语风
-        if stream.chat_type == "group" and _n_src == "autonomy:self":
+        # 仅在严格隔离模式下于群聊屏蔽独处笔记；默认 unified 单脑模式共享极简自我备忘
+        if privacy_mode == "strict" and stream.chat_type == "group" and _n_src == "autonomy:self":
             continue
         if (
             _self_policy == "isolated"
@@ -563,15 +584,11 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
             probe = re.sub(r"[\s，。！？、,.!?]", "", narr_txt.lower())[:18]
             if len(probe) >= 8 and probe in living_self_norm:
                 continue
-        note_lines.append(
-            f"- [self:{n.get('note_id')}] {narr_txt}"
-            + (f"（起因：{n.get('trigger_text')}）" if str(n.get("trigger_text") or "").strip() else "")
-        )
-    if stream.chat_type == "group":
-        # 群聊只做预算裁剪（最多 3 条）；来源过滤只由 private_self_policy=isolated 触发（见上）
-        sn_lines = note_lines[:3]
-    else:
-        sn_lines = note_lines
+        n_ts = int(n.get("updated_at") or n.get("created_at") or 0)
+        age_lbl = format_compact_relative_age(n_ts, now_ms) if n_ts > 0 else ""
+        age_prefix = f"({age_lbl}) " if age_lbl else ""
+        note_lines.append(f"- [self:{n.get('note_id')}] {age_prefix}{narr_txt}")
+    sn_lines = note_lines[:3]
     if not is_hot_delta and not is_public_thread and intentions_snapshot and intentions_snapshot.strip() not in ("", "（暂无未完成念头）", "（暂无）"):
         blocks.append(
             "【没闭环的事】\n"
@@ -580,12 +597,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
             "evolution_idea 仅作备忘参考，不自动生成成长提案。）"
         )
     if not is_hot_delta and not is_public_thread and sn_lines:
-        sn_title = (
-            "【自己攒下的心得】"
-            if stream.chat_type == "group"
-            else "【近况备忘】"
-        )
-        blocks.append(f"{sn_title}\n" + "\n".join(sn_lines))
+        blocks.append("【自我备忘】\n" + "\n".join(sn_lines))
 
     kept_ts_list = [int(m.get("created_at") or 0) for m in kept_msgs if m.get("created_at")]
     min_kept_ts = min(kept_ts_list) if kept_ts_list else 0
@@ -684,8 +696,8 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     if not is_hot_delta and skill_index and skill_index.strip():
         blocks.append(skill_index.strip())
 
-
-    if not is_hot_delta and not is_public_thread and sticker_hint and sticker_hint.strip():
+    has_meme_palette = bool(include_meme_palette and render_meme_palette(env.meme_vault))
+    if not is_hot_delta and not is_public_thread and not has_meme_palette and sticker_hint and sticker_hint.strip():
         blocks.append(f"【可用表情包】{sticker_hint.strip()}")
 
     # Older unattached images inside the window get a brief cache caption near the bottom
@@ -832,8 +844,14 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
             s_type = {"group": "群", "private": "私聊", "web": "网页"}.get(
                 str(getattr(s, "chat_type", "") or ""), str(getattr(s, "chat_type", "") or "")
             )
-            last_ms = int(getattr(s, "last_msg_at", 0) or 0)
-            tail = f"最后 {datetime.fromtimestamp(last_ms / 1000).strftime('%m-%d %H:%M')}" if last_ms else "还没消息"
+            last_msg_ms = int(getattr(s, "last_msg_at", 0) or 0)
+            last_spoke_ms = int(getattr(s, "last_spoke_at", 0) or 0)
+            effective_ts = max(last_msg_ms, last_spoke_ms)
+            if effective_ts:
+                rel_str = format_relative_time_label(effective_ts, now_ms)
+                tail = f"{rel_str} 我刚发" if last_spoke_ms > last_msg_ms else rel_str
+            else:
+                tail = "还没消息"
             unread_elsewhere = int(getattr(s, "unread_count", 0) or 0)
             if unread_elsewhere:
                 tail += f" · {unread_elsewhere}条没看"
@@ -847,15 +865,21 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
 
     global_notes_sig = ""
     if global_recent_notes:
-        g_lines = [str(x).strip() for x in list(global_recent_notes)[:5] if str(x).strip()]
+        g_lines = [str(x).strip() for x in list(global_recent_notes)[:8] if str(x).strip()]
         if g_lines:
-            import hashlib as _hashlib
-
-            global_notes_sig = _hashlib.sha256("\n".join(g_lines).encode("utf-8")).hexdigest()[:12]
-            if not (is_hot_delta and hot_last_global_notes_sig and global_notes_sig == hot_last_global_notes_sig):
+            keyed = [(global_note_stable_key(ln), ln) for ln in g_lines]
+            if is_hot_delta and hot_last_global_notes_sig:
+                prev_sigs = {tok for tok in str(hot_last_global_notes_sig).split("|") if tok}
+                emit_lines = [ln for k, ln in keyed if k not in prev_sigs]
+                all_sigs = sorted(dict.fromkeys([*prev_sigs, *(k for k, _ in keyed)]))
+                global_notes_sig = "|".join(all_sigs)
+            else:
+                emit_lines = [ln for _, ln in keyed]
+                global_notes_sig = "|".join(sorted(dict.fromkeys(k for k, _ in keyed)))
+            if emit_lines:
                 blocks.append(
-                    "【近期全局动态】\n"
-                    + "\n".join(g_lines)
+                    "【最近这阵子】\n"
+                    + "\n".join(emit_lines)
                 )
 
     # ── 客观事实区：只呈现「本轮目标 + 显式工程事实」，不再用正则/词表/线程箭头替模型判断语义 ──

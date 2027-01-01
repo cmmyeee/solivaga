@@ -128,13 +128,15 @@ class TurnContextMixin:
         # 公开广场严禁泄露其他群聊/私聊窗口列表！
         other_streams: list[Any] = []
         if not is_public_thread:
-            strict = bool(self.config.app.memory.strict_group_privacy)
+            from app.policy import privacy_mode_from_config
+
+            mode = privacy_mode_from_config(self.config)
             owner_context = bool(stream.platform == "web" or stream.chat_type == "web" or direct_is_owner)
-            # 严格群隐私下，非主人的私聊没有资格看到“其他窗口”目录（否则会泄露
-            # 主人私聊/网页窗口的 ID、群名、未读数）。主人私聊与 Web 不受此限制。
-            if not (strict and stream.chat_type == "private" and not owner_context):
+            # 严格隐私模式下：非主人私聊看不到“其他窗口”目录，群聊隐藏私聊窗口；
+            # 默认统一单脑模式（unified）下：所有非 public_thread 窗口共享完整目录。
+            if mode == "unified" or not (stream.chat_type == "private" and not owner_context):
                 try:
-                    hide_private = stream.chat_type == "group"
+                    hide_private = mode == "strict" and stream.chat_type == "group"
                     other_streams = [
                         s
                         for s in await self.streams.list_streams()
@@ -324,16 +326,8 @@ class TurnContextMixin:
                     except Exception:
                         _palette_ids = set()
                 if _palette_ids:
-                    sticker_hint = str(
-                        self.meme_vault.list_sticker_hints(
-                            limit=4,
-                            with_ids=True,
-                            query_text=query_text,
-                            mood_label=_mood,
-                            exclude_ids=_palette_ids,
-                        )
-                        or ""
-                    )
+                    # 系统前缀已注入常驻 meme_palette 时，不再在 <context> 重复拼接【可用表情包】
+                    sticker_hint = ""
                 else:
                     sticker_hint = str(
                         self.meme_vault.list_sticker_hints(
@@ -417,6 +411,8 @@ class TurnContextMixin:
                 strict_group_privacy=bool(self.config.app.memory.strict_group_privacy),
                 is_owner_context=bool(ctx.is_owner or stream.chat_type == "web"),
                 image_cache=self.image_cache,
+                indexer=getattr(getattr(self, "recall", None), "indexer", None),
+                unified_memory_pool=bool(self.config.app.memory.unified_memory_pool),
             )
         except Exception as exc:
             self._log("warn", f"跨群余光摘要跳过（{stream_id}）：{type(exc).__name__}")

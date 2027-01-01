@@ -788,7 +788,7 @@ async def test_plain_text_cot_and_html_break_leak_filtered_and_quoted_dash_prese
     assert cleaned == [
         "发出来看看？",
         "行，看了那个47秒的，“吾去！录晚矣——”，标题比视频还燃",
-        "普通句，破折号仍转逗号",
+        "普通句——破折号仍转逗号",
     ]
 
 

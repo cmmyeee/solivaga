@@ -532,9 +532,19 @@ def test_qq_group_filters_autonomy_self_notes(tmp_path):
         recent_messages=[],
         trigger_type="web_chat",
     )
-    assert "刷到科普论文长反思" not in str(g_out[1]["content"])
+    assert "刷到科普论文长反思" in str(g_out[1]["content"])
     assert "群里大家都爱玩抽猪" in str(g_out[1]["content"])
     assert "刷到科普论文长反思" in str(w_out[1]["content"])
+    cm.app.memory.strict_group_privacy = True
+    g_strict = pb.build_planner_messages(
+        self_state=SelfState(),
+        stream=ChatStreamState(stream_id="qq:group:1", platform="qq", chat_type="group", chat_name="群"),
+        recall=RecallBundle(self_notes=notes),
+        recent_messages=[],
+        trigger_type="at_mention",
+    )
+    assert "刷到科普论文长反思" not in str(g_strict[1]["content"])
+    assert "群里大家都爱玩抽猪" in str(g_strict[1]["content"])
 
 
 async def test_closed_loop_autonomy_flat_json_curiosity_and_self_metabolism(tmp_path):

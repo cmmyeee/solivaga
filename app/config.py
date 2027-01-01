@@ -129,6 +129,9 @@ class MemoryConfig(BaseModel):
     short_term_days: int = 7
     group_max_verbatim_messages: int = 120
     group_keep_verbatim_messages: int = 64
+    # 流水账日记（context_diaries）默认退场：保留表与只读接口，停止自动压缩与 <history> 顶部注入
+    diary_compaction_enabled: bool = False
+    diary_inject_enabled: bool = False
     single_msg_max_chars: int = 12_000
     tool_prune_threshold_chars: int = 8192
     tool_prune_head_chars: int = 4096

@@ -899,7 +899,7 @@ async def test_planner_cot_exhaustion_rescue_and_delta_slimming(tmp_path: Path):
     )
     assert "【群内黑话参考】" not in str(cold_msgs[1]["content"])
     assert "【可用表情包】" in str(cold_msgs[1]["content"])
-    assert "【近期全局动态】" in str(cold_msgs[1]["content"])
+    assert "【最近这阵子】" in str(cold_msgs[1]["content"])
 
     meta2: dict = {}
     delta_msgs = pb.build_planner_messages(
@@ -921,7 +921,7 @@ async def test_planner_cot_exhaustion_rescue_and_delta_slimming(tmp_path: Path):
     assert "<delta_messages>" in delta_txt
     assert "【群内黑话参考】" not in delta_txt
     assert "【可用表情包】" not in delta_txt
-    assert "【近期全局动态】" not in delta_txt
+    assert "【最近这阵子】" not in delta_txt
     assert "【视觉角色图鉴】" not in delta_txt
     assert "对方是已登记的群机器人（已连续来回 5 拍）" in delta_txt
     assert 'action="silent"' not in delta_txt
@@ -1467,7 +1467,7 @@ async def test_offline_quote_seq_guard_mood_timing_vision_fastpath_and_delta_pur
             "qq:group:66", trigger_type="followup", direct_person_id=p.person_id, focus_msg_id="ob_fu_1",
         )
         assert res_fu["decision"] == "spoke"
-        assert sent_bubbles == ['那就是"阴影"，我看岔了']
+        assert sent_bubbles == ['那就是「阴影」，我看岔了']
         assert rt.self_core.state.mood_label == "认栽"
 
         # If a newer turn IS genuinely queued in _pending_direct_meta -> dropped AND mood NOT mutated!

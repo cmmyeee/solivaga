@@ -11,6 +11,8 @@ from app.schemas import SelfState
 from .prompt_types import PromptRuntimeEnv
 from .prompt_static import (
     render_self_existence_block,
+    render_voice_anchors,
+    render_voice_style_block,
     self_days_online_hint,
 )
 from .prompt_overrides import DEFAULT_AUTONOMY_SYSTEM, safe_render
@@ -159,7 +161,11 @@ def build_autonomy_messages(
     else:
         persona_text = config.read_persona_text()
         auto_identity = persona_text
-    system_content = f"{auto_identity}\n\n{self_existence_block}\n\n---\n{auto_body}"
+    voice_anchors = render_voice_anchors(config)
+    voice_block = render_voice_style_block(config)
+    auto_style_tail = "\n\n".join(p for p in (voice_anchors, voice_block) if p)
+    auto_rules_block = f"{auto_body}\n\n{auto_style_tail}" if auto_style_tail else auto_body
+    system_content = f"{auto_identity}\n\n{self_existence_block}\n\n---\n{auto_rules_block}"
 
     parts = [f"【状态】{now_str}{self_days_online_hint(config, env.self_timeline)} | 心情:{self_state.mood_label} | 聚焦:{mode_hint}"]
     chat_topics = [str(x).strip() for x in (recent_chat_topics or []) if str(x).strip()]

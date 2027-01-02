@@ -945,6 +945,12 @@ class SoulFlowRuntime:
         await self.bilibili_channel.stop()
         await self.qq_adapter.stop()
         await self.heartflow.stop()
+        aclose_embed = getattr(self.embedding_provider, "aclose", None)
+        if callable(aclose_embed):
+            try:
+                await aclose_embed()
+            except Exception:
+                pass
         await self.gateway.close()
         await self.db.close()
         launched_mode = self._qq_engine_launched_by_us

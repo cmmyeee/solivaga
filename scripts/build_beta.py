@@ -38,7 +38,7 @@ BETA_TEMPLATE = REPO_ROOT / "desktop" / "beta_template"
 DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soulflow-desktop.exe"
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_CHANGELOG = "v1.2.38：彻底清理自我进化与软技能链路——移除 SelfReflectionEngine、GrowthProposalStore、SelfModelStore（SELF.md）、SelfNoteStore、PersonaEvolutionStore、self_safety 与 SKILL.md 子系统，移除 25 个废弃 HTTP 路由与 growth_skills.js，统一收口为 5 档隐私场景（app/policy.py）、13 项固定提示词与基础人设/时间线/语感示范精简底座，完整保留 MCP/usage/logs/记忆 V3/常规自主探索与历史 SQLite 冷表及用户本地文件（零 DROP TABLE，兼容旧配置平滑加载，WebUI ?v=174）。"
+DEFAULT_CHANGELOG = "v1.2.39：低风险内存与云端 Embedding API 优化——OpenAIEmbeddingProvider 复用持久化 httpx 长连接池大幅降低单次检索延迟，为 gemini-embedding 系列自动校准召回 cos_floor（0.68）消除无关闲聊噪声；Napuketto 托管进程默认注入 NODE_OPTIONS=--max-old-space-size=128 约束 V8 堆；收紧 LLM 流水缓冲（50 条/12k 字）与图片预编码 LRU（6 张），WebUI 在托盘/后台标签页自动暂停高频 WS 刷新与日志 DOM 堆积（WebUI ?v=175）。"
 
 EXCLUDE_RUNTIME_DIRS = {"__pycache__", ".agents"}
 EXCLUDE_RUNTIME_SUFFIXES = {".pyc", ".pyo", ".pdb"}

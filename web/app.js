@@ -4,19 +4,19 @@ import { applyBrandingToShell, getBotName, loadBranding, openBrandingStudioModal
 import { initDesktopShell } from "./js/desktop.js";
 import { initOnboarding, openOnboardingModal } from "./js/onboarding.js";
 import { uiBus } from "./js/ui.js";
-import { renderBrain } from "./js/pages/brain.js?v=174";
-import { renderChannelBilibili } from "./js/pages/channel_bilibili.js?v=174";
-import { renderChannelsHub } from "./js/pages/channels_hub.js?v=174";
-import { renderChat } from "./js/pages/chat.js?v=174";
-import { renderDebugDrawer, renderDebugWorkbench } from "./js/pages/debug.js?v=174";
-import { renderExtMemes } from "./js/pages/ext_memes.js?v=174";
-import { renderExtNetwork } from "./js/pages/ext_network.js?v=174";
-import { renderHome } from "./js/pages/home.js?v=174";
-import { renderMCPHub } from "./js/pages/mcp_hub.js?v=174";
-import { renderMemory } from "./js/pages/memory.js?v=174";
-import { renderPersona } from "./js/pages/persona.js?v=174";
-import { renderPlugins } from "./js/pages/plugins.js?v=174";
-import { renderQQ } from "./js/pages/qq.js?v=174";
+import { renderBrain } from "./js/pages/brain.js?v=175";
+import { renderChannelBilibili } from "./js/pages/channel_bilibili.js?v=175";
+import { renderChannelsHub } from "./js/pages/channels_hub.js?v=175";
+import { renderChat } from "./js/pages/chat.js?v=175";
+import { renderDebugDrawer, renderDebugWorkbench } from "./js/pages/debug.js?v=175";
+import { renderExtMemes } from "./js/pages/ext_memes.js?v=175";
+import { renderExtNetwork } from "./js/pages/ext_network.js?v=175";
+import { renderHome } from "./js/pages/home.js?v=175";
+import { renderMCPHub } from "./js/pages/mcp_hub.js?v=175";
+import { renderMemory } from "./js/pages/memory.js?v=175";
+import { renderPersona } from "./js/pages/persona.js?v=175";
+import { renderPlugins } from "./js/pages/plugins.js?v=175";
+import { renderQQ } from "./js/pages/qq.js?v=175";
 import { PAGE_CODES, PAGE_TITLES, WORKSPACE_SUBTABS, resolveRoute, selectedSubtabFor, setSubtabFor, state } from "./js/state.js";
 
 // =========================================================================
@@ -445,6 +445,18 @@ function openCommandPalette() {
 // =========================================================================
 // LIVE WEBSOCKET (HttpOnly sf_token Cookie)
 // =========================================================================
+let _dirtyWhileHidden = false;
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && _dirtyWhileHidden) {
+    _dirtyWhileHidden = false;
+    syncTopBar().then(() => {
+      renderTopSubnav();
+      if (["home", "chat", "debug"].includes(state.page)) renderPage();
+    });
+  }
+});
+
 function connectWS() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/ws/live`);
@@ -466,6 +478,12 @@ function connectWS() {
       const line = `[${new Date().toLocaleTimeString()}] [${msg.type}] ${payload}`;
       state.liveEvents.push(line);
       if (state.liveEvents.length > 150) state.liveEvents.shift();
+
+      // 窗口隐藏在托盘/后台标签页时暂停高频 HTTP 同步与 DOM 重绘，切回前台时一次性补刷。
+      if (document.hidden) {
+        _dirtyWhileHidden = true;
+        return;
+      }
 
       if (msg.type === "self_state_updated" || msg.type === "onebot_status") {
         syncTopBar().then(() => {
@@ -499,9 +517,11 @@ function connectWS() {
         uiBus.emit("channels:changed", { ...(msg.data || {}), fromWs: true });
       }
       if (state.page === "debug" && state.debugTab === "traces" && !state.livePaused && $("logs-live-box")) {
+        const box = $("logs-live-box");
         const d = document.createElement("div");
         d.textContent = line;
-        $("logs-live-box").prepend(d);
+        box.prepend(d);
+        while (box.childElementCount > 120) box.lastElementChild.remove();
       }
     } catch {}
   };

@@ -1,6 +1,6 @@
 import { esc } from "../../md.js";
 import { $, api, closeModal, readFileAsDataUrl, showModal, toast } from "../api.js";
-import { openExternalPluginPanel } from "../ext_panel.js?v=174";
+import { openExternalPluginPanel } from "../ext_panel.js?v=175";
 
 // 仅负责：内置能力卡片 + 外部热插拔插件管理。只请求 /api/plugins。
 // B 站接入 → channel_bilibili.js；联网/梗库 → ext_network.js；表情包 → ext_memes.js。

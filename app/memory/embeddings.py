@@ -21,6 +21,21 @@ LOCAL_BGE_MODEL_ID = "custom/bge-small-zh-v1.5-int8"
 LOCAL_BGE_UPSTREAM = "Xenova/bge-small-zh-v1.5"
 
 
+def recommended_cos_floor(model_id: str) -> float:
+    """Return a model-calibrated minimum cosine floor for vector recall.
+
+    ``gemini-embedding-*`` scores unrelated Chinese pairs around 0.59-0.67 while
+    relevant matches sit at 0.74-0.85+. Returning 0.68 filters out distractors
+    while leaving local BGE and other models (0.0 -> caller default) unchanged.
+    """
+    clean = str(model_id or "").strip().lower()
+    if clean.startswith("models/"):
+        clean = clean[len("models/") :]
+    if clean.startswith("gemini-embedding"):
+        return 0.68
+    return 0.0
+
+
 def _l2_normalize(values: np.ndarray) -> np.ndarray:
     arr = np.nan_to_num(np.asarray(values, dtype=np.float32), copy=True)
     if arr.ndim == 1:
@@ -240,10 +255,29 @@ class OpenAIEmbeddingProvider:
         self.dim = 0
         self.timeout_sec = max(1.0, float(timeout_sec or 15.0))
         self._warned = False
+        self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def is_ready(self) -> bool:
         return True
+
+    def _get_client(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        if self._client is None or self._client.is_closed or self._client_loop is not loop:
+            self._client = httpx.AsyncClient(timeout=self.timeout_sec)
+            self._client_loop = loop
+        return self._client
+
+    async def aclose(self) -> None:
+        client = self._client
+        self._client = None
+        self._client_loop = None
+        if client is not None and not client.is_closed:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
 
     async def _embed(self, texts: list[str]) -> np.ndarray | None:
         if not self.base_url or not texts:
@@ -252,14 +286,14 @@ class OpenAIEmbeddingProvider:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
-                resp = await client.post(
-                    f"{self.base_url}/embeddings",
-                    headers=headers,
-                    json={"model": self.model_id, "input": texts},
-                )
-                resp.raise_for_status()
-                payload = resp.json()
+            client = self._get_client()
+            resp = await client.post(
+                f"{self.base_url}/embeddings",
+                headers=headers,
+                json={"model": self.model_id, "input": texts},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
             items = payload.get("data") if isinstance(payload, dict) else None
             if not isinstance(items, list) or len(items) != len(texts):
                 raise ValueError("invalid embeddings response")

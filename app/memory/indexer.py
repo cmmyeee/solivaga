@@ -733,11 +733,18 @@ class MemoryIndexer:
         semantic_available = False
 
         # Arm 1: semantic vectors. Query embedding is the only network/model call.
+        model_cos_floor = 0.0
         if self.vector_index is not None:
+            from app.memory.embeddings import recommended_cos_floor
+
+            model_cos_floor = recommended_cos_floor(str(getattr(self.vector_index, "model_id", "") or ""))
             try:
                 cos_scores, semantic_available = await self.vector_index.score_query(eff_q)
             except Exception:
                 cos_scores, semantic_available = {}, False
+        eff_cos_floor = max(float(cos_floor), model_cos_floor)
+        peak_flash_floor = max(0.58, model_cos_floor - 0.04) if model_cos_floor > 0.0 else 0.58
+        peak_and_floor = max(0.56, model_cos_floor - 0.06) if model_cos_floor > 0.0 else 0.56
         if semantic_available:
             peak_top5 = 0.0
             peak_mean = 0.0
@@ -768,12 +775,12 @@ class MemoryIndexer:
                     peak_std = (sum((x - peak_mean) ** 2 for x in vis_scores) / len(vis_scores)) ** 0.5
 
             def _is_peak(sc: float) -> bool:
-                if sc >= float(cos_floor):
+                if sc >= eff_cos_floor:
                     return True
                 if peak_only and peak_stats_ready:
                     z = (sc - peak_mean) / (peak_std + 1e-6)
                     return (
-                        sc >= 0.58
+                        sc >= peak_flash_floor
                         and (sc - peak_top5) >= float(min_peak_gap)
                         and z >= float(min_peak_z)
                     )
@@ -837,7 +844,7 @@ class MemoryIndexer:
         # Arm 2a: FTS precision (all >=2-char terms) — exact names/acronyms.
         for rank, r in enumerate(await _fts_rows(and_q, limit_rows=20)):
             mid = str(r["memory_id"])
-            if peak_only and semantic_available and float(cos_scores.get(mid, 0.0)) < 0.56:
+            if peak_only and semantic_available and float(cos_scores.get(mid, 0.0)) < peak_and_floor:
                 # Peak mode: even exact AND matches must stay above the cosine floor (no plateau lift).
                 continue
             and_ids.add(mid)
@@ -847,7 +854,7 @@ class MemoryIndexer:
         def _gated(mid: str) -> bool:
             if not semantic_available:
                 return True
-            gate_floor = max(0.55, float(cos_floor) - 0.03)
+            gate_floor = max(0.55, eff_cos_floor - 0.03)
             return mid in vector_ids or mid in and_ids or cos_scores.get(mid, -1.0) >= gate_floor
 
         # Arm 2b: FTS recall (OR) — semantic gate stops chatter with one overlap word.

@@ -227,11 +227,11 @@ def test_refresh_globals_replaced_by_ui_bus():
 def test_ext_panel_and_flow_viewer_are_single_source_of_truth():
     prompts_js = (WEB / "js" / "pages" / "prompts.js").read_text(encoding="utf-8")
     assert "function renderFlowStepCard" not in prompts_js, "flow_viewer.js 应为唯一实现"
-    assert "from \"../flow_viewer.js?v=174\"" in prompts_js
+    assert "from \"../flow_viewer.js?v=175\"" in prompts_js
     home_js = (WEB / "js" / "pages" / "home.js").read_text(encoding="utf-8")
-    assert "from \"../flow_viewer.js?v=174\"" in home_js
+    assert "from \"../flow_viewer.js?v=175\"" in home_js
     hub_js = (WEB / "js" / "pages" / "channels_hub.js").read_text(encoding="utf-8")
-    assert "from \"../ext_panel.js?v=174\"" in hub_js
+    assert "from \"../ext_panel.js?v=175\"" in hub_js
     assert "from \"./plugins.js" not in hub_js
 
 

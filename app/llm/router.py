@@ -16,8 +16,8 @@ from .usage import UsageTracker
 _FLOW_CTX: ContextVar[dict[str, str] | None] = ContextVar("sf_llm_flow_ctx", default=None)
 _STAGE_CTX: ContextVar[str] = ContextVar("sf_llm_stage_ctx", default="")
 
-_MAX_FLOW_MSG_CHARS = 24_000
-_MAX_FLOW_RESP_CHARS = 12_000
+_MAX_FLOW_MSG_CHARS = 12_000
+_MAX_FLOW_RESP_CHARS = 8_000
 
 
 @contextmanager
@@ -157,7 +157,7 @@ class BrainModelRouter:
         self.config = config
         self.gateway = gateway
         self.usage = usage
-        self._flow_records: deque[dict[str, Any]] = deque(maxlen=100)
+        self._flow_records: deque[dict[str, Any]] = deque(maxlen=50)
         self.on_llm_call: Callable[[dict[str, Any]], Any] | None = None
 
     def list_flow_records(

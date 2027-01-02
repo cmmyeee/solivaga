@@ -124,6 +124,16 @@ def is_valid_qq_uin(raw: str) -> bool:
     return True
 
 
+def _apply_node_heap_limit(env: dict[str, str], max_mb: int = 128) -> dict[str, str]:
+    """Bound Node V8 old-space heap for long-running Napuketto workers unless user configured it."""
+    out = dict(env)
+    cur = str(out.get("NODE_OPTIONS") or "").strip()
+    if "--max-old-space-size" not in cur:
+        flag = f"--max-old-space-size={max(64, int(max_mb))}"
+        out["NODE_OPTIONS"] = f"{cur} {flag}".strip() if cur else flag
+    return out
+
+
 def _port_open(host: str, port: int, timeout: float = 0.35) -> bool:
     try:
         with socket.create_connection((host, int(port)), timeout=timeout):
@@ -1721,7 +1731,7 @@ class NapukettoService:
 
             cmd = [node_exe, str(entry), "--no-interactive", "--data-dir", str(droot)]
             qq_path = str(getattr(self.cfg, "qq_path", "") or "").strip()
-            env = {**os.environ, "NAPUKETTO_CONFIG": str(toml_path)}
+            env = _apply_node_heap_limit({**os.environ, "NAPUKETTO_CONFIG": str(toml_path)})
             if qq_path:
                 cmd.extend(["--qq-path", qq_path])
                 env.pop("NAPUKETTO_QQ_FILES", None)

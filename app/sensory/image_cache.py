@@ -168,7 +168,7 @@ class ImageCache:
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.index_path)
 
-    _PREPARE_LRU_MAX = 16
+    _PREPARE_LRU_MAX = 6
 
     def summary_for(self, image_id: str) -> str:
         """已有视觉存根（空串 = 还没有）。同 sha256 的图复用，不必再问一次 VLM。"""

@@ -1,8 +1,8 @@
 import { esc } from "../../md.js";
 import { $, api, cacheHitStats, fmtTime, toast } from "../api.js";
 import { getBotName, renderAvatarInner } from "../branding.js";
-import { openExternalPluginPanelForChannel } from "../ext_panel.js?v=174";
-import { openTurnInspectModal } from "../flow_viewer.js?v=174";
+import { openExternalPluginPanelForChannel } from "../ext_panel.js?v=175";
+import { openTurnInspectModal } from "../flow_viewer.js?v=175";
 import { state, triggerLabel } from "../state.js";
 import { channelCard, fmtMs, fmtTokens, kvBar, statCard, uiBus } from "../ui.js";
 

@@ -38,7 +38,7 @@ BETA_TEMPLATE = REPO_ROOT / "desktop" / "beta_template"
 DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soulflow-desktop.exe"
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_CHANGELOG = "v1.2.36：自我连续认知与自然语感深度加固——修复独处足迹倒序截断失忆与日期/关键词检索、跨窗时间轴按桶防冲刷与显式主语防反转、独处余波排除机器人干扰与防编造亲历硬约束、清洗旧检讨式 SOP 污染、群聊冷启原话窗口封顶与过期摘要/陈旧笔记降噪、对话节奏示范与混发表情包冷却、睡眠期跨日分层复盘与过时笔记独立归档、外发审阅箱回落原因持久化与前端展示（WebUI ?v=172）以及公开仓导出审计正则加固。"
+DEFAULT_CHANGELOG = "v1.2.37：人物档案支持手动新建与安全删除——新增 POST /api/persons（支持预建独立卡片、可选绑定平台账号、初始印象与 Markdown 正文备注，防同账号重复分裂）与 DELETE /api/persons/{person_id}（级联清理身份/槽位/MD 文件，保护主人档案不被误删并完整保留历史聊天原话），同步在 WebUI 记忆→人物页提供「+ 新建人物」与「删除档案」入口（WebUI ?v=173）。"
 
 EXCLUDE_RUNTIME_DIRS = {"__pycache__", ".agents"}
 EXCLUDE_RUNTIME_SUFFIXES = {".pyc", ".pyo", ".pdb"}

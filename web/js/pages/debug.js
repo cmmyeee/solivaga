@@ -1,9 +1,9 @@
 import { esc, renderInlineMarkdown } from "../../md.js";
 import { $, api, cacheHitStats, fmtTime, toast } from "../api.js";
 import { EFFORT_LABELS, ROLE_META, STAGE_LABELS, state, triggerLabel } from "../state.js";
-import { renderLogs } from "./logs.js?v=172";
-import { openTurnInspectModal } from "../flow_viewer.js?v=172";
-import { renderPrompts } from "./prompts.js?v=172";
+import { renderLogs } from "./logs.js?v=173";
+import { openTurnInspectModal } from "../flow_viewer.js?v=173";
+import { renderPrompts } from "./prompts.js?v=173";
 
 // =========================================================================
 // UNIFIED MANUAL DEBUG TRIGGERS (Exposed in both #debug/live & ⚡ Drawer)

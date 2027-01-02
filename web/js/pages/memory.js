@@ -1,7 +1,7 @@
 import { esc, renderInlineMarkdown, renderMarkdown } from "../../md.js";
 import { $, api, closeModal, fmtDateTime, showModal, toast, toggleSwitchHtml } from "../api.js";
 import { state } from "../state.js";
-import { renderGrowthAndSkills } from "./growth_skills.js?v=172";
+import { renderGrowthAndSkills } from "./growth_skills.js?v=173";
 
 const POOL_META = {
   knowledge: { label: "通用知识", badge: "accent" },
@@ -601,32 +601,93 @@ export async function renderMemory(root, ctx) {
         state.personsCache = {};
         allItems.forEach((p) => (state.personsCache[p.person_id] = p));
 
-        box.innerHTML = items.length
-          ? items
-              .map((p) => {
-                const activeFacts = (p.facts_v2 || []).filter((f) => f.status !== "superseded");
-                const pendingFacts = activeFacts.filter((f) => f.status === "tentative").length;
-                const relText = REL_LABELS[p.relationship] || p.relationship || "熟人";
-                const cardEntries = p.group_card_entries || [];
-                const distinctCards = [...new Set(cardEntries.map((c) => c.card).filter((c) => c && c !== p.display_name))];
-                const cardsLine = distinctCards.length
-                  ? `<div style="margin-top:3px"><small>各群名片：${esc(distinctCards.slice(0, 4).join(" / "))}</small></div>`
-                  : "";
-                return `<div class="item-box clickable ${state.currentPersonId === p.person_id ? "selected" : ""}" data-open-ref="${esc(p.profile_ref)}" data-person-id="${esc(p.person_id)}">
-                  <div style="flex:1;min-width:0">
-                    <div><strong>${esc(p.display_name)}</strong> <span class="badge" style="margin-left:4px">${esc(relText)}</span></div>
-                    ${cardsLine}
-                    <div style="margin-top:3px"><small>${esc(p.short_gist || "暂无总体印象")}</small></div>
-                    <div class="row" style="gap:5px;margin-top:5px">
-                      <small>已记 ${activeFacts.length} 条细节</small>
-                      ${pendingFacts ? `<span class="badge amber">待确认 ${pendingFacts}</span>` : ""}
+        const createBar = `<div class="item-box" style="justify-content:space-between;align-items:center">
+          <small>共 ${items.length} 位人物 · 点击卡片可查看或编辑档案原文</small>
+          <button class="btn xs primary" id="btn-new-person">+ 新建人物</button>
+        </div>`;
+
+        box.innerHTML =
+          createBar +
+          (items.length
+            ? items
+                .map((p) => {
+                  const activeFacts = (p.facts_v2 || []).filter((f) => f.status !== "superseded");
+                  const pendingFacts = activeFacts.filter((f) => f.status === "tentative").length;
+                  const relText = REL_LABELS[p.relationship] || p.relationship || "熟人";
+                  const cardEntries = p.group_card_entries || [];
+                  const distinctCards = [...new Set(cardEntries.map((c) => c.card).filter((c) => c && c !== p.display_name))];
+                  const cardsLine = distinctCards.length
+                    ? `<div style="margin-top:3px"><small>各群名片：${esc(distinctCards.slice(0, 4).join(" / "))}</small></div>`
+                    : "";
+                  return `<div class="item-box clickable ${state.currentPersonId === p.person_id ? "selected" : ""}" data-open-ref="${esc(p.profile_ref)}" data-person-id="${esc(p.person_id)}">
+                    <div style="flex:1;min-width:0">
+                      <div><strong>${esc(p.display_name)}</strong> <span class="badge" style="margin-left:4px">${esc(relText)}</span></div>
+                      ${cardsLine}
+                      <div style="margin-top:3px"><small>${esc(p.short_gist || "暂无总体印象")}</small></div>
+                      <div class="row" style="gap:5px;margin-top:5px">
+                        <small>已记 ${activeFacts.length} 条细节</small>
+                        ${pendingFacts ? `<span class="badge amber">待确认 ${pendingFacts}</span>` : ""}
+                      </div>
                     </div>
-                  </div>
-                  <button class="btn xs" data-edit-person="${esc(p.person_id)}">编辑</button>
-                </div>`;
-              })
-              .join("")
-          : `<div class="empty-state">还没有认识的人</div>`;
+                    <button class="btn xs" data-edit-person="${esc(p.person_id)}">编辑</button>
+                  </div>`;
+                })
+                .join("")
+            : `<div class="empty-state">还没有认识的人</div>`);
+
+        const newBtn = $("btn-new-person");
+        if (newBtn) {
+          newBtn.onclick = () => {
+            showModal(`<div class="panel-header"><h2>新建人物卡片</h2><button class="btn small" id="pn-close">关闭</button></div>
+              <div class="panel-body">
+                <div class="form-grid">
+                  <label class="field"><span>称呼 *</span><input id="pn-name" placeholder="例如：群友昵称或备注名" /></label>
+                  <label class="field"><span>关系</span><select id="pn-rel">${["stranger", "acquaintance", "friend", "close_friend", "bot"].map((r) => `<option value="${r}">${REL_LABELS[r] || r}</option>`).join("")}</select></label>
+                  <label class="field"><span>平台（可选）</span><select id="pn-plat">
+                    <option value="manual">暂不绑定平台</option>
+                    <option value="qq">QQ</option>
+                    <option value="bilibili">B站</option>
+                    <option value="weixin">微信</option>
+                  </select></label>
+                  <label class="field"><span>平台账号 / UID（可选）</span><input id="pn-uid" placeholder="留空可稍后在编辑里绑定" /></label>
+                  <label class="field" style="grid-column:1/-1"><span>一句话印象（可选）</span><input id="pn-gist" placeholder="例如：爱看电影、说话很直接" /></label>
+                  <label class="field" style="grid-column:1/-1"><span>初始备注正文（可选，支持 Markdown）</span><textarea id="pn-notes" rows="4" placeholder="可先写一些背景、称呼习惯或注意事项..."></textarea></label>
+                </div>
+                <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn primary" id="pn-submit">创建卡片</button></div>
+              </div>`);
+            $("pn-close").onclick = closeModal;
+            $("pn-submit").onclick = async () => {
+              const display_name = $("pn-name").value.trim();
+              if (!display_name) {
+                toast("请填写人物称呼", true);
+                return;
+              }
+              try {
+                const res = await api("/api/persons", {
+                  method: "POST",
+                  body: JSON.stringify({
+                    display_name,
+                    relationship: $("pn-rel").value,
+                    platform: $("pn-plat").value,
+                    platform_uid: $("pn-uid").value.trim(),
+                    short_gist: $("pn-gist").value.trim(),
+                    notes: $("pn-notes").value.trim(),
+                  }),
+                });
+                const created = res?.person;
+                if (created?.person_id) {
+                  state.currentPersonId = created.person_id;
+                  state.currentMemRef = created.profile_ref || "";
+                }
+                toast("已新建人物卡片");
+                closeModal();
+                await loadLeftData();
+              } catch (err) {
+                toast(`创建失败: ${err.message}`, true);
+              }
+            };
+          };
+        }
 
         renderPersonFacts(state.currentPersonId ? state.personsCache[state.currentPersonId] || null : null);
         if (!state.currentPersonId) {
@@ -703,6 +764,14 @@ export async function renderMemory(root, ctx) {
                       </div>`
                     : ""
                 }
+                ${
+                  p.relationship !== "owner"
+                    ? `<div style="margin-top:14px;padding-top:10px;border-top:1px dashed var(--line);display:flex;justify-content:space-between;align-items:center">
+                        <small>删除该人物卡片及槽位事实（历史聊天原话保留）</small>
+                        <button class="btn small danger" id="pe-del-btn">删除档案</button>
+                      </div>`
+                    : ""
+                }
               </div>`);
             $("pe-close").onclick = closeModal;
             $("pe-save").onclick = async () => {
@@ -733,6 +802,23 @@ export async function renderMemory(root, ctx) {
                 toast(`绑定失败: ${err.message}`, true);
               }
             };
+            if ($("pe-del-btn")) {
+              $("pe-del-btn").onclick = async () => {
+                if (!confirm(`确认删除人物档案「${p.display_name}」？档案原文与绑定身份将被移除（历史聊天原话保留）。`)) return;
+                try {
+                  await api(`/api/persons/${encodeURIComponent(p.person_id)}`, { method: "DELETE" });
+                  if (state.currentPersonId === p.person_id) {
+                    state.currentPersonId = "";
+                    state.currentMemRef = "";
+                  }
+                  toast("人物档案已删除");
+                  closeModal();
+                  loadLeftData();
+                } catch (err) {
+                  toast(`删除失败: ${err.message}`, true);
+                }
+              };
+            }
             if ($("pe-merge-btn")) {
               $("pe-merge-btn").onclick = async () => {
                 const srcId = $("pe-merge-src").value;

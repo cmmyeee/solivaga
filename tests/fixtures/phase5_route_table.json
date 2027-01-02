@@ -557,6 +557,42 @@
   },
   {
     "kind": "http",
+    "path": "/api/persons",
+    "methods": [
+      "POST"
+    ],
+    "name": "create_person_api",
+    "signature": [
+      [
+        "body",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "PersonCreateBody"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "create_person_api"
+  },
+  {
+    "kind": "http",
+    "path": "/api/persons/{person_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_person_api",
+    "signature": [
+      [
+        "person_id",
+        "POSITIONAL_OR_KEYWORD",
+        false,
+        "str"
+      ]
+    ],
+    "returns": "dict[str, Any]",
+    "endpoint": "delete_person_api"
+  },
+  {
+    "kind": "http",
     "path": "/api/persons/facts/{fact_id}/confirm",
     "methods": [
       "POST"

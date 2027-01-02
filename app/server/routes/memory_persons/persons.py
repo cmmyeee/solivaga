@@ -31,6 +31,15 @@ class PersonPatchBody(BaseModel):
     relationship: str | None = None
     short_gist: str | None = None
 
+
+class PersonCreateBody(BaseModel):
+    display_name: str
+    platform: str = "manual"
+    platform_uid: str = ""
+    relationship: str = "stranger"
+    short_gist: str = ""
+    notes: str = ""
+
 def register_persons_routes(ctx: RouterContext) -> None:
     app = ctx.app
     runtime = ctx.runtime
@@ -108,6 +117,40 @@ def register_persons_routes(ctx: RouterContext) -> None:
             ]
             safe_items.append(d)
         return {"items": safe_items}
+
+    @app.post("/api/persons")
+    async def create_person_api(body: PersonCreateBody) -> dict[str, Any]:
+        res = await runtime.persons.create_person(
+            display_name=body.display_name,
+            platform=body.platform,
+            platform_uid=body.platform_uid,
+            relationship=body.relationship,
+            short_gist=body.short_gist,
+            notes=body.notes,
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=str(res.get("error") or "创建人物失败"))
+        rec = res["person"]
+        d = rec.model_dump()
+        uid = str(d.pop("platform_uid", ""))
+        d["uid_masked"] = f"{uid[:2]}***{uid[-2:]}" if len(uid) > 4 else "***"
+        try:
+            runtime.heartflow.hot_sessions.invalidate_all(reason="person_created")
+        except Exception:
+            pass
+        return {"ok": True, "person": d}
+
+    @app.delete("/api/persons/{person_id}")
+    async def delete_person_api(person_id: str) -> dict[str, Any]:
+        res = await runtime.persons.delete_person(person_id)
+        if not res.get("ok"):
+            code = 404 if res.get("not_found") else 400
+            raise HTTPException(status_code=code, detail=str(res.get("error") or "删除人物失败"))
+        try:
+            runtime.heartflow.hot_sessions.invalidate_all(reason="person_deleted")
+        except Exception:
+            pass
+        return {"ok": True, "person_id": person_id}
 
     @app.post("/api/persons/facts/{fact_id}/confirm")
     async def confirm_person_fact(fact_id: str) -> dict[str, Any]:

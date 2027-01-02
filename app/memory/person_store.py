@@ -486,6 +486,141 @@ class PersonStore(PersonFactsMixin):
         )
         return [self._row_to_record(r) for r in rows]
 
+    _VALID_RELATIONSHIPS = frozenset({"owner", "close_friend", "friend", "acquaintance", "stranger", "bot"})
+    _VALID_PLATFORM_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
+
+    async def create_person(
+        self,
+        *,
+        display_name: str,
+        platform: str = "manual",
+        platform_uid: str = "",
+        relationship: str = "stranger",
+        short_gist: str = "",
+        notes: str = "",
+    ) -> dict[str, Any]:
+        """手动新建人物卡片（支持先建卡后绑账号，或直接绑定指定平台账号）。"""
+        clean_name = " ".join(str(display_name or "").split()).strip()[:48]
+        if not clean_name:
+            return {"ok": False, "error": "人物称呼不能为空"}
+        rel = str(relationship or "stranger").strip().lower()
+        if rel not in self._VALID_RELATIONSHIPS:
+            return {"ok": False, "error": f"不支持的关系类型: {rel}"}
+        plat = str(platform or "manual").strip().lower() or "manual"
+        if not self._VALID_PLATFORM_RE.match(plat):
+            return {"ok": False, "error": "平台标识仅允许小写字母、数字、下划线或短横线"}
+        raw_uid = str(platform_uid or "").strip()[:120]
+        if not raw_uid:
+            plat = "manual" if plat == "manual" else plat
+            uid = f"manual_{uuid.uuid4().hex[:10]}"
+        else:
+            uid = raw_uid
+            dup_ident = await self.db.fetchone(
+                "SELECT person_id FROM person_identities WHERE platform = ? AND platform_uid = ?",
+                (plat, uid),
+            )
+            if dup_ident:
+                return {
+                    "ok": False,
+                    "error": f"该平台账号已存在人物档案 ({dup_ident['person_id']})",
+                    "conflict_person_id": str(dup_ident["person_id"]),
+                }
+            dup_person = await self.db.fetchone(
+                "SELECT person_id FROM persons WHERE platform = ? AND platform_uid = ?",
+                (plat, uid),
+            )
+            if dup_person:
+                return {
+                    "ok": False,
+                    "error": f"该平台账号已存在人物档案 ({dup_person['person_id']})",
+                    "conflict_person_id": str(dup_person["person_id"]),
+                }
+
+        now = int(time.time() * 1000)
+        pid = f"p_{uuid.uuid4().hex[:12]}"
+        profile_ref = f"persons/{pid}.md"
+        gist = " ".join(str(short_gist or "").split()).strip()[:240]
+        aliases = [clean_name]
+        async with self.db.transaction():
+            await self.db.execute(
+                """
+                INSERT INTO persons (
+                    person_id, platform, platform_uid, display_name, aliases_json,
+                    relationship, short_gist, profile_ref, last_seen_at, updated_at,
+                    canonical_name, legacy, group_cards_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '{}')
+                """,
+                (
+                    pid, plat, uid, clean_name, json.dumps(aliases, ensure_ascii=False),
+                    rel, gist, profile_ref, now, now, clean_name,
+                ),
+            )
+            await self.db.execute(
+                """INSERT INTO person_identities(
+                       identity_id, platform, platform_uid, person_id, latest_nickname,
+                       aliases_json, is_primary, last_seen_at, updated_at
+                   ) VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?)""",
+                (
+                    f"id_{uuid.uuid4().hex[:12]}",
+                    plat,
+                    uid,
+                    pid,
+                    clean_name,
+                    json.dumps(aliases, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+
+        rec = PersonRecord(
+            person_id=pid,
+            platform=plat,
+            platform_uid=uid,
+            display_name=clean_name,
+            aliases=aliases,
+            relationship=rel,
+            short_gist=gist,
+            profile_ref=profile_ref,
+            last_seen_at=now,
+            updated_at=now,
+            canonical_name=clean_name,
+            group_cards={},
+        )
+        extra_notes = str(notes or "").strip()
+        if extra_notes:
+            body = f"# {clean_name}\n\n- 极简印象: {gist or '暂无'}\n\n{extra_notes}\n"
+            self._sync_person_markdown(rec, detail_notes=body)
+        else:
+            self._sync_person_markdown(rec)
+        return {"ok": True, "person": rec}
+
+    async def delete_person(self, person_id: str) -> dict[str, Any]:
+        """删除人物卡片及其身份/槽位事实和 Markdown 文件；保留历史聊天原话（仅清空 person_id）。"""
+        pid = str(person_id or "").strip()
+        if not pid:
+            return {"ok": False, "error": "person_id 不能为空", "not_found": False}
+        rec = await self.get(pid)
+        if rec is None:
+            return {"ok": False, "error": "人物档案不存在", "not_found": True}
+        if str(rec.relationship or "").strip().lower() == "owner":
+            return {"ok": False, "error": "不能删除主人档案", "not_found": False}
+
+        async with self.db.transaction():
+            await self.db.execute("DELETE FROM person_facts WHERE person_id = ?", (pid,))
+            await self.db.execute("DELETE FROM person_identities WHERE person_id = ?", (pid,))
+            await self.db.execute("UPDATE raw_messages SET person_id = '' WHERE person_id = ?", (pid,))
+            await self.db.execute("DELETE FROM persons WHERE person_id = ?", (pid,))
+
+        ref = str(rec.profile_ref or "").strip()
+        if ref.startswith("persons/"):
+            try:
+                target = self.vault.resolve_safe(ref)
+                if target.is_file():
+                    target.unlink()
+            except Exception:
+                pass
+        return {"ok": True, "person_id": pid}
+
     async def update_impression(
         self,
         person_id: str,

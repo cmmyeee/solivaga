@@ -4,19 +4,19 @@ import { applyBrandingToShell, getBotName, loadBranding, openBrandingStudioModal
 import { initDesktopShell } from "./js/desktop.js";
 import { initOnboarding, openOnboardingModal } from "./js/onboarding.js";
 import { uiBus } from "./js/ui.js";
-import { renderBrain } from "./js/pages/brain.js?v=172";
-import { renderChannelBilibili } from "./js/pages/channel_bilibili.js?v=172";
-import { renderChannelsHub } from "./js/pages/channels_hub.js?v=172";
-import { renderChat } from "./js/pages/chat.js?v=172";
-import { renderDebugDrawer, renderDebugWorkbench } from "./js/pages/debug.js?v=172";
-import { renderExtMemes } from "./js/pages/ext_memes.js?v=172";
-import { renderExtNetwork } from "./js/pages/ext_network.js?v=172";
-import { renderHome } from "./js/pages/home.js?v=172";
-import { renderMCPHub } from "./js/pages/mcp_hub.js?v=172";
-import { renderMemory } from "./js/pages/memory.js?v=172";
-import { renderPersona } from "./js/pages/persona.js?v=172";
-import { renderPlugins } from "./js/pages/plugins.js?v=172";
-import { renderQQ } from "./js/pages/qq.js?v=172";
+import { renderBrain } from "./js/pages/brain.js?v=173";
+import { renderChannelBilibili } from "./js/pages/channel_bilibili.js?v=173";
+import { renderChannelsHub } from "./js/pages/channels_hub.js?v=173";
+import { renderChat } from "./js/pages/chat.js?v=173";
+import { renderDebugDrawer, renderDebugWorkbench } from "./js/pages/debug.js?v=173";
+import { renderExtMemes } from "./js/pages/ext_memes.js?v=173";
+import { renderExtNetwork } from "./js/pages/ext_network.js?v=173";
+import { renderHome } from "./js/pages/home.js?v=173";
+import { renderMCPHub } from "./js/pages/mcp_hub.js?v=173";
+import { renderMemory } from "./js/pages/memory.js?v=173";
+import { renderPersona } from "./js/pages/persona.js?v=173";
+import { renderPlugins } from "./js/pages/plugins.js?v=173";
+import { renderQQ } from "./js/pages/qq.js?v=173";
 import { PAGE_CODES, PAGE_TITLES, WORKSPACE_SUBTABS, resolveRoute, selectedSubtabFor, setSubtabFor, state } from "./js/state.js";
 
 // =========================================================================

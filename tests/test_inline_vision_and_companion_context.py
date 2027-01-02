@@ -458,15 +458,16 @@ def test_assembled_prompt_nav_targets_and_concise_autonomy_note(tmp_path):
     res = inspect_assembled_system_prompts(cfg, meme_vault=mv)
     planner = next(a for a in res["assemblies"] if a["id"] == "planner_chat")
     p_segs = {s["id"]: s for s in planner["segments"]}
-    assert p_segs["self_model"]["nav_target"] == "memory:self_model"
-    assert p_segs["voice_style"]["nav_target"] == "memory:voice"
-    assert p_segs["meme_palette"]["nav_target"] == "channels:media"
+    assert "self_model" not in p_segs and "voice_style" not in p_segs
+    assert p_segs["persona_core"]["nav_target"] == "persona:identity"
+    assert p_segs["meme_palette"]["nav_target"] == "extensions:memes"
     # 2.3：完整透视仍按全量展示，但 note 明确标注该段只在 supports_meme 通道拼接。
     assert p_segs["meme_palette"]["note"] == "1 条（仅 supports_meme 通道拼接）"
 
     auto = next(a for a in res["assemblies"] if a["id"] == "autonomy_explore")
     a_segs = {s["id"]: s for s in auto["segments"]}
-    assert a_segs["self_model"]["nav_target"] == "memory:self_model"
+    assert "self_model" not in a_segs
+    assert a_segs["persona_core"]["nav_target"] == "persona:identity"
     assert len(a_segs["autonomy_system"]["note"]) <= 150
     assert "夜间" in a_segs["autonomy_system"]["note"]
     assert '"to_stream"' not in a_segs["autonomy_system"]["note"], "不应把整份 600 字模板塞进 note"

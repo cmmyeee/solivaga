@@ -1,6 +1,6 @@
 import { esc } from "../../md.js";
 import { $, api, fmtDateTime, toast } from "../api.js";
-import { openExternalPluginPanelForChannel } from "../ext_panel.js?v=173";
+import { openExternalPluginPanelForChannel } from "../ext_panel.js?v=174";
 import { state } from "../state.js";
 import { channelCard, emptyState } from "../ui.js";
 

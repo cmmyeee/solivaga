@@ -26,7 +26,6 @@ Surface = Literal[
     "group_social",
     "public_square",
     "autonomy_solo",
-    "autonomy_evolve",
 ]
 
 
@@ -35,8 +34,6 @@ class SurfacePolicy:
     surface: Surface
     trust_tier: str
     can_use_owner_tools: bool
-    can_mutate_self: bool
-    can_read_self_layer: bool
     can_read_owner_artifacts: bool
     can_read_all_streams_in_strict: bool
     can_create_person: bool
@@ -50,22 +47,19 @@ class SurfacePolicy:
 
 SURFACE_POLICIES: dict[Surface, SurfacePolicy] = {
     "owner_private": SurfacePolicy(
-        "owner_private", "owner_private", True, True, True, True, True, True, True
+        "owner_private", "owner_private", True, True, True, True, True
     ),
     "trusted_dm": SurfacePolicy(
-        "trusted_dm", "trusted_dm", False, False, False, False, False, True, True
+        "trusted_dm", "trusted_dm", False, False, False, True, True
     ),
     "group_social": SurfacePolicy(
-        "group_social", "group_social", False, False, False, False, False, True, True
+        "group_social", "group_social", False, False, False, True, True
     ),
     "public_square": SurfacePolicy(
-        "public_square", "public_square", False, False, False, False, False, False, False
+        "public_square", "public_square", False, False, False, False, False
     ),
     "autonomy_solo": SurfacePolicy(
-        "autonomy_solo", "group_social", False, False, True, False, False, True, True
-    ),
-    "autonomy_evolve": SurfacePolicy(
-        "autonomy_evolve", "group_social", False, True, True, False, False, True, True
+        "autonomy_solo", "group_social", False, False, False, True, True
     ),
 }
 
@@ -100,14 +94,12 @@ def privacy_mode_from_config(cfg: Any) -> PrivacyMode:
 
 
 def resolve_surface(ctx_or_fields: Any) -> Surface:
-    """Resolve exactly one of the six mutually exclusive surfaces."""
+    """Resolve exactly one of the five mutually exclusive surfaces."""
     stream_id = str(_field(ctx_or_fields, "stream_id", "") or "").strip()
     sid_low = stream_id.lower()
     platform = _text(_field(ctx_or_fields, "platform", ""))
     chat_type = _text(_field(ctx_or_fields, "chat_type", ""))
     trust_tier = _text(_field(ctx_or_fields, "trust_tier", ""))
-    autonomy_mode = _text(_field(ctx_or_fields, "autonomy_mode", ""))
-    trigger_type = _text(_field(ctx_or_fields, "trigger_type", ""))
     is_owner = bool(_field(ctx_or_fields, "is_owner", False))
 
     # 1. Public square is always the strictest surface, even for owner speech.
@@ -116,8 +108,6 @@ def resolve_surface(ctx_or_fields: Any) -> Surface:
 
     # 2. Autonomy is never allowed to disguise itself as Web/owner.
     if sid_low.startswith("autonomy:"):
-        if autonomy_mode == "self_evolve" or trigger_type == "self_evolve":
-            return "autonomy_evolve"
         if chat_type == "group" or trust_tier == "group_social":
             return "group_social"
         return "autonomy_solo"
@@ -205,7 +195,7 @@ def can_open_vault_path(
         if _public_knowledge_path(low):
             return True, ""
         return False, "安全隔离：公开评论区只能打开公开知识档案。"
-    if surface in ("autonomy_solo", "autonomy_evolve"):
+    if surface == "autonomy_solo":
         if _under(low, "self") or _public_knowledge_path(low):
             return True, ""
         return False, "安全隔离：自主回合仅允许只读自我层与公开知识档案。"
@@ -240,7 +230,7 @@ def memory_unit_visible(unit: Any, ctx: Any, *, privacy_mode: PrivacyMode) -> bo
         return vis == "global"
     if surface == "owner_private":
         return True
-    if surface in ("autonomy_solo", "autonomy_evolve"):
+    if surface == "autonomy_solo":
         if vis == "global" or vis == "stream:autonomy:self":
             return True
         if privacy_mode == "unified" and vis.startswith("stream:") and scope_is_group(vis[7:]):
@@ -271,7 +261,7 @@ def episode_visibility_for(ctx: Any, *, privacy_mode: PrivacyMode) -> str:
         if privacy_mode == "strict":
             return "owner_only"
         return f"stream:{sid}" if sid else "global"
-    if surface in ("autonomy_solo", "autonomy_evolve"):
+    if surface == "autonomy_solo":
         return "stream:autonomy:self"
     if surface == "trusted_dm":
         return f"private:{pid}" if pid else "owner_only"
@@ -289,7 +279,7 @@ def can_read_cross_stream_history(
         return target_sid == current_sid
     if surface == "owner_private":
         return True
-    if surface in ("autonomy_solo", "autonomy_evolve"):
+    if surface == "autonomy_solo":
         return target_type == "group" or target_sid == "autonomy:self"
     if privacy_mode == "unified":
         return target_type != "public_thread" and not scope_is_public_thread(target_sid)

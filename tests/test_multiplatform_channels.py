@@ -174,7 +174,7 @@ async def test_dual_track_memory_public_square_and_cross_platform_dm(tmp_path: P
         )
         assert any(p.person_id == friend.person_id and p.relationship == "close_friend" for p in pub_bundle.persons)
         assert pub_bundle.person_facts == {}
-        assert pub_bundle.self_notes == []
+        assert not hasattr(pub_bundle, "self_notes")
         mem_summaries = [m.summary for m in pub_bundle.memories]
         assert not any("辞职" in s for s in mem_summaries)
         assert not any("群里大家聊到" in s for s in mem_summaries)

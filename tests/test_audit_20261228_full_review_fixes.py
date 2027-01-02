@@ -18,7 +18,6 @@ from app.memory.person_store import PersonStore
 from app.memory.thread_cluster import _MEDIA_PLACEHOLDER_RE
 from app.memory.vault import MemoryVault
 from app.plugins.memory_tools.history import build_history_handlers
-from app.plugins.memory_tools.search import build_search_handlers
 from app.plugins.registry import ToolContext
 from app.runtime import SoulFlowRuntime
 
@@ -204,67 +203,6 @@ async def test_chat_history_get_msg_blocks_cross_stream_message(tmp_path: Path):
         await db.close()
 
 
-async def test_memory_search_hides_self_notes_in_group_and_non_owner_dm(tmp_path: Path):
-    (tmp_path / "data" / "memory").mkdir(parents=True, exist_ok=True)
-    cfg = ConfigManager(tmp_path)
-    db = Database(tmp_path / "data" / "brain.sqlite")
-    await db.connect()
-    try:
-        await db.execute(
-            "INSERT INTO self_notes (note_id, narrative, trigger_text, weight, archived, created_at, last_used_at, updated_at) "
-            "VALUES ('sn1', '主人告诉我秘密计划', '秘密计划', 1.0, 0, 1, 1, 1)"
-        )
-        self_notes = SimpleNamespace(db=db)
-        env = SimpleNamespace(
-            config=cfg,
-            vault=MemoryVault(tmp_path / "data" / "memory"),
-            indexer=None,
-            self_notes=self_notes,
-            artifacts=None,
-            persons=None,
-            persona_store=None,
-            self_timeline=None,
-            self_model=None,
-            proposal_store=None,
-            compaction=None,
-            get_onebot=None,
-            firewall=None,
-            router=None,
-            intentions=None,
-            on_memory_mutated=None,
-            _notify_memory_mutated=AsyncMock(),
-            _v2_memory_enabled=lambda: False,
-            _private_self_policy=lambda: "block",
-            _known_person_names=AsyncMock(return_value=set()),
-            _bot_self_name=lambda: "bot",
-            _private_self_write_check=lambda *a, **k: (True, ""),
-            _write_knowledge_memory=AsyncMock(),
-            _memory_visible_here=lambda *a, **k: True,
-            _try_write_knowledge_memory=AsyncMock(),
-        )
-        handlers = build_search_handlers(env)
-        # 严格隔离模式下群聊不查 self_notes；公开评论区无论是否统一池都不查 self_notes
-        env.config.app.memory.strict_group_privacy = True
-        grp_res = await handlers["handle_memory_search"](
-            {"query": "秘密计划"},
-            ToolContext(stream_id="qq:group:1", platform="qq", chat_type="group", sender_uid="1002", person_id="p_1002", is_owner=False),
-        )
-        assert grp_res["self_memories"] == []
-        env.config.app.memory.strict_group_privacy = False
-        pub_res = await handlers["handle_memory_search"](
-            {"query": "秘密计划"},
-            ToolContext(stream_id="bilibili:comment:1:9:1", platform="bilibili", chat_type="public_thread", sender_uid="1002", person_id="p_1002", is_owner=False),
-        )
-        assert pub_res["self_memories"] == []
-        web_res = await handlers["handle_memory_search"](
-            {"query": "秘密计划"},
-            ToolContext(stream_id="web:main", platform="web", chat_type="web", sender_uid="owner", person_id="OWNER", is_owner=True),
-        )
-        assert len(web_res["self_memories"]) == 1
-    finally:
-        await db.close()
-
-
 def test_intention_snapshot_excludes_private_and_web_when_requested(tmp_path: Path):
     store = IntentionStore(tmp_path)
     store.add(kind="reminder", content="私聊秘密", target_stream_id="qq:private:999")
@@ -339,36 +277,6 @@ async def test_router_usage_record_failure_does_not_retry_paid_call():
     res = await router.complete("consolidator", [{"role": "user", "content": "hi"}])
     assert res.content == "ok"
     assert calls == 1
-
-
-async def test_growth_proposal_reject_blocks_already_approved(tmp_path: Path):
-    from app.brain.growth_proposals import GrowthProposalStore
-
-    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
-    db = Database(tmp_path / "data" / "brain.sqlite")
-    await db.connect()
-    try:
-        cfg = ConfigManager(tmp_path)
-        store = GrowthProposalStore(db, cfg, persons=None)
-        sub = await store.submit_proposal(
-            kind="self_belief",
-            title="t",
-            summary="s",
-            payload={"deltas": [{"section": "identity", "op": "add", "statement": "喜欢听音乐"}]},
-            source="test",
-            current_self_md="",
-            bypass_evidence_gate=True,
-            run_critic=False,
-        )
-        assert sub.get("proposal") is not None
-        pid = sub["proposal"]["proposal_id"]
-        await db.execute("UPDATE growth_proposals SET status = 'approved' WHERE proposal_id = ?", (pid,))
-        rej = await store.reject_proposal(pid, reason="late reject")
-        assert rej["ok"] is False
-        row = await store.get(pid)
-        assert row is not None and row["status"] == "approved"
-    finally:
-        await db.close()
 
 
 async def test_tool_registry_enforces_context_filter_when_requested():

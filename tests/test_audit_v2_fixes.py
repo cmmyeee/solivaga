@@ -12,9 +12,7 @@ from app.brain.focus_images import resolve_focus_images
 from app.brain.hot_session import HotSessionManager
 from app.brain.person_ref import build_person_refs, resolve_person_ref_async
 from app.brain.planner import CognitivePlanner, _dumps_capped_trace
-from app.brain.reflection import SelfReflectionEngine
 from app.brain.self_core import MOOD_LABEL_DECAY_MIN, SelfCore
-from app.brain.self_model import MAX_BELIEFS, SelfModelStore
 from app.brain.bubble_text import sanitize_bubbles
 from app.brain.thread_graph import parse_msg_reference
 from app.config import ConfigManager
@@ -344,88 +342,6 @@ async def test_p1_07_knowledge_dedup_keeps_distinct_models_and_specs_active(tmp_
 
 
 # ---------------------------------------------------------------------------
-# A0-4: 自我连续 (P1-08, P3-03)
-# ---------------------------------------------------------------------------
-
-
-def test_p1_08_and_p3_03_self_model_lossless_upgrade_eviction_scrub_and_budget(tmp_path: Path):
-    vault = MemoryVault(tmp_path / "vault_sm")
-    self_dir = vault.root / "self"
-    self_dir.mkdir(parents=True, exist_ok=True)
-    legacy_active = [
-        {
-            "belief_id": f"sb_{i:08d}",
-            "section": "identity",
-            "statement": f"我是旧信念第{i}条需要被完整保留",
-            "confidence": 0.6 + i * 0.02,
-            "helpful": i,
-            "harmful": 0,
-            "evidence_ids": [],
-            "status": "active",
-            "created_at": 1000 + i,
-            "updated_at": 1000 + i,
-            "origin_scope": "web:main",
-        }
-        for i in range(1, 11)
-    ]
-    legacy_retired = [
-        {
-            "belief_id": f"sr_{i:08d}",
-            "section": "identity",
-            "statement": f"旧退任信念{i}",
-            "confidence": 0.4,
-            "helpful": 0,
-            "harmful": 1,
-            "evidence_ids": [],
-            "status": "retired",
-            "created_at": 500 + i,
-            "updated_at": 500 + i,
-            "origin_scope": "web:main",
-        }
-        for i in range(1, 13)
-    ]
-    raw_state = {
-        "version": 5,
-        "updated_at": 2000,
-        "last_attempt_at": 0,
-        "char_budget": 400,
-        "sections": {"identity": "；".join(b["statement"] for b in legacy_active[:MAX_BELIEFS])},
-        "section_locks": {},
-        "beliefs": [*legacy_active, *legacy_retired],
-        "snapshots": [],
-    }
-    (self_dir / "self_model.json").write_text(json.dumps(raw_state, ensure_ascii=False), encoding="utf-8")
-
-    # (a) 加载 10 条旧 active 不应静默截断，mark_attempt 写盘后仍保持 10 条
-    sm = SelfModelStore(vault)
-    assert sum(1 for b in sm._data["beliefs"] if b.get("status") == "active") == 10
-    sm.mark_attempt()
-    sm2 = SelfModelStore(vault)
-    assert sum(1 for b in sm2._data["beliefs"] if b.get("status") == "active") == 10
-
-    # (b) & (c) 触发 apply_deltas 降额时：先写 pre_cap_backup 快照、新淘汰的条目不丢失、且正文同步清洗
-    res = sm2.apply_deltas(
-        [{"op": "add", "section": "identity", "statement": "这是第十一条新信念用于验证无损降额", "confidence": 0.95}],
-        summary="test_add",
-    )
-    assert res["changed"] is True
-    active_after = [b for b in sm2._data["beliefs"] if b.get("status") == "active"]
-    retired_after = [b for b in sm2._data["beliefs"] if b.get("status") == "retired"]
-    assert len(active_after) == MAX_BELIEFS
-    assert any(s.get("source") == "pre_cap_backup" for s in sm2._data["snapshots"])
-    # 最低分的 sb_00000001 应进入 retired（即使原本已有 12 条旧 retired 也绝不丢），且不再出现在正文渲染中
-    retired_ids = {b["belief_id"] for b in retired_after}
-    assert "sb_00000001" in retired_ids
-    rendered = sm2.render_markdown()
-    assert "我是旧信念第1条需要被完整保留" not in rendered
-
-    # P3-03: 单行无换行超长正文也必须严格遵守 budget
-    sm2._data["sections"]["identity"] = "甲乙丙丁戊己庚辛壬癸" * 40
-    block = sm2.render_prompt_block(max_chars=120)
-    assert len(block) <= 120
-
-
-# ---------------------------------------------------------------------------
 # A0-5: 纠错一致与热窗终态 (P1-03, P2-05)
 # ---------------------------------------------------------------------------
 
@@ -524,46 +440,8 @@ def test_p2_05_hot_session_invalidated_when_exchange_missing():
 
 
 # ---------------------------------------------------------------------------
-# A1: 长期状态 (P2-03, P2-06, P2-01, P2-09)
+# A1: 长期状态 (P2-01)
 # ---------------------------------------------------------------------------
-
-
-async def test_p2_06_busy_group_with_25_pre_messages_still_enters_reflection(tmp_path: Path):
-    db = Database(tmp_path / "refl.sqlite")
-    await db.connect()
-    try:
-        sid = "qq:group:busy"
-        trace_ts = int(time.time() * 1000) - 60_000
-        await db.execute(
-            """INSERT INTO thought_traces (trace_id, stream_id, trigger_type, decision, planner_out, expressor_out, created_at)
-               VALUES ('tr_busy', ?, 'at_mention', 'spoke', '{"reply":["哈哈"]}', '["哈哈"]', ?)""",
-            (sid, trace_ts),
-        )
-        for i in range(25):
-            await db.execute(
-                """INSERT INTO raw_messages (msg_id, stream_id, sender_name, person_id, is_self, content_text, created_at)
-                   VALUES (?, ?, '刷屏友', 'p_1', 0, ?, ?)""",
-                (f"ob_pre_{i}", sid, f"发前刷屏第{i}条", trace_ts - 60_000 + i * 1000),
-            )
-        await db.execute(
-            """INSERT INTO raw_messages (msg_id, stream_id, sender_name, person_id, is_self, content_text, created_at)
-               VALUES ('ob_post_1', ?, '真人回复', 'p_2', 0, '确实挺有意思', ?)""",
-            (sid, trace_ts + 5000),
-        )
-
-        eng = SelfReflectionEngine(
-            db=db,
-            config=ConfigManager(tmp_path),
-            router=SimpleNamespace(),
-            tools=ToolRegistry(),
-            streams=SimpleNamespace(),
-            planner=SimpleNamespace(),
-        )
-        turns = await eng._recent_review_turns(limit=4)
-        assert len(turns) == 1
-        assert any(m["msg_id"] == "ob_post_1" for m in turns[0]["messages"])
-    finally:
-        await db.close()
 
 
 async def test_p2_01_mood_label_decays_despite_repeated_empty_delta_turns(tmp_path: Path):
@@ -591,54 +469,6 @@ async def test_p2_01_mood_label_decays_despite_repeated_empty_delta_turns(tmp_pa
         assert sc.state.mood_label != "气死了"
     finally:
         await db.close()
-
-
-async def test_p2_09_autonomy_proactive_blocks_self_note_while_self_evolve_allows(tmp_path: Path):
-    rt = SoulFlowRuntime(tmp_path / "rt_p2_09")
-    await rt.start()
-    try:
-        ctx_browse = ToolContext(
-            stream_id="autonomy:self",
-            platform="web",
-            chat_type="web",
-            sender_uid="SELF",
-            person_id="SELF",
-            is_owner=True,
-            trigger_type="proactive",
-        )
-        blocked = await rt.tools.execute(
-            "remember",
-            {"pool": "self_note", "content": "我觉得我以后要多发长篇科普", "reason": "逛网感想"},
-            ctx_browse,
-            enforce_context_filter=False,
-        )
-        assert blocked["ok"] is False
-        assert "knowledge" in str(blocked.get("error") or "")
-
-        ctx_evolve = ToolContext(
-            stream_id="autonomy:self",
-            platform="web",
-            chat_type="web",
-            sender_uid="SELF",
-            person_id="SELF",
-            is_owner=True,
-            trigger_type="self_evolve",
-        )
-        allowed = await rt.tools.execute(
-            "remember",
-            {
-                "pool": "self_note",
-                "content": "复盘发现太长回复容易冷场",
-                "trigger": "群友两次没接长回复",
-                "evidence_msg_ids": ["ob_1"],
-                "reason": "证据复盘结论",
-            },
-            ctx_evolve,
-            enforce_context_filter=False,
-        )
-        assert allowed["ok"] is True
-    finally:
-        await rt.stop()
 
 
 # ---------------------------------------------------------------------------

@@ -5,14 +5,12 @@ from datetime import datetime
 from typing import Any
 
 from app.memory.recall import RecallBundle
-from app.memory.scopes import scope_is_private
 from app.schemas import SelfState
 
 from .prompt_types import PromptRuntimeEnv
 from .prompt_static import (
     render_self_existence_block,
     render_voice_anchors,
-    render_voice_style_block,
     self_days_online_hint,
 )
 from .prompt_overrides import DEFAULT_AUTONOMY_SYSTEM, safe_render
@@ -111,18 +109,6 @@ def build_autonomy_messages(
     config = env.config
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
 
-    _auto_priv_policy = str(getattr(config.app.memory, "private_self_policy", "abstracted") or "abstracted")
-    _auto_has_group = any(str(s.get("chat_type") or "") == "group" for s in (candidate_streams or []))
-    sn_lines = [
-        f"- {n['narrative']}"
-        for n in getattr(recall, "self_notes", [])
-        if str(n.get("source_stream") or "") != "dsh_evolution"
-        and not (
-            _auto_has_group
-            and _auto_priv_policy == "isolated"
-            and scope_is_private(str(n.get("origin_scope") or ""))
-        )
-    ]
     hot_lines = _render_v2_today_memories(getattr(recall, "memories", None) or [])
     stream_lines = [
         f"- {s['stream_id']} ({s.get('chat_name') or s['stream_id']} | {s.get('chat_type')} | 上次发言:{s.get('last_spoke_rel') or '无'})"
@@ -146,26 +132,9 @@ def build_autonomy_messages(
     # 这里能把它替换成空，避免旧占位符原样漏进提示词。
     auto_body = safe_render(auto_tpl, quiet_rule=quiet_rule, dsh_rule="")
     self_existence_block = render_self_existence_block(config, env.self_timeline)
-    living_self_md = ""
-    if env.self_model is not None and hasattr(env.self_model, "render_prompt_block"):
-        try:
-            living_self_md = str(env.self_model.render_prompt_block() or "").strip()
-        except Exception:
-            living_self_md = ""
-    if living_self_md:
-        read_core = getattr(config, "read_core_persona_text", None)
-        core_only = read_core() if callable(read_core) else config.read_persona_text()
-        auto_identity = (
-            f"{core_only}\n\n"
-            f"【活体自我模型（SELF.md · 经睡眠期证据整合持续演化）】\n{living_self_md}"
-        )
-    else:
-        persona_text = config.read_persona_text()
-        auto_identity = persona_text
+    auto_identity = config.read_persona_text()
     voice_anchors = render_voice_anchors(config)
-    voice_block = render_voice_style_block(config)
-    auto_style_tail = "\n\n".join(p for p in (voice_anchors, voice_block) if p)
-    auto_rules_block = f"{auto_body}\n\n{auto_style_tail}" if auto_style_tail else auto_body
+    auto_rules_block = f"{auto_body}\n\n{voice_anchors}" if voice_anchors else auto_body
     system_content = f"{auto_identity}\n\n{self_existence_block}\n\n---\n{auto_rules_block}"
 
     parts = [f"【状态】{now_str}{self_days_online_hint(config, env.self_timeline)} | 心情:{self_state.mood_label} | 聚焦:{mode_hint}"]
@@ -181,11 +150,8 @@ def build_autonomy_messages(
     if intentions_snapshot and intentions_snapshot.strip() != "（暂无未完成念头）":
         parts.append(
             f"【小念头】\n{intentions_snapshot}\n"
-            "（可用 intention_manage 的 action=complete/abandon 闭环；"
-            "evolution_idea 仅作备忘参考，不自动生成成长提案。）"
+            "（可用 intention_manage 的 action=complete/abandon 闭环）"
         )
-    if sn_lines:
-        parts.append("【近期自我心得】\n" + "\n".join(sn_lines[:3]))
     if hot_lines:
         parts.append("【今天记得】\n" + "\n".join(hot_lines[:3]))
     pro_dedup = [str(x).strip()[:64] for x in (recent_proactive_lines or []) if str(x).strip()]

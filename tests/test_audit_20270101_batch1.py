@@ -128,37 +128,10 @@ async def test_p1_03_and_p2_14_self_ops_intention_and_plugin_send_invalidate_hot
         hot._sessions[sid] = HotSessionState(stream_id=sid, chat_type="web", system_hash="h", messages=[{"role": "system", "content": "sys"}])
         ctx = ToolContext(stream_id=sid, platform="web", chat_type="web", sender_uid="owner", person_id="owner", is_owner=True)
 
-        res_add = await rt.tools.execute("self_note_add", {"action": "add", "narrative": "新的一条自我备忘测试内容", "trigger": "用户聊起新话题"}, ctx)
-        assert res_add["ok"] is True and (sid, "self_note_add") in reasons
-        nid = res_add["note_id"]
-
-        hot._sessions[sid] = HotSessionState(stream_id=sid, chat_type="web", system_hash="h", messages=[{"role": "system", "content": "sys"}])
-        other_sid = "qq:group:888"
-        hot._sessions[other_sid] = HotSessionState(
-            stream_id=other_sid,
-            chat_type="group",
-            system_hash="h",
-            messages=[{"role": "system", "content": "sys"}],
-            injected_memory_ids={f"self:{nid}"},
-        )
-        res_upd = await rt.tools.execute("self_note_add", {"action": "update", "note_id": nid, "narrative": "更新后的自我备忘测试内容"}, ctx)
-        assert res_upd["ok"] is True and (sid, "self_note_update") in reasons and (other_sid, "self_note_update") in reasons
-
-        hot._sessions[sid] = HotSessionState(stream_id=sid, chat_type="web", system_hash="h", messages=[{"role": "system", "content": "sys"}])
-        hot._sessions[other_sid] = HotSessionState(
-            stream_id=other_sid,
-            chat_type="group",
-            system_hash="h",
-            messages=[{"role": "system", "content": "sys"}],
-            injected_memory_ids={f"self:{nid}"},
-        )
-        res_del = await rt.tools.execute("self_note_add", {"action": "delete", "note_id": nid}, ctx)
-        assert res_del["ok"] is True and (sid, "self_note_delete") in reasons and (other_sid, "self_note_delete") in reasons
-
-        hot._sessions[sid] = HotSessionState(stream_id=sid, chat_type="web", system_hash="h", messages=[{"role": "system", "content": "sys"}])
         res_int = await rt.tools.execute("remember", {"pool": "intention", "content": "记得回一下那个问题", "reason": "后续跟进事项"}, ctx)
         assert res_int["ok"] is True and (sid, "intention_add") in reasons
 
+        hot._sessions[sid] = HotSessionState(stream_id=sid, chat_type="web", system_hash="h", messages=[{"role": "system", "content": "sys"}])
         async def fake_handler(stream_id: str, text: str, reply_to_msg_id: str = "") -> DeliveryReceipt:
             return DeliveryReceipt(ok=True, message_id="plug_1")
 

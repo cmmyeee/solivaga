@@ -280,7 +280,6 @@ class TurnContextMixin:
             focus_is_adjacent=focus_is_adjacent,
             trace_id=trace_id,
             injected_memory_ids=list(recall_bundle.recalled_refs),
-            injected_self_note_ids=[str(n.get("note_id") or "") for n in recall_bundle.self_notes],
         )
         return compacted_diaries, recent, other_streams, ctx, recall_bundle, query_text
 
@@ -536,7 +535,6 @@ class TurnContextMixin:
                 recall_bundle = await self.recall.gather(**recall_meta["full_recall_kwargs"])
                 recall_meta["is_hot_delta_recall"] = False
                 ctx.injected_memory_ids = list(recall_bundle.recalled_refs)
-                ctx.injected_self_note_ids = [str(n.get("note_id") or "") for n in recall_bundle.self_notes]
 
         def _refresh_memewiki_hint(skip: set[str] | None) -> None:
             nonlocal memewiki_hint
@@ -563,16 +561,6 @@ class TurnContextMixin:
             planner_focus_out.clear()
             planner_mem_out.clear()
             hot_meta_out.clear()
-            skill_index = ""
-            if self.skill_store is not None:
-                try:
-                    max_sk = int(getattr(getattr(self.config.app, "growth", None), "skill_max_index_items", 20) or 20)
-                    skill_index = self.skill_store.render_index_block(
-                        trust_tier=turn_tier,
-                        max_items=max_sk,
-                    )
-                except Exception as exc:
-                    self._log("debug", f"技能索引生成跳过：{type(exc).__name__}: {exc}")
             prompt_input = TurnPromptInput.from_kwargs(
                 self_state=self.self_core.effective_state(),
                 stream=stream,
@@ -626,7 +614,6 @@ class TurnContextMixin:
                 ),
                 include_meme_palette=(True if ch_caps is None else bool(ch_caps.supports_meme)),
                 thread_context=thread_context or None,
-                skill_index=skill_index,
             )
             return self.prompt_builder.build_planner_messages_from_input(prompt_input)
 

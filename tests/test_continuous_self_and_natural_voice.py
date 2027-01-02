@@ -415,23 +415,20 @@ async def test_9_chat_history_read_compact_and_autonomy_traces(tmp_path: Path):
 
 def test_10_voice_style_and_anchors_active_with_self_md_and_byte_identical(tmp_path: Path):
     cfg = ConfigManager(tmp_path)
-    cfg.voice_style_extension_fn = lambda: "平时讲话干脆，不绕弯子。"
-    self_model = SimpleNamespace(render_prompt_block=lambda: "- 最近喜欢看悬疑短片。")
 
-    full, sys_hash = build_planner_system_prompt(cfg, self_model=self_model)
-    assert "<self_model>" in full
+    full, sys_hash = build_planner_system_prompt(cfg)
+    assert "<self_model>" not in full
     assert DEFAULT_VOICE_ANCHORS in full
-    assert "平时讲话干脆，不绕弯子。" in full
-    assert full.index(DEFAULT_VOICE_ANCHORS) < full.index("平时讲话干脆，不绕弯子。") < full.index("</speaking_style>")
+    assert full.index(DEFAULT_VOICE_ANCHORS) < full.index("</speaking_style>")
 
-    inspected = inspect_assembled_system_prompts(cfg, self_model=self_model)
+    inspected = inspect_assembled_system_prompts(cfg)
     planner = next(a for a in inspected["assemblies"] if a["id"] == "planner_chat")
     assert planner["full_text"] == full
     assert planner["system_hash"] == sys_hash
     segs = {s["id"]: s for s in planner["segments"]}
-    assert segs["voice_style"]["active"] is True
     assert segs["voice_anchors"]["active"] is True
-    assert segs["voice_style"]["xml_section"] == "<speaking_style>"
+    assert "self_model" not in segs
+    assert "voice_style" not in segs
 
 
 def test_11_meme_palette_suppresses_duplicate_sticker_hint(tmp_path: Path):

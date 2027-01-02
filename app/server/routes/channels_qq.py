@@ -399,7 +399,9 @@ def register_channels_qq_routes(ctx: RouterContext) -> None:
     @app.post("/api/autonomy/trigger")
     async def autonomy_trigger(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         body = payload or {}
-        mode = str(body.get("mode") or "auto")
+        mode = str(body.get("mode") or "auto").strip()
+        if mode not in {"auto", "explore", "proactive", "incubate"}:
+            raise HTTPException(status_code=400, detail=f"不支持的自主模式: {mode}")
         res = await runtime.heartflow.run_autonomy_tick_once(force=True, mode=mode)
         return {"ok": True, "result": res}
 

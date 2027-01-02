@@ -7,7 +7,7 @@ from .memory_persons import register_memory_persons_routes
 from .brain_config import register_brain_config_routes
 from .plugins_media import register_plugins_routes, register_media_routes
 from .channels_qq import register_channels_qq_routes, register_channels_hub_routes
-from .growth_skills_mcp import register_growth_skills_mcp_routes
+from .mcp_routes import register_mcp_routes
 
 
 def register_all_routes(ctx: RouterContext) -> None:
@@ -20,4 +20,4 @@ def register_all_routes(ctx: RouterContext) -> None:
     register_channels_qq_routes(ctx)
     register_media_routes(ctx)
     register_channels_hub_routes(ctx)
-    register_growth_skills_mcp_routes(ctx)
+    register_mcp_routes(ctx)

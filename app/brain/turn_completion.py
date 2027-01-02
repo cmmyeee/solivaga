@@ -22,13 +22,6 @@ class TurnCompletionMixin:
         _commit_hot_turn = commit_hot_turn
         _apply_mood_now = apply_mood_now
         _invalidate_hot_on_abort = invalidate_hot_on_abort
-        injected_note_ids = {str(n.get("note_id") or "") for n in recall_bundle.self_notes}
-        used_note_ids = [x for x in decision.used_self_note_ids if x in injected_note_ids]
-        if used_note_ids and self.recall.self_notes is not None:
-            try:
-                await self.recall.self_notes.record_use(used_note_ids)
-            except Exception as exc:
-                self._log("debug", f"self_note 使用回执失败：{type(exc).__name__}")
         # 回执分两列：recalled_refs 是"实际渲染给模型看了哪些"，used_refs 是"真用了哪些"。
         # V2 下若召回记忆全部因「已在近期对话窗口中」被跳过，不再误记成已注入，避免统计虚高。
         if "ids" in planner_mem_out:
@@ -39,11 +32,7 @@ class TurnCompletionMixin:
             injected_ids = []
         else:
             injected_ids = list(dict.fromkeys(recall_bundle.recalled_refs))
-        used_ids = list(
-            dict.fromkeys(
-                [*decision.used_memory_ids, *[f"self:{x}" for x in used_note_ids]]
-            )
-        )
+        used_ids = list(dict.fromkeys(decision.used_memory_ids))
         recalled_ids = injected_ids
         used_refs = used_ids
 

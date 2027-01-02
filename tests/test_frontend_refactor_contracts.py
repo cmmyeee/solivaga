@@ -49,15 +49,15 @@ ROUTE_CASES = [
     (("memory", "identity"), ["persona", "identity"]),
     (("persona", ""), ["persona", "identity"]),
     (("personas", ""), ["persona", "identity"]),
-    (("memory", "self_model"), ["persona", "self_model"]),
+    (("memory", "self_model"), ["memory", "units"]),
     (("memory", "voice"), ["persona", "voice"]),
-    (("memory", "self_notes"), ["persona", "self_notes"]),
+    (("memory", "self_notes"), ["memory", "units"]),
     (("memory", "units"), ["memory", "units"]),
     (("memory", ""), ["memory", "units"]),
     (("memory", "persons"), ["memory", "persons"]),
     (("memory", "diaries"), ["memory", "diaries"]),
     (("memory", "routes"), ["memory", "routes"]),
-    (("memory", "growth"), ["memory", "growth"]),
+    (("memory", "growth"), ["memory", "units"]),
     (("brain", "prompts"), ["brain", "prompts"]),
     (("prompts", ""), ["brain", "prompts"]),
     (("prompts", "studio"), ["brain", "prompts"]),
@@ -86,10 +86,8 @@ def test_prompt_static_nav_targets_all_resolve_to_real_pages():
     targets = sorted(set(re.findall(r'nav_target="([^"]+)"', src)))
     assert targets, "prompt_static.py should expose nav_target for assembled segments"
     expected = {
-        "memory:identity": ["persona", "identity"],
-        "memory:voice": ["persona", "voice"],
-        "memory:self_model": ["persona", "self_model"],
-        "channels:media": ["extensions", "memes"],
+        "persona:identity": ["persona", "identity"],
+        "extensions:memes": ["extensions", "memes"],
     }
     cases = [t.split(":", 1) if ":" in t else [t, ""] for t in targets]
     results = _state_eval(f"(() => {{ const cases = {json.dumps(cases)}; return cases.map(([p, s]) => m.resolveRoute(p, s)); }})()")
@@ -110,7 +108,8 @@ def test_workspace_subtabs_flat_two_level_navigation():
             assert not isinstance(it[1], (list, dict)), f"{page}: 不允许再嵌套 children"
     assert tabs["home"] == [] and tabs["chat"] == []
     assert [t[0] for t in tabs["channels"]] == ["hub", "qq", "bilibili"]
-    assert [t[0] for t in tabs["persona"]] == ["identity", "self_model", "voice", "self_notes"]
+    assert [t[0] for t in tabs["persona"]] == ["identity", "voice"]
+    assert [t[0] for t in tabs["memory"]] == ["units", "persons", "diaries", "routes"]
     assert [t[0] for t in tabs["extensions"]] == ["plugins", "network", "memes", "mcp"]
     assert [t[0] for t in tabs["debug"]] == ["flow", "live", "traces", "raw"]
 
@@ -189,16 +188,13 @@ def test_home_is_observability_workbench():
 
 def test_persona_owns_self_notes_and_memory_no_longer_proxies_persona():
     persona_js = (WEB / "js" / "pages" / "persona.js").read_text(encoding="utf-8")
-    assert "/api/memory/self_notes" in persona_js
-    assert "renderSelfNotes" in persona_js
+    assert "/api/memory/self_notes" not in persona_js
+    assert "/api/self_model" not in persona_js
+    assert "/api/config/persona" in persona_js
     memory_js = (WEB / "js" / "pages" / "memory.js").read_text(encoding="utf-8")
     assert "renderPersona" not in memory_js
+    assert "renderGrowthAndSkills" not in memory_js
     assert "/api/memory/self_notes" not in memory_js
-    assert "state.memTab === \"growth\"" in memory_js
-    # 进入 growth 直接转交 growth_skills，不白拉 vector_status
-    growth_guard = memory_js.split("state.memTab === \"growth\"", 1)[1][:200]
-    assert "renderGrowthAndSkills" in growth_guard
-    assert growth_guard.index("renderGrowthAndSkills") < growth_guard.find("vector_status") if "vector_status" in growth_guard else True
 
 
 def test_desktop_and_branding_dom_contract_preserved():
@@ -220,7 +216,7 @@ def test_desktop_and_branding_dom_contract_preserved():
 
 
 def test_refresh_globals_replaced_by_ui_bus():
-    for rel in ("app.js", "js/pages/chat.js", "js/pages/growth_skills.js", "js/pages/prompts.js", "js/pages/home.js"):
+    for rel in ("app.js", "js/pages/chat.js", "js/pages/prompts.js", "js/pages/home.js"):
         text = (WEB / rel).read_text(encoding="utf-8")
         assert "__sfRefresh" not in text, f"{rel} 仍依赖全局刷新钩子（应改用 uiBus）"
     app_js = (WEB / "app.js").read_text(encoding="utf-8")
@@ -231,11 +227,11 @@ def test_refresh_globals_replaced_by_ui_bus():
 def test_ext_panel_and_flow_viewer_are_single_source_of_truth():
     prompts_js = (WEB / "js" / "pages" / "prompts.js").read_text(encoding="utf-8")
     assert "function renderFlowStepCard" not in prompts_js, "flow_viewer.js 应为唯一实现"
-    assert "from \"../flow_viewer.js?v=173\"" in prompts_js
+    assert "from \"../flow_viewer.js?v=174\"" in prompts_js
     home_js = (WEB / "js" / "pages" / "home.js").read_text(encoding="utf-8")
-    assert "from \"../flow_viewer.js?v=173\"" in home_js
+    assert "from \"../flow_viewer.js?v=174\"" in home_js
     hub_js = (WEB / "js" / "pages" / "channels_hub.js").read_text(encoding="utf-8")
-    assert "from \"../ext_panel.js?v=173\"" in hub_js
+    assert "from \"../ext_panel.js?v=174\"" in hub_js
     assert "from \"./plugins.js" not in hub_js
 
 

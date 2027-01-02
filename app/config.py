@@ -120,7 +120,6 @@ class MemoryConfig(BaseModel):
     embedding_api_model: str = ""
     embedding_idle_unload_sec: int = 600
     embedding_threads: int = 2
-    max_active_self_notes: int = 6
     context_window_tokens: int = 1_000_000
     context_budget_tokens: int = 120_000
     compression_trigger_percent: int = 80
@@ -152,17 +151,6 @@ class MemoryConfig(BaseModel):
     rank_w_recency: float = 0.10
     # 同一题材（共享实体）最多注入几条，防止同题材新闻占满预算
     recall_topic_cap: int = 2
-    # 私域素材能否沉淀进全局自我层（SELF.md / 自我笔记）——"隐私 vs 人格完整"的唯一开关：
-    #   isolated   = 完全隔离：私聊/陌生人窗口不写自我层，只在当轮表达层生效（最安全，但自我只从群聊/独处长大）
-    #   abstracted = 脱敏后可用（默认）：必须过结构化过滤，只留第一人称、无引文、不点名的"我学到了什么"
-    #   open       = 放行：私域素材直接写入（硬红线仍拦），适合主人自己私聊也不介意外泄的场景
-    private_self_policy: str = "abstracted"
-
-    @field_validator("private_self_policy", mode="before")
-    @classmethod
-    def _normalize_private_self_policy(cls, v: Any) -> str:
-        s = str(v or "abstracted").strip().lower()
-        return s if s in ("isolated", "abstracted", "open") else "abstracted"
 
     @field_validator("engine", mode="before")
     @classmethod
@@ -444,10 +432,6 @@ class AutonomyConfig(BaseModel):
     max_unreplied_proactive: int = 2
     # 自主探索 / 离线反刍 / 主动冒泡思考强度：留空 = 跟随主脑模型配置默认，或显式 none / low / high / max
     explore_reasoning_effort: str = ""
-    # 睡眠期 SELF.md 定时整合（支持按间隔小时或每天固定时刻 HH:MM）
-    sleep_consolidate_enabled: bool = True
-    # 睡眠期自我整合思考强度（"" 跟随模型默认，或 none / low / high / max）
-    sleep_reasoning_effort: str = "high"
 
     @field_validator("explore_prob", "proactive_chat_prob", mode="before")
     @classmethod
@@ -462,44 +446,6 @@ class AutonomyConfig(BaseModel):
     def _norm_explore_effort(cls, v: Any) -> str:
         s = str(v or "").strip().lower()
         return s if s in ("", "none", "low", "high", "max") else ""
-
-    @field_validator("sleep_reasoning_effort", mode="before")
-    @classmethod
-    def _norm_sleep_effort(cls, v: Any) -> str:
-        s = str(v or "").strip().lower()
-        return s if s in ("", "none", "low", "high", "max") else "high"
-    sleep_consolidate_mode: str = "interval"  # interval | daily_time
-    sleep_consolidate_interval_hours: float = 6.0
-    sleep_consolidate_time: str = "03:30"
-
-    @field_validator("sleep_consolidate_mode", mode="before")
-    @classmethod
-    def _norm_sleep_mode(cls, v: Any) -> str:
-        s = str(v or "interval").strip().lower()
-        return "daily_time" if s == "daily_time" else "interval"
-
-    @field_validator("sleep_consolidate_interval_hours", mode="before")
-    @classmethod
-    def _norm_sleep_hours(cls, v: Any) -> float:
-        try:
-            f = float(v)
-        except Exception:
-            f = 6.0
-        return round(max(0.5, min(168.0, f)), 2)
-
-    @field_validator("sleep_consolidate_time", mode="before")
-    @classmethod
-    def _norm_sleep_time(cls, v: Any) -> str:
-        import re as _re
-
-        s = str(v or "03:30").strip()
-        m = _re.fullmatch(r"(\d{1,2}):(\d{2})", s)
-        if not m:
-            return "03:30"
-        hh, mm = int(m.group(1)), int(m.group(2))
-        if 0 <= hh <= 23 and 0 <= mm <= 59:
-            return f"{hh:02d}:{mm:02d}"
-        return "03:30"
 
 
 class NapukettoConfig(BaseModel):
@@ -561,23 +507,6 @@ class ChannelsConfig(BaseModel):
     bilibili: BilibiliChannelConfig = Field(default_factory=BilibiliChannelConfig)
 
 
-class GrowthConfig(BaseModel):
-    """受控自我成长（PR 提案箱）与 SKILL.md 程序性软技能配置。"""
-
-    # True（默认）：模型永远无权直接覆写生效态 SELF.md 或 SKILL.md，必须走提案箱由主人批准
-    proposal_review_required: bool = True
-    # 多日多证据硬门槛：至少引用 N 条真实 raw_messages，且跨越至少 M 个不同日期（单次偶发永不触发）
-    min_evidence_count: int = 3
-    min_distinct_days: int = 2
-    # 对抗式 Critic 二次审稿（专门挑过度归纳、AI 临床腔、性格冲突）
-    critic_enabled: bool = True
-    # 按需加载的 SKILL.md 软技能库
-    skills_enabled: bool = True
-    skill_max_index_items: int = 20
-    # 技能试用期负面纠偏告警阈值（correction_count >= 阈值且大于 helpful_count 时建议归档）
-    skill_auto_demote_corrections: int = 3
-
-
 class MCPServerConfig(BaseModel):
     """单个外部 MCP Server 连接配置（支持本地 stdio 子进程或远端 Streamable HTTP）。"""
 
@@ -619,7 +548,6 @@ class AppConfig(BaseModel):
     guard: GuardConfig = Field(default_factory=GuardConfig)
     onebot: OneBotConfig = Field(default_factory=OneBotConfig)
     channels: ChannelsConfig = Field(default_factory=ChannelsConfig)
-    growth: GrowthConfig = Field(default_factory=GrowthConfig)
     mcp: MCPConfig = Field(default_factory=MCPConfig)
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
 
@@ -837,8 +765,6 @@ class ConfigManager:
         self.prompts_path = self.config_dir / "prompts.yaml"
         self.app: AppConfig = AppConfig()
         self.models: ModelsConfig = ModelsConfig()
-        self.persona_extension_fn: Any = None
-        self.voice_style_extension_fn: Any = None
         self.on_change = on_change
         self._prompts_store: Any = None
         self.reload()
@@ -960,28 +886,7 @@ class ConfigManager:
         return path.read_text(encoding="utf-8").strip()
 
     def read_persona_text(self) -> str:
-        core = self.read_core_persona_text()
-        if callable(self.persona_extension_fn):
-            try:
-                ext = str(self.persona_extension_fn() or "").strip()
-                if ext:
-                    return (
-                        f"{core}\n\n"
-                        f"【自主演化人格枝干（以下为你在互动中自发养成的性格细节，若与上方主干冲突一律以主干为准）】\n"
-                        f"{ext}"
-                    )
-            except Exception:
-                pass
-        return core
-
-    def read_voice_style_text(self) -> str:
-        """读取主脑直用的口吻、语感范例与戒断口癖演化层。"""
-        if callable(self.voice_style_extension_fn):
-            try:
-                return str(self.voice_style_extension_fn() or "").strip()
-            except Exception:
-                return ""
-        return ""
+        return self.read_core_persona_text()
 
     def write_persona_text(self, content: str) -> None:
         path = self.resolve_persona_path()

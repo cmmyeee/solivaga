@@ -39,7 +39,7 @@ from .global_glance import build_global_recent_notes
 from .quote_resolver import _fallback_resolve_quotes, extend_quote_map_with_nested
 from .hot_session import HotSessionManager
 from .autonomy_runner import AutonomyRunnerMixin
-from .autonomy_runner import autonomy_backoff_factor, autonomy_zero_token_reason, is_sleep_consolidate_due  # noqa: F401
+from .autonomy_runner import autonomy_backoff_factor, autonomy_zero_token_reason  # noqa: F401
 from .turn_ingress import TurnIngressMixin
 from .turn_context import TurnContextMixin, planner_effective_vision
 from .turn_completion import TurnCompletionMixin
@@ -48,7 +48,6 @@ from .planner import CognitivePlanner
 from .prompt_builder import PromptBuilder
 from .prompt_types import TurnPromptInput
 from .self_core import SelfCore
-from .reflection import SelfReflectionEngine
 from .thread_graph import extract_quote_ids
 from app.llm.router import llm_flow_scope
 
@@ -101,12 +100,7 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
         broadcast: BroadcastFn | None = None,
         recent_mentions: dict[str, float] | None = None,
         image_cache: Any = None,
-        self_model: Any = None,
-        self_notes: Any = None,
-        persona_store: Any = None,
         channel_manager: Any = None,
-        proposal_store: Any = None,
-        skill_store: Any = None,
         on_log: Callable[[str, str, str], None] | None = None,
         on_memories_written: Callable[[], None] | None = None,
     ) -> None:
@@ -124,37 +118,18 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
         self.meme_handlers = meme_handlers or {}
         self.react_handlers = react_handlers or {}
         self.channel_manager = channel_manager
-        self.proposal_store = proposal_store
-        self.skill_store = skill_store
         self.meme_vault = meme_vault
         self.memewiki = memewiki
         self.intentions = intentions
         self.compaction = compaction
-        planner_router = getattr(planner, "router", None)
         self.broadcast = broadcast
         self.recent_mentions = recent_mentions if recent_mentions is not None else {}
         self.image_cache = image_cache
-        self.self_model = self_model
         self.on_log = on_log
         self.on_memories_written = on_memories_written
-        self.reflection = SelfReflectionEngine(
-            streams=streams,
-            db=getattr(streams, "db", None),
-            router=planner_router,
-            planner=planner,
-            tools=getattr(planner, "tools", None),
-            self_model=self_model,
-            self_notes_store=self_notes,
-            persona_store=persona_store,
-            proposal_store=proposal_store,
-            config=config,
-            on_log=on_log,
-        )
 
         self._state_lock = asyncio.Lock()
         self._autonomy_lock = asyncio.Lock()
-        # 睡眠整合专用锁：定时循环与 WebUI 手动触发共用，避免两路并发写 SELF.md。
-        self._sleep_lock = asyncio.Lock()
         self._stream_turn_locks: dict[str, asyncio.Lock] = {}
         self._stream_send_locks: dict[str, asyncio.Lock] = {}
         self._stream_compaction_locks: dict[str, asyncio.Lock] = {}
@@ -372,7 +347,6 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
         await self.self_core.load()
         self._consolidate_task = asyncio.create_task(self._consolidate_loop())
         self._autonomy_task = asyncio.create_task(self._autonomy_loop())
-        self._sleep_task = asyncio.create_task(self._sleep_consolidate_loop())
 
     async def stop(self) -> None:
         self._running = False
@@ -393,7 +367,7 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
         if compaction_pending:
             await asyncio.gather(*compaction_pending, return_exceptions=True)
         self._compaction_tasks.clear()
-        for t in (self._consolidate_task, self._autonomy_task, getattr(self, "_sleep_task", None)):
+        for t in (self._consolidate_task, self._autonomy_task):
             if t and not t.done():
                 t.cancel()
                 try:
@@ -721,16 +695,7 @@ class HeartFlowEngine(AutonomyRunnerMixin, TurnIngressMixin, TurnContextMixin, T
                     sensor_summary=sensor_summary, thread_context=thread_context, outbound_meta=outbound_meta,
                     turn_t0=turn_t0, is_direct=is_direct, is_public_thread=is_public_thread, must_reply=must_reply,
                     recent=recent, ctx=ctx, decision=decision, planner_raw=planner_raw,
-                    recalled_ids=ctx.injected_memory_ids, used_refs=list(
-                        dict.fromkeys([
-                            *decision.used_memory_ids,
-                            *[
-                                f"self:{x}"
-                                for x in (decision.used_self_note_ids or ())
-                                if x in (ctx.injected_self_note_ids or ())
-                            ],
-                        ])
-                    ),
+                    recalled_ids=ctx.injected_memory_ids, used_refs=list(dict.fromkeys(decision.used_memory_ids)),
                     use_hot_session=use_hot_session, planner_focus_ids=planner_focus_ids, quote_map=quote_map,
                     bot_person_ids=bot_person_ids, commit_hot_turn=_commit_hot_turn,
                     apply_mood_now=_apply_mood_now, invalidate_hot_on_abort=_invalidate_hot_on_abort,

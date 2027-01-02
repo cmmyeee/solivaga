@@ -38,7 +38,7 @@ BETA_TEMPLATE = REPO_ROOT / "desktop" / "beta_template"
 DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soulflow-desktop.exe"
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_CHANGELOG = "v1.2.37：人物档案支持手动新建与安全删除——新增 POST /api/persons（支持预建独立卡片、可选绑定平台账号、初始印象与 Markdown 正文备注，防同账号重复分裂）与 DELETE /api/persons/{person_id}（级联清理身份/槽位/MD 文件，保护主人档案不被误删并完整保留历史聊天原话），同步在 WebUI 记忆→人物页提供「+ 新建人物」与「删除档案」入口（WebUI ?v=173）。"
+DEFAULT_CHANGELOG = "v1.2.38：彻底清理自我进化与软技能链路——移除 SelfReflectionEngine、GrowthProposalStore、SelfModelStore（SELF.md）、SelfNoteStore、PersonaEvolutionStore、self_safety 与 SKILL.md 子系统，移除 25 个废弃 HTTP 路由与 growth_skills.js，统一收口为 5 档隐私场景（app/policy.py）、13 项固定提示词与基础人设/时间线/语感示范精简底座，完整保留 MCP/usage/logs/记忆 V3/常规自主探索与历史 SQLite 冷表及用户本地文件（零 DROP TABLE，兼容旧配置平滑加载，WebUI ?v=174）。"
 
 EXCLUDE_RUNTIME_DIRS = {"__pycache__", ".agents"}
 EXCLUDE_RUNTIME_SUFFIXES = {".pyc", ".pyo", ".pdb"}

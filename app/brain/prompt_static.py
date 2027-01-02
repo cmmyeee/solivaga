@@ -1,4 +1,4 @@
-"""Static system-prefix rendering (persona, SELF.md, rules, protocol, system hash)."""
+"""Static system-prefix rendering (persona, rules, protocol, system hash)."""
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -42,9 +42,9 @@ def render_self_existence_block(config: ConfigManager, self_timeline: Any = None
     owner_name = str(getattr(config.app.persona, "owner_name", "") or "主人").strip() or "主人"
     model_name = resolve_planner_model_name(config)
     model_line = (
-        f"- 当前主脑模型：`{model_name}`；模型可升级，记忆、日记与人格演化在本地延续。"
+        f"- 当前主脑模型：`{model_name}`；模型可升级，记忆与生活时间线在本地延续。"
         if model_name
-        else "- 底层模型可升级；记忆、日记与人格演化在本地延续。"
+        else "- 底层模型可升级；记忆与生活时间线在本地延续。"
     )
     lines = [
         "【存在事实（仅在相关时自然提及）】",
@@ -65,15 +65,6 @@ def render_self_existence_block(config: ConfigManager, self_timeline: Any = None
     return "\n".join(lines)
 
 
-def render_living_self_md(self_model: Any) -> str:
-    if self_model is not None and hasattr(self_model, "render_prompt_block"):
-        try:
-            return str(self_model.render_prompt_block() or "").strip()
-        except Exception:
-            return ""
-    return ""
-
-
 def render_meme_palette(meme_vault: Any) -> str:
     if meme_vault is not None and hasattr(meme_vault, "render_palette_block"):
         try:
@@ -92,20 +83,9 @@ def render_voice_anchors(config: ConfigManager) -> str:
     return DEFAULT_VOICE_ANCHORS.strip()
 
 
-def render_voice_style_block(config: ConfigManager) -> str:
-    try:
-        voice_text = str(config.read_voice_style_text() or "").strip() if hasattr(config, "read_voice_style_text") else ""
-    except Exception:
-        voice_text = ""
-    if not voice_text:
-        return ""
-    return f"【我自己养成的口吻与语感（若与核心人设冲突以核心为准）】\n{voice_text}"
-
-
 def build_planner_system_prompt(
     config: ConfigManager,
     *,
-    self_model: Any = None,
     self_timeline: Any = None,
     meme_vault: Any = None,
     include_meme_palette: bool = True,
@@ -128,29 +108,15 @@ def build_planner_system_prompt(
     # before <speaking_style> stays byte-identical across channels so the KV prefix is shared.
     meme_palette = render_meme_palette(meme_vault) if include_meme_palette else ""
     voice_anchors = render_voice_anchors(config)
-    voice_block = render_voice_style_block(config)
     style_parts = [planner_rules]
     if voice_anchors:
         style_parts.append(voice_anchors)
-    if voice_block:
-        style_parts.append(voice_block)
     if meme_palette:
         style_parts.append(meme_palette)
     style_body = "\n\n".join(p for p in style_parts if p)
     self_existence_block = render_self_existence_block(config, self_timeline)
-    living_self_md = render_living_self_md(self_model)
-    if living_self_md:
-        read_core = getattr(config, "read_core_persona_text", None)
-        core_only = read_core() if callable(read_core) else config.read_persona_text()
-        identity_xml = (
-            f"<identity>\n{core_only}\n\n{self_existence_block}\n</identity>\n\n"
-            f"<self_model>\n"
-            f"【活体自我模型（SELF.md · 经睡眠期证据整合持续演化；若与上方核心主干冲突，一律以核心主干为准）】\n"
-            f"{living_self_md}\n</self_model>"
-        )
-    else:
-        persona_text = config.read_persona_text()
-        identity_xml = f"<identity>\n{persona_text}\n\n{self_existence_block}\n</identity>"
+    persona_text = config.read_persona_text()
+    identity_xml = f"<identity>\n{persona_text}\n\n{self_existence_block}\n</identity>"
     system_content = (
         f"{identity_xml}\n\n"
         f"<speaking_style>\n{style_body}\n</speaking_style>\n\n"
@@ -162,7 +128,6 @@ def build_planner_system_prompt(
 def inspect_assembled_system_prompts(
     config: Any,
     *,
-    self_model: Any = None,
     self_timeline: Any = None,
     meme_vault: Any = None,
 ) -> dict[str, Any]:
@@ -211,34 +176,23 @@ def inspect_assembled_system_prompts(
             "note": note,
         }
 
-    read_core = getattr(config, "read_core_persona_text", None)
-    core_only = str(read_core() or "") if callable(read_core) else str(config.read_persona_text() or "")
     persona_full = str(config.read_persona_text() or "")
-    voice_text = (
-        str(config.read_voice_style_text() or "") if hasattr(config, "read_voice_style_text") else ""
-    )
     self_existence = render_self_existence_block(config, self_timeline)
-    living_self = render_living_self_md(self_model)
     planner_rules = _get("planner_rules", DEFAULT_PLANNER_RULES)
     voice_anchors = render_voice_anchors(config)
     planner_format = _get("planner_format", DEFAULT_PLANNER_FORMAT)
     meme_palette = render_meme_palette(meme_vault)
-    persona_seg = core_only if living_self else persona_full
+    persona_seg = persona_full
 
     planner_full, planner_hash = build_planner_system_prompt(
-        config, self_model=self_model, self_timeline=self_timeline, meme_vault=meme_vault
+        config, self_timeline=self_timeline, meme_vault=meme_vault
     )
     planner_segments = [
         _seg(
             "persona_core", "核心人设 (persona.md)", "<identity>", "editable_prompt",
-            persona_seg, prompt_key="persona_core", nav_target="memory:identity",
+            persona_seg, prompt_key="persona_core", nav_target="persona:identity",
         ),
         _seg("self_existence", "存在事实 + 成长时间线", "<identity>", "auto_generated", self_existence),
-        _seg(
-            "self_model", "活体自我模型 SELF.md", "<self_model>", "dynamic_store", living_self,
-            nav_target="memory:self_model", active=bool(living_self.strip()),
-            note="" if living_self.strip() else "SELF.md 为空：仅使用核心人设 persona.md",
-        ),
         _seg(
             "planner_rules", "说话方式", "<speaking_style>", "editable_prompt", planner_rules,
             prompt_key="planner_rules",
@@ -248,14 +202,8 @@ def inspect_assembled_system_prompts(
             prompt_key="voice_anchors", active=bool(voice_anchors.strip()),
         ),
         _seg(
-            "voice_style", "我自己养成的口吻与语感", "<speaking_style>", "dynamic_store", voice_text,
-            nav_target="memory:voice",
-            active=bool(voice_text.strip()),
-            note="" if voice_text.strip() else "voice_style 为空",
-        ),
-        _seg(
             "meme_palette", "常驻表情包清单（KV 锁 1 小时）", "<speaking_style>", "auto_generated", meme_palette,
-            nav_target="channels:media", active=bool(meme_palette.strip()),
+            nav_target="extensions:memes", active=bool(meme_palette.strip()),
             note=(
                 (
                     lambda _cnt: f"{_cnt} 条"
@@ -288,7 +236,7 @@ def inspect_assembled_system_prompts(
         from app.schemas import SelfState
 
         _env = PromptRuntimeEnv(
-            config=config, self_model=self_model, self_timeline=self_timeline, meme_vault=meme_vault
+            config=config, self_timeline=self_timeline, meme_vault=meme_vault
         )
         _auto_kwargs = dict(
             self_state=SelfState(),
@@ -332,12 +280,7 @@ def inspect_assembled_system_prompts(
     autonomy_segments = [
         _seg(
             "persona_core", "核心人设 (persona.md)", "(直接拼接)", "editable_prompt",
-            persona_seg, prompt_key="persona_core", nav_target="memory:identity",
-        ),
-        _seg(
-            "self_model", "活体自我模型 SELF.md", "(直接拼接)", "dynamic_store", living_self,
-            nav_target="memory:self_model", active=bool(living_self.strip()),
-            note="" if living_self.strip() else "SELF.md 为空：仅用 persona.md",
+            persona_seg, prompt_key="persona_core", nav_target="persona:identity",
         ),
         _seg("self_existence", "存在事实 + 成长时间线", "(直接拼接)", "auto_generated", self_existence),
         _seg(
@@ -349,11 +292,6 @@ def inspect_assembled_system_prompts(
         _seg(
             "voice_anchors", "活体语感示范", "(直接拼接)", "editable_prompt", voice_anchors,
             prompt_key="voice_anchors", active=bool(voice_anchors.strip()),
-        ),
-        _seg(
-            "voice_style", "我自己养成的口吻与语感", "(直接拼接)", "dynamic_store", voice_text,
-            nav_target="memory:voice", active=bool(voice_text.strip()),
-            note="" if voice_text.strip() else "voice_style 为空",
         ),
     ]
 

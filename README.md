@@ -1,8 +1,8 @@
 # Solivaga
 
-> 开源的多平台 AI 生命体框架与 Windows 桌面端 —— 原生支持 **QQ（群聊 / 私聊）**、**B 站（评论 / 私信 / 视频与主页理解）** 与 **网页直聊**，内置混合向量记忆 V3、6 档统一隐私权限、证据复盘式自我成长、Plugin SDK v2.1 与 MCP 扩展。
+> 开源的多平台 AI 生命体框架与 Windows 桌面端 —— 原生支持 **QQ（群聊 / 私聊）**、**B 站（评论 / 私信 / 视频与主页理解）** 与 **网页直聊**，内置混合向量记忆 V3、5 档统一隐私权限、Plugin SDK v2.1 与 MCP 扩展。
 >
-> Open-source multi-platform AI agent framework & Windows desktop app supporting **QQ (groups & DMs)**, **Bilibili**, and **Web Chat**, with hybrid vector/FTS5 Memory V3, a unified 6-surface privacy/policy core, evidence-backed self-growth, OneBot v11, Plugin SDK v2.1, and MCP.
+> Open-source multi-platform AI agent framework & Windows desktop app supporting **QQ (groups & DMs)**, **Bilibili**, and **Web Chat**, with hybrid vector/FTS5 Memory V3, a unified 5-surface privacy/policy core, OneBot v11, Plugin SDK v2.1, and MCP.
 
 ---
 
@@ -11,12 +11,12 @@
 - **单一自我 + 混合向量记忆 V3**：
   - 机器人在 QQ 群、QQ 私聊、B 站和网页控制台里是“同一个人”，跨平台共享 `SelfCore` 与跨端人物档案（`person_identities` + 按群名片 `group_cards`）；
   - 采用 **原话优先 + 混合检索（FTS5 + 向量 RRF）**：可选本地轻量 INT8 向量模型（`fastembed`）或云端 Embedding API，支持 48 小时跨窗时间轴（`【最近这阵子】`）、长断档收口与热增量精准召回、后台线程整编与事件即时唤醒补算。
-- **6 档统一隐私与权限底座（`app/policy.py`）**：
-  - 全链路统一收口为 6 档互斥场景（`owner_private` / `trusted_dm` / `group_social` / `public_square` / `autonomy_solo` / `autonomy_evolve`）；
-  - 默认多端单脑互通，**公开广场（如 B 站评论区）物理硬锁死只读 `global`**；支持一键开启**严格按窗隔离（`strict_group_privacy`）**；自我层编辑与主人私有档案在非主人入口始终隔离。
-- **受控自我成长与自主循环**：
-  - 支持 `SELF.md` 睡眠整合、证据复盘（带 SQL 水位游标防重刷）与**提案箱审批制（PR 模式）**，避免模型裸写大脑；
-  - 支持程序性软技能（`skills/*/SKILL.md`）、小念头追踪（`explore` / `chat_followup` / `reminder` / `evolution_idea`）以及按权重可零值关闭的自主逛网/反刍/冷场互动。
+- **5 档统一隐私与权限底座（`app/policy.py`）**：
+  - 全链路统一收口为 5 档互斥场景（`owner_private` / `trusted_dm` / `group_social` / `public_square` / `autonomy_solo`）；
+  - 默认多端单脑互通，**公开广场（如 B 站评论区）物理硬锁死只读 `global`**；支持一键开启**严格按窗隔离（`strict_group_privacy`）**；主人专属工具与私有档案在非主人入口始终隔离。
+- **精简可控人设与自主探索循环**：
+  - 固定 System Prompt 仅由 `persona.md` + `timeline.md` + `planner_rules` + `voice_anchors` 组成，无后台暗改人设链路；
+  - 支持小念头追踪（`explore` / `chat_followup` / `reminder`）以及按权重可零值关闭的自主逛网/反刍/冷场互动。
 - **自然群聊与多模态感知**：
   - 群里按语境自主决定接话、引用回复、`@` 某人、贴表情回应（`[react]`）或保持沉默，支持 0-Token 短句复读与群动态感知；
   - 支持看群图、GIF 动图与长截图（近期图直看、旧图按需批量速记、长截图优先本机 Windows OCR 抄字）；支持自动收图/发表情包、QQ 语音自动转写与富媒体外发（图片/语音/视频/文件）。
@@ -33,7 +33,7 @@
   - 扁平二级导航（8 入口 / 4 分组），首页集中展示状态条、需你关注、4 项 KPI、渠道矩阵、实时调用流与活跃会话；
   - 外部扩展独立成页（含 B 站统一互动页），插件配置升级为固定头 + 标签页 + 粘底保存栏的独立弹窗，长表单不再裁切。
 - **全量固定提示词工作台**：
-  - 18 项固定提示词按 5 大分组全量暴露可编辑（含前置语感示范 `voice_anchors`），`/api/config/prompts` 同源返回 `assembled` 完整拼装透视，改一处即可看清最终提示词。
+  - 13 项固定提示词按 5 大分组全量暴露可编辑（含前置语感示范 `voice_anchors`），`/api/config/prompts` 同源返回 `assembled` 完整拼装透视，改一处即可看清最终提示词。
 - **多平台能力解耦**：
   - 窗口头自动带通道名，按 `ChannelCapabilities` 条件化表情包清单与出站标记清洗，纯文本回复通道不再注入无关表情清单；
   - 跨平台合并主人档案入站自动回认（群内仍锁 `group_social`），`onebot.bot_ids` 严格限定 QQ 平台。
@@ -49,9 +49,9 @@
 ### 方式一：直接下载 Windows 便携版（推荐，免配环境）
 
 1. 前往 [GitHub Releases](https://github.com/cmmyeee/solivaga/releases) 按需选择其一：
-   - **全能零依赖绿色版** `soulflow-public-v1.2.37.zip`（约 147 MB）：内置桌面端、便携 Python、便携 Node.js 24、开源 QQ 协议端 Napuketto、离线梗词库与视频抽帧组件，解压双击即用。
-   - **轻量纯协议绿色版** `solivaga-lite-v1.2.37.zip`（约 66 MB）：仅含桌面端与便携 Python，适合先用网页直聊，或已自备 NapCat / Lagrange / LLOneBot 等外部 OneBot v11 协议端的用户。
-   - **桌面端热更新包** `solivaga-update-v1.2.37.zip`（约 0.9 MB）：已有桌面端用户可直接在应用内点击「检查更新」自动平滑升级，保留全部本地配置与记忆数据。
+   - **全能零依赖绿色版** `soulflow-public-v1.2.38.zip`（约 147 MB）：内置桌面端、便携 Python、便携 Node.js 24、开源 QQ 协议端 Napuketto、离线梗词库与视频抽帧组件，解压双击即用。
+   - **轻量纯协议绿色版** `solivaga-lite-v1.2.38.zip`（约 66 MB）：仅含桌面端与便携 Python，适合先用网页直聊，或已自备 NapCat / Lagrange / LLOneBot 等外部 OneBot v11 协议端的用户。
+   - **桌面端热更新包** `solivaga-update-v1.2.38.zip`（约 0.9 MB）：已有桌面端用户可直接在应用内点击「检查更新」自动平滑升级，保留全部本地配置与记忆数据。
 2. 解压到有写权限的短路径（例如 `D:\Solivaga`），双击 `SoulFlow.exe`。
 3. 跟着弹出的「新人教程」填好大模型 API Key，先在 **对话** 体验网页直聊，满意后再去 **渠道 → QQ 与草稿** 配置白名单并接入 QQ 或 B 站（外部插件与扩展在 **外部扩展** 页管理）。
 

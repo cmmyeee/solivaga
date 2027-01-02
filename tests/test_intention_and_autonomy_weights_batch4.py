@@ -19,14 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_intention_kinds_aliases_and_invalid_value(tmp_path):
-    assert INTENTION_KINDS == ("explore", "chat_followup", "reminder", "evolution_idea")
+    assert INTENTION_KINDS == ("explore", "chat_followup", "reminder")
     store = IntentionStore(tmp_path)
     follow = store.add(content="跟进群聊", kind="followup")
-    reflect = store.add(content="自我想法", kind="reflect")
     assert follow["kind"] == "chat_followup"
-    assert reflect["kind"] == "evolution_idea"
-    with pytest.raises(ValueError, match="非法小念头类型"):
-        store.add(content="坏值", kind="not-a-kind")
+    for bad_kind in ("not-a-kind", "evolution_idea", "reflect"):
+        with pytest.raises(ValueError, match="非法小念头类型"):
+            store.add(content="坏值", kind=bad_kind)
 
 
 async def test_intention_http_route_rejects_invalid_kind_with_400(tmp_path):
@@ -112,7 +111,7 @@ def test_web_cache_busting_versions_are_172():
     app_js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     index = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert "styles.css?v=81" in index
-    assert "app.js?v=173" in index
+    assert "app.js?v=174" in index
     for page in (
         "brain",
         "channel_bilibili",
@@ -128,7 +127,7 @@ def test_web_cache_busting_versions_are_172():
         "plugins",
         "qq",
     ):
-        assert f"{page}.js?v=173" in app_js, page
+        assert f"{page}.js?v=174" in app_js, page
     # 共享无状态 UI 引擎：与页面同版本
     for rel in (
         "js/pages/brain.js",
@@ -141,12 +140,12 @@ def test_web_cache_busting_versions_are_172():
         text = (ROOT / "web" / rel).read_text(encoding="utf-8")
         for engine in ("ext_panel.js", "flow_viewer.js"):
             if f"../{engine}" in text:
-                assert f"{engine}?v=173" in text, rel
-    assert "prompts.js?v=173" in (ROOT / "web" / "js" / "pages" / "brain.js").read_text(encoding="utf-8")
-    assert "prompts.js?v=173" in (ROOT / "web" / "js" / "pages" / "debug.js").read_text(encoding="utf-8")
-    assert "flow_viewer.js?v=173" in (ROOT / "web" / "js" / "pages" / "prompts.js").read_text(encoding="utf-8")
-    assert "flow_viewer.js?v=173" in (ROOT / "web" / "js" / "pages" / "home.js").read_text(encoding="utf-8")
-    assert "ext_panel.js?v=173" in (ROOT / "web" / "js" / "pages" / "channels_hub.js").read_text(encoding="utf-8")
+                assert f"{engine}?v=174" in text, rel
+    assert "prompts.js?v=174" in (ROOT / "web" / "js" / "pages" / "brain.js").read_text(encoding="utf-8")
+    assert "prompts.js?v=174" in (ROOT / "web" / "js" / "pages" / "debug.js").read_text(encoding="utf-8")
+    assert "flow_viewer.js?v=174" in (ROOT / "web" / "js" / "pages" / "prompts.js").read_text(encoding="utf-8")
+    assert "flow_viewer.js?v=174" in (ROOT / "web" / "js" / "pages" / "home.js").read_text(encoding="utf-8")
+    assert "ext_panel.js?v=174" in (ROOT / "web" / "js" / "pages" / "channels_hub.js").read_text(encoding="utf-8")
     # 有单例状态或核心底座的模块严禁加 ?v=（防止模块实例分裂）
     for base in ("state.js", "api.js", "md.js", "ui.js", "branding.js", "desktop.js", "onboarding.js"):
         assert f"{base}?v=" not in app_js, base

@@ -19,7 +19,6 @@ from app.guard.content_firewall import ContentFirewall
 from app.llm.gateway import LLMError
 from app.memory.indexer import MemoryIndexer
 from app.memory.person_store import PersonStore
-from app.memory.self_note_store import SelfNoteStore
 from app.memory.vault import MemoryVault
 from app.plugins.memory_tools import register_memory_tools
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
@@ -144,35 +143,6 @@ async def test_memory_open_blocks_diaries_self_persons_and_upper_owner_artifacts
         ):
             out = await reg.execute("memory_open", {"ref": ref}, grp_ctx)
             assert out["ok"] is False, f"expected blocked for {ref}, got {out}"
-    finally:
-        await db.close()
-
-
-async def test_memory_forget_blocks_non_owner_note_and_pattern_delete(tmp_path: Path) -> None:
-    cfg = _make_cfg(tmp_path)
-    db = Database(tmp_path / "brain.sqlite")
-    await db.connect()
-    try:
-        vault = MemoryVault(tmp_path / "data" / "memory")
-        indexer = MemoryIndexer(db)
-        self_notes = SelfNoteStore(db, vault)
-        sn = await self_notes.add_note(
-            "我是个喜欢看猫的网友", source_stream="web:main", trigger="平时爱看猫", origin_scope="web:main"
-        )
-        await db.execute(
-            "INSERT INTO expression_patterns (pattern_id, situation, style_sample, scope_stream_id, score, created_at) "
-            "VALUES ('exp_test1', 's', 'sample', 'qq:group:1', 0.8, 1000)"
-        )
-        reg = ToolRegistry()
-        register_memory_tools(reg, config=cfg, vault=vault, indexer=indexer, self_notes=self_notes)
-        dm_ctx = ToolContext(
-            stream_id="qq:private:20002", platform="qq", chat_type="private", sender_uid="20002", person_id="p2", is_owner=False
-        )
-        r1 = await reg.execute("memory_forget", {"note_id": sn["note_id"]}, dm_ctx)
-        r2 = await reg.execute("memory_forget", {"pattern_id": "exp_test1"}, dm_ctx)
-        assert r1["ok"] is False
-        assert r2["ok"] is False
-        assert await db.fetchone("SELECT pattern_id FROM expression_patterns WHERE pattern_id = 'exp_test1'") is not None
     finally:
         await db.close()
 

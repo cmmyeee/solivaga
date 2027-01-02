@@ -36,14 +36,12 @@ class PromptBuilder:
         image_cache: Any = None,
         visual_entities: Any = None,
         self_timeline: Any = None,
-        self_model: Any = None,
         meme_vault: Any = None,
     ) -> None:
         self.config = config
         self.image_cache = image_cache
         self.visual_entities = visual_entities
         self.self_timeline = self_timeline
-        self.self_model = self_model
         self.meme_vault = meme_vault
 
     def _runtime_env(self) -> PromptRuntimeEnv:
@@ -52,7 +50,6 @@ class PromptBuilder:
             image_cache=self.image_cache,
             visual_entities=self.visual_entities,
             self_timeline=self.self_timeline,
-            self_model=self.self_model,
             meme_vault=self.meme_vault,
         )
 
@@ -109,7 +106,6 @@ class PromptBuilder:
         is_owner_context: bool = False,
         channel_style_hint: str = "",
         thread_context: dict[str, Any] | None = None,
-        skill_index: str = "",
         channel_label: str = "",
         include_meme_palette: bool = True,
     ) -> list[dict[str, Any]]:
@@ -134,7 +130,7 @@ class PromptBuilder:
                 hot_retained_image_ids=hot_retained_image_ids,
                 planner_supports_vision=planner_supports_vision,
                 is_owner_context=is_owner_context,
-                thread_context=thread_context, skill_index=skill_index,
+                thread_context=thread_context,
                 channel_label=channel_label, include_meme_palette=include_meme_palette,
             )
         )

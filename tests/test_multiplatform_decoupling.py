@@ -56,17 +56,16 @@ class _Palette:
 # ---------------------------------------------------------------------
 def test_text_only_channel_omits_meme_palette_and_keeps_kv_prefix(tmp_path: Path) -> None:
     cm = _config(tmp_path)
-    self_model = SimpleNamespace(render_prompt_block=lambda: "【活体自我模型】\n- 测试用自我。")
     palette = _Palette().render_palette_block()
-    full, _ = build_planner_system_prompt(cm, self_model=self_model, meme_vault=_Palette())
+    full, _ = build_planner_system_prompt(cm, meme_vault=_Palette())
     lean, _ = build_planner_system_prompt(
-        cm, self_model=self_model, meme_vault=_Palette(), include_meme_palette=False
+        cm, meme_vault=_Palette(), include_meme_palette=False
     )
     assert palette in full
     assert palette not in lean
-    assert "<identity>" in lean and "<self_model>" in lean
+    assert "<identity>" in lean and "<self_model>" not in lean
     assert DEFAULT_PLANNER_RULES in lean
-    # identity + self_model + planner_rules 位于 meme_palette 之前，必须逐字节一致。
+    # identity + planner_rules 位于 meme_palette 之前，必须逐字节一致。
     assert full.split("\n\n<speaking_style>\n")[0] == lean.split("\n\n<speaking_style>\n")[0]
     assert full.replace("\n\n" + palette, "") == lean
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 import importlib.util
 
 from app.config import HeartFlowConfig, OneBotConfig, VisionPluginConfig
-from app.runtime import SoulFlowRuntime
 
 
 def test_retired_modules_and_legacy_controls_are_gone():
@@ -13,6 +12,14 @@ def test_retired_modules_and_legacy_controls_are_gone():
         "app.sensory.compressor",
         "app.brain.style_guide",
         "app.adapters.qq_attach",
+        "app.brain.growth_proposals",
+        "app.brain.reflection",
+        "app.brain.self_model",
+        "app.brain.self_model_snapshots",
+        "app.brain.persona_store",
+        "app.brain.self_safety",
+        "app.memory.self_note_store",
+        "app.skills",
     ):
         assert importlib.util.find_spec(mod) is None
     for field in ("analyst_enabled", "semantic_router_enabled", "expression_patterns_enabled", "fast_lane_enabled"):
@@ -30,22 +37,3 @@ def test_retired_modules_and_legacy_controls_are_gone():
     assert OneBotConfig(connection_mode="attach").connection_mode == "forward"
     assert OneBotConfig(connection_mode="reverse").connection_mode == "reverse"
     assert OneBotConfig(connection_mode="forward").connection_mode == "forward"
-
-
-async def test_self_evolve_autonomy_path_runs_inside_flow_scope(tmp_path):
-    """Regression: local llm_flow_scope import once left self_evolve with UnboundLocalError."""
-    rt = SoulFlowRuntime(tmp_path / "rt_self_evolve_scope")
-    await rt.start()
-    try:
-        async def _review_once(**_kwargs):
-            return {"reviewed": 0, "thought": "没有需要复盘的草稿"}
-
-        rt.heartflow.reflection.review_once = _review_once  # type: ignore[method-assign]
-        res = await rt.heartflow.run_autonomy_tick_once(force=True, mode="self_evolve")
-        assert res["mode"] == "self_evolve"
-        assert res["reviewed"] == 0
-        flows = rt.router.list_flow_records(limit=20)
-        # The scope must be active even when the review makes no LLM call; no stale residue either.
-        assert all(rec.get("stage") != "turn_router" for rec in flows)
-    finally:
-        await rt.stop()

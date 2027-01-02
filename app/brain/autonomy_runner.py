@@ -1,4 +1,4 @@
-"""Autonomy, reflection, sleep consolidation, and social outcome tasks extracted from HeartFlowEngine."""
+"""Autonomy and social outcome tasks extracted from HeartFlowEngine."""
 from __future__ import annotations
 
 import asyncio
@@ -77,32 +77,8 @@ def choose_autonomy_mode(auto_cfg: Any, *, quiet_active: bool, rng: Any = None) 
 
 
 
-def is_sleep_consolidate_due(auto_cfg: Any, last_compiled_ms: int, now_dt: datetime | None = None) -> bool:
-    """Pure scheduler predicate for configurable Sleep-Time SELF.md consolidation."""
-    if not bool(getattr(auto_cfg, "sleep_consolidate_enabled", True)):
-        return False
-    now = now_dt or datetime.now()
-    now_ms = int(now.timestamp() * 1000)
-    mode = str(getattr(auto_cfg, "sleep_consolidate_mode", "interval") or "interval").strip().lower()
-    if mode == "daily_time":
-        raw_t = str(getattr(auto_cfg, "sleep_consolidate_time", "03:30") or "03:30").strip()
-        try:
-            hh, mm = [int(x) for x in raw_t.split(":", 1)]
-        except Exception as exc:
-            logger.debug("睡眠时间解析失败：%s", type(exc).__name__)
-            hh, mm = 3, 30
-        today_slot = now.replace(hour=max(0, min(23, hh)), minute=max(0, min(59, mm)), second=0, microsecond=0)
-        slot_ms = int(today_slot.timestamp() * 1000)
-        return now_ms >= slot_ms and int(last_compiled_ms or 0) < slot_ms
-    # interval mode (hours)
-    hours = max(0.5, float(getattr(auto_cfg, "sleep_consolidate_interval_hours", 6.0) or 6.0))
-    return (now_ms - int(last_compiled_ms or 0)) >= int(hours * 3600_000)
-
-
 class AutonomyRunnerMixin:
     """Mixin: methods rely on HeartFlowEngine shared state (explicit self)."""
-
-    is_sleep_consolidate_due = staticmethod(is_sleep_consolidate_due)
 
 
     async def _build_incubate_digest(self, now_ms: int) -> str:
@@ -227,9 +203,9 @@ class AutonomyRunnerMixin:
             and is_quiet_hour(self.config.app.guard.quiet_start_hour, self.config.app.guard.quiet_end_hour)
         )
 
-        chosen_mode = mode if mode in {"explore", "self_evolve", "proactive", "incubate"} else "auto"
+        chosen_mode = mode if mode in {"explore", "proactive", "incubate"} else "auto"
         if chosen_mode == "auto":
-            # 自我演化仍不参与随机抽签；零权重现在真正关闭对应模式。
+            # 零权重现在真正关闭对应模式。
             chosen_mode = choose_autonomy_mode(auto_cfg, quiet_active=quiet_active)
 
         if not force and self._urgent_Waiters > 0:
@@ -310,7 +286,7 @@ class AutonomyRunnerMixin:
                 group_candidates = [
                     str(c.get("stream_id") or "") for c in candidates if str(c.get("chat_type") or "") == "group"
                 ]
-                has_group_cand = chosen_mode != "self_evolve" and bool(group_candidates)
+                has_group_cand = bool(group_candidates)
                 first_group_sid = group_candidates[0] if group_candidates else ""
                 if len(group_candidates) > 1:
                     candidates = [
@@ -451,22 +427,6 @@ class AutonomyRunnerMixin:
                     if self.intentions is not None
                     else "（暂无）"
                 )
-                if chosen_mode == "self_evolve":
-                    with llm_flow_scope(trace_id, stream_id="autonomy:self", stream_name="证据复盘与睡眠整合", trigger_type="autonomy:self_evolve"):
-                        result = await self.reflection.review_once(
-                            self_notes=recall_bundle.self_notes, intentions_snapshot=intentions_snap,
-                        )
-                        if self.self_model is not None and result.get("reviewed"):
-                            sleep_res = await self.run_sleep_consolidate(force_compile=False)
-                            result["sleep_consolidation"] = sleep_res
-                    await self._record_trace(
-                        trace_id=trace_id, stream_id="autonomy:self", trigger_type="proactive",
-                        decision="reflected" if result.get("reviewed") else "silent",
-                        recalled_refs=[f"self:{n.get('note_id')}" for n in recall_bundle.self_notes],
-                        tool_calls=result.get("tools") or [], planner_out=result.get("raw") or result.get("thought") or result.get("reason") or "",
-                        emit_payload={"mode": chosen_mode, "reviewed": result.get("reviewed") or 0},
-                    )
-                    return {"mode": chosen_mode, **result}
 
                 msgs = self.prompt_builder.build_autonomy_messages(
                     self_state=self.self_core.effective_state(),
@@ -510,16 +470,7 @@ class AutonomyRunnerMixin:
                     )
                     return {"decision": "preempted", "reason": "incoming_chat_message", "tool_calls": ctx.trace_calls}
 
-                auto_injected_notes = {str(n.get("note_id") or "") for n in recall_bundle.self_notes}
-                auto_used_notes = [x for x in decision.used_self_note_ids if x in auto_injected_notes]
-                if auto_used_notes and self.recall.self_notes is not None:
-                    try:
-                        await self.recall.self_notes.record_use(auto_used_notes)
-                    except Exception as exc:
-                        self._log("debug", f"自动回合 self_note 使用回执失败：{type(exc).__name__}")
-                auto_used_refs = list(
-                    dict.fromkeys([*decision.used_memory_ids, *[f"self:{x}" for x in auto_used_notes]])
-                )
+                auto_used_refs = list(dict.fromkeys(decision.used_memory_ids))
                 if decision.used_memory_ids:
                     try:
                         await self.recall.indexer.bump_cited(decision.used_memory_ids)
@@ -766,35 +717,3 @@ class AutonomyRunnerMixin:
             # A022：连着空转就拉开间隔（x1.6，封顶 3x），免得一天几十次白问一遍模型
             backoff = autonomy_backoff_factor(self._autonomy_silent_streak)
             await asyncio.sleep(base * backoff * random.uniform(0.65, 1.45))
-    async def run_sleep_consolidate(self, *, force_compile: bool = False) -> dict[str, Any]:
-        """串行化的睡眠整合入口：定时循环、手动触发都走这里，防止并发双写。"""
-        async with self._sleep_lock:
-            res = await self.reflection.sleep_consolidate(force_compile=force_compile)
-            if isinstance(res, dict) and res.get("decision") == "consolidated":
-                self.hot_sessions.invalidate_all(reason="sleep_consolidate")
-            return res
-
-    async def _sleep_consolidate_loop(self) -> None:
-        await asyncio.sleep(90)
-        while self._running:
-            try:
-                if self.self_model is not None and self._urgent_Waiters <= 0:
-                    auto_cfg = self.config.app.autonomy
-                    _sm = self.self_model.state_dict() or {}
-                    # 「已尝试」也算一次：没有新证据的轮次不会推进 last_compiled_at，
-                    # 只看它会让循环每 60s 白调一次整编模型。
-                    last_ms = max(
-                        int(_sm.get("last_compiled_at") or 0),
-                        int(_sm.get("last_attempt_at") or 0),
-                    )
-                    if self.is_sleep_consolidate_due(auto_cfg, last_ms):
-                        async with self._autonomy_lock:
-                            res = await self.run_sleep_consolidate(force_compile=False)
-                            if res.get("decision") == "consolidated":
-                                self._log("info", f"定时睡眠整合完成：SELF.md v{res.get('version')}（Delta {len(res.get('applied') or [])} 条）")
-            except asyncio.CancelledError:
-                if not self._running:
-                    break
-            except Exception as exc:
-                self._log("warn", f"定时睡眠整合轮次跳过：{type(exc).__name__}: {exc}")
-            await asyncio.sleep(60)

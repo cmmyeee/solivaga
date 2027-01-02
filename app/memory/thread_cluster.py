@@ -114,10 +114,9 @@ def _scrub_ghost_fields(parsed: dict[str, Any], ghosts: list[str]) -> None:
             f for f in facts
             if not _mentions_any_name(json.dumps(f, ensure_ascii=False), ghosts)
         ]
-    for key in ("feedback_lesson", "personality"):
-        val = parsed.get(key)
-        if isinstance(val, dict) and _mentions_any_name(json.dumps(val, ensure_ascii=False), ghosts):
-            parsed[key] = None
+    val = parsed.get("personality")
+    if isinstance(val, dict) and _mentions_any_name(json.dumps(val, ensure_ascii=False), ghosts):
+        parsed["personality"] = None
     for key in ("person_updates", "memory_corrections"):
         val = parsed.get(key)
         if isinstance(val, list):

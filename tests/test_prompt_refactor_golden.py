@@ -107,12 +107,6 @@ def _recall():
     }
     return RecallBundle(
         persons=persons,
-        self_notes=[
-            {"note_id": "sn1", "narrative": "最近在学做手冲咖啡。", "trigger_text": "聊起咖啡",
-             "source_stream": "qq:group:10001", "origin_scope": "group:qq:group:10001"},
-            {"note_id": "sn2", "narrative": "深夜独处时的一篇长反思不灌群。", "trigger_text": "独处",
-             "source_stream": "autonomy:self", "origin_scope": "autonomy:self"},
-        ],
         recalled_refs=["mem_1", "mem_2", "mem_3"],
         person_facts=facts,
         memories=memories,
@@ -168,10 +162,6 @@ def _focus_case():
     return cache, iid, msgs
 
 
-def _self_model():
-    return SimpleNamespace(render_prompt_block=lambda: "【活体自我模型】\n- 我更喜欢把话说短。\n- 我最近在观察咖啡和摄影。")
-
-
 def _timeline():
     return SimpleNamespace(born_date="2026-01-01", render_prompt_lines=lambda limit=4: "- 2026-01-01 醒来，开始记东西。")
 
@@ -225,7 +215,6 @@ def _planner_kwargs(msgs=None):
         hot_msg_index_map=None,
         channel_style_hint="群聊，短句，不刷屏。",
         thread_context={"title": "只在 public_thread 使用的现场说明"},
-        skill_index="【软技能】摄影比价三步法。",
     )
 
 
@@ -292,9 +281,9 @@ def collect_snapshots(tmp_path: Path) -> dict[str, Any]:
     out = pb.build_planner_messages(**kw)
     cases["hot_delta"] = _snap(out, mem_index_out=kw["mem_index_out"], focus_out=kw["focus_out"], hot_meta_out=kw["hot_meta_out"])
 
-    # 3) self_model + timeline + V2 recall (legacy hot/pointer fields removed)
+    # 3) timeline + V2 recall (self_model & legacy fields removed)
     cm = _cm(tmp_path, "self_model", engine="v1")
-    pb = PromptBuilder(cm, self_model=_self_model(), self_timeline=_timeline())
+    pb = PromptBuilder(cm, self_timeline=_timeline())
     kw = _planner_kwargs()
     kw["recall"] = _recall()
     out = pb.build_planner_messages(**kw)
@@ -316,8 +305,6 @@ def collect_snapshots(tmp_path: Path) -> dict[str, Any]:
     pb = PromptBuilder(cm)
     now_ms = int(time.time() * 1000)
     recall = RecallBundle(
-        self_notes=[{"narrative": "最近在学做手冲咖啡。", "source_stream": "qq:group:10001"},
-                    {"narrative": "私聊里的一句话不该灌进群。", "source_stream": "qq:private:1", "origin_scope": "private:p"}],
         memories=[SimpleNamespace(memory_id="auto_mem_1", summary="今天看到了关于咖啡萃取的新方法。",
                                   event_ts=now_ms - 3_600_000, status="active", created_at=now_ms - 3_600_000)],
     )

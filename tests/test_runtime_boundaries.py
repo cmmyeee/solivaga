@@ -92,47 +92,6 @@ async def test_web_remember_episode_stays_owner_only_and_is_not_group_recallable
         await rt.stop()
 
 
-async def _seed_review_trace(rt: SoulFlowRuntime, *, stream_id: str, platform: str, chat_type: str, tag: str, ts: int) -> None:
-    await rt.streams.ensure_stream(stream_id, platform=platform, chat_type=chat_type, chat_name="复盘边界")
-    await rt.streams.ingest_message(UnifiedMessageEvent(
-        msg_id=f"{tag}_before", stream_id=stream_id, platform=platform, chat_type=chat_type, chat_name="复盘边界",
-        sender_uid="30001", sender_name="甲", person_id="p_a", is_self=False, content_text=f"{tag} 这条是私密原话", created_at=ts - 5000,
-    ))
-    trigger = "web_chat" if chat_type == "web" else "at_mention"
-    await rt.db.execute(
-        "INSERT INTO thought_traces (trace_id, stream_id, trigger_type, decision, planner_out, expressor_out, used_refs, created_at) "
-        "VALUES (?, ?, ?, 'spoke', '{}', ?, '[]', ?)",
-        (f"tr_{tag}", stream_id, trigger, f"{tag} 回复", ts),
-    )
-    await rt.streams.ingest_message(UnifiedMessageEvent(
-        msg_id=f"{tag}_after", stream_id=stream_id, platform=platform, chat_type=chat_type, chat_name="复盘边界",
-        sender_uid="30001", sender_name="甲", person_id="p_a", is_self=False, content_text="嗯", created_at=ts + 1000,
-    ))
-
-
-async def test_sleep_review_public_scope_excludes_web_private_turn(tmp_path: Path):
-    rt = SoulFlowRuntime(tmp_path)
-    rt.config.app.memory.strict_group_privacy = True
-    await rt.start()
-    try:
-        now = int(time.time() * 1000)
-        await _seed_review_trace(rt, stream_id="web:main", platform="web", chat_type="web", tag="web_secret", ts=now)
-        await _seed_review_trace(rt, stream_id="qq:group:1", platform="qq", chat_type="group", tag="group_public", ts=now)
-        public = await rt.heartflow.reflection._recent_review_turns(limit=6, scope="public")
-        assert {t["trace"]["stream_id"] for t in public} == {"qq:group:1"}
-        private = await rt.heartflow.reflection._recent_review_turns(limit=6, scope="private")
-        assert "web:main" in {t["trace"]["stream_id"] for t in private}
-
-        # Relaxed mode restores web turns into public self-reflection for single-ego continuity.
-        rt.config.app.memory.strict_group_privacy = False
-        public_lax = await rt.heartflow.reflection._recent_review_turns(limit=6, scope="public")
-        assert {"qq:group:1", "web:main"} <= {t["trace"]["stream_id"] for t in public_lax}
-        private_lax = await rt.heartflow.reflection._recent_review_turns(limit=6, scope="private")
-        assert "web:main" not in {t["trace"]["stream_id"] for t in private_lax}
-    finally:
-        await rt.stop()
-
-
 async def test_chat_history_read_unified_global_vs_strict_and_public_thread(tmp_path: Path):
     rt = SoulFlowRuntime(tmp_path)
     await rt.start()

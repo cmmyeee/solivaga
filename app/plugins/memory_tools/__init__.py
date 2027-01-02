@@ -16,7 +16,6 @@ from typing import Any
 from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
-from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault, VaultSecurityError
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
 
@@ -28,7 +27,6 @@ from .search import build_search_handlers
 from .history import build_history_handlers
 from .write_ops import build_write_ops_handlers
 from .memory_mutations import build_memory_mutations_handlers
-from .self_ops import build_self_ops_handlers
 
 
 def register_memory_tools(
@@ -37,13 +35,9 @@ def register_memory_tools(
     config: ConfigManager,
     vault: MemoryVault,
     indexer: MemoryIndexer,
-    self_notes: Any = None,
     artifacts: Any = None,
     persons: Any = None,
-    persona_store: Any = None,
     self_timeline: Any = None,
-    self_model: Any = None,
-    proposal_store: Any = None,
     compaction: Any = None,
     get_onebot: Any = None,
     firewall: Any = None,
@@ -52,10 +46,10 @@ def register_memory_tools(
     on_memory_mutated: Any = None,
 ) -> None:
     env = build_env(
-        config=config, vault=vault, indexer=indexer, self_notes=self_notes,
-        artifacts=artifacts, persons=persons, persona_store=persona_store,
-        self_timeline=self_timeline, self_model=self_model,
-        proposal_store=proposal_store, compaction=compaction,
+        config=config, vault=vault, indexer=indexer,
+        artifacts=artifacts, persons=persons,
+        self_timeline=self_timeline,
+        compaction=compaction,
         get_onebot=get_onebot, firewall=firewall, router=router,
         intentions=intentions, on_memory_mutated=on_memory_mutated,
     )
@@ -65,26 +59,22 @@ def register_memory_tools(
     handlers.update(build_history_handlers(env))
     handlers.update(build_write_ops_handlers(env))
     handlers.update(build_memory_mutations_handlers(env))
-    handlers.update(build_self_ops_handlers(env))
 
     handle_memory_search = handlers["handle_memory_search"]
     handle_memory_open = handlers["handle_memory_open"]
     handle_chat_history_read = handlers["handle_chat_history_read"]
     handle_remember = handlers["handle_remember"]
-    handle_self_note_add = handlers["handle_self_note_add"]
     handle_verified_fact_save = handlers["handle_verified_fact_save"]
     handle_memory_correct = handlers["handle_memory_correct"]
     handle_memory_archive_note = handlers["handle_memory_archive_note"]
     handle_memory_forget = handlers["handle_memory_forget"]
     handle_person_note_update = handlers["handle_person_note_update"]
-    handle_persona_evolve = handlers["handle_persona_evolve"]
-    handle_self_model_edit = handlers["handle_self_model_edit"]
     handle_context_compact = handlers["handle_context_compact"]
 
     registry.register(
         ToolSpec(
             name="memory_search",
-            description="主动检索长期记忆事件库与自我心得。聊到过往经历、约定、某人旧事或不确定以前有没有聊过时调用；要核对逐字聊天记录请用 chat_history_read。",
+            description="主动检索长期记忆事件库。聊到过往经历、约定、某人旧事或不确定以前有没有聊过时调用；要核对逐字聊天记录请用 chat_history_read。",
             parameters={
                 "type": "object",
                 "properties": {
@@ -176,23 +166,20 @@ def register_memory_tools(
                 "仅将值得长期保留的重要信息分池存档（普通闲聊无需调用）："
                 "knowledge=可核对外部事实(需 topic/source，仅主人/网页/独处可用，群聊请改用 episode)；"
                 "episode=此处真实经历与约定；"
-                "self_note=自身真实认知变化(需 trigger，禁带他人私聊隐私)；intention=未闭环约定/待办；skip=自检放弃。"
+                "intention=未闭环约定/待办；skip=自检放弃。"
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "pool": {"type": "string", "enum": ["knowledge", "episode", "self_note", "intention", "skip"]},
+                    "pool": {"type": "string", "enum": ["knowledge", "episode", "intention", "skip"]},
                     "content": {"type": "string"},
                     "reason": {"type": "string", "description": "选池理由<=60字"},
                     "topic": {"type": "string"},
                     "source": {"type": "string"},
                     "keywords": {"type": "string"},
-                    "kind": {"type": "string", "enum": ["chat_followup", "explore", "evolution_idea", "reminder"]},
+                    "kind": {"type": "string", "enum": ["chat_followup", "explore", "reminder"]},
                     "due_minutes": {"type": "integer", "minimum": 0, "maximum": 43200},
                     "importance": {"type": "number", "minimum": 0.3, "maximum": 1.0},
-                    "weight": {"type": "number", "minimum": 0.5, "maximum": 2.0},
-                    "trigger": {"type": "string", "description": "self_note 必填起因"},
-                    "evidence_msg_ids": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": ["pool", "content", "reason"],
             },
@@ -202,31 +189,6 @@ def register_memory_tools(
             autonomy_core=True,
         )
     )
-
-    if self_notes is not None:
-        registry.register(
-            ToolSpec(
-                name="self_note_add",
-                description="整理自我笔记（list/update/delete/milestone；新增认知用 remember(pool=self_note)）。",
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "action": {"type": "string", "enum": ["add", "list", "update", "delete", "milestone"]},
-                        "note_id": {"type": "string"},
-                        "narrative": {"type": "string"},
-                        "weight": {"type": "number", "minimum": 0.5, "maximum": 2.0},
-                        "limit": {"type": "integer", "minimum": 1, "maximum": 40},
-                        "trigger": {"type": "string"},
-                        "evidence_msg_ids": {"type": "array", "items": {"type": "string"}},
-                    },
-                },
-                handler=handle_self_note_add,
-                category="memory",
-                context_filter=_not_group,
-                deferred=True,
-                autonomy_core=False,
-            )
-        )
 
     registry.register(
         ToolSpec(
@@ -261,7 +223,7 @@ def register_memory_tools(
             parameters={
                 "type": "object",
                 "properties": {
-                    "target_type": {"type": "string", "description": "memory|self_note|expression"},
+                    "target_type": {"type": "string", "description": "memory"},
                     "action": {"type": "string", "description": "replace|delete"},
                     "target_id": {"type": "string"},
                     "match_query": {"type": "string"},
@@ -300,13 +262,11 @@ def register_memory_tools(
     registry.register(
         ToolSpec(
             name="memory_forget",
-            description="清理过期或错误记忆（传对应 ID）。",
+            description="清理过期或错误记忆（传对应 memory_id）。",
             parameters={
                 "type": "object",
                 "properties": {
                     "memory_id": {"type": "string"},
-                    "note_id": {"type": "string"},
-                    "pattern_id": {"type": "string"},
                 },
             },
             handler=handle_memory_forget,
@@ -338,71 +298,6 @@ def register_memory_tools(
                 handler=handle_person_note_update,
                 category="memory",
                 deferred=True,
-            )
-        )
-
-    if persona_store is not None:
-        registry.register(
-            ToolSpec(
-                name="persona_evolve",
-                description="自我认知与次级性格/语风演化（带宪法审校与回滚，禁写客服检讨/SOP）。",
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "action": {
-                            "type": "string",
-                            "enum": ["add", "update", "remove", "propose", "approve_proposal", "reject_proposal", "list", "rollback"],
-                        },
-                        "category": {
-                            "type": "string",
-                            "enum": [
-                                "self_understanding",
-                                "speaking_habits",
-                                "voice_demos",
-                                "avoid_tics",
-                                "interests",
-                                "attitude_notes",
-                                "self_boundaries",
-                            ],
-                        },
-                        "trait": {"type": "string", "description": "精炼短句或 remove 关键词"},
-                        "reason": {"type": "string"},
-                        "proposal_id": {"type": "string"},
-                        "version": {"type": "integer"},
-                    },
-                    "required": ["action"],
-                },
-                handler=handle_persona_evolve,
-                category="memory",
-                # SELF.md（self_model_edit）启用后不再把旧 7 抽屉 persona_evolve 重复暴露给 Planner
-                context_filter=(lambda _c: False) if self_model is not None else _not_group,
-                deferred=True,
-            )
-        )
-
-    if self_model is not None:
-        registry.register(
-            ToolSpec(
-                name="self_model_edit",
-                description="查看或增量修改活体自我模型 SELF.md（view/add/revise/retire/reinforce/milestone/rollback）。",
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "action": {"type": "string", "enum": ["view", "add", "revise", "retire", "reinforce", "milestone", "rollback"]},
-                        "section": {"type": "string", "enum": ["identity", "interests_and_life", "social_resonance", "voice_awareness"]},
-                        "belief_id": {"type": "string"},
-                        "statement": {"type": "string"},
-                        "trigger": {"type": "string"},
-                        "evidence_msg_ids": {"type": "array", "items": {"type": "string"}},
-                        "version": {"type": "integer"},
-                    },
-                    "required": ["action"],
-                },
-                handler=handle_self_model_edit,
-                category="memory",
-                context_filter=_not_group,
-                deferred=True,
-                autonomy_core=False,
             )
         )
 

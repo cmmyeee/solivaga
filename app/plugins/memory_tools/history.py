@@ -10,7 +10,6 @@ from typing import Any
 from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
-from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault, VaultSecurityError
 from app.policy import can_read_cross_stream_history, policy_for, privacy_mode_from_config, resolve_surface
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
@@ -20,13 +19,9 @@ def build_history_handlers(env):
     config = env.config
     vault = env.vault
     indexer = env.indexer
-    self_notes = env.self_notes
     artifacts = env.artifacts
     persons = env.persons
-    persona_store = env.persona_store
     self_timeline = env.self_timeline
-    self_model = env.self_model
-    proposal_store = env.proposal_store
     compaction = env.compaction
     get_onebot = env.get_onebot
     firewall = env.firewall
@@ -34,10 +29,6 @@ def build_history_handlers(env):
     intentions = env.intentions
     on_memory_mutated = env.on_memory_mutated
     _notify_memory_mutated = env._notify_memory_mutated
-    _private_self_policy = env._private_self_policy
-    _known_person_names = env._known_person_names
-    _bot_self_name = env._bot_self_name
-    _private_self_write_check = env._private_self_write_check
     _write_knowledge_memory = env._write_knowledge_memory
     _memory_visible_here = env._memory_visible_here
     _try_write_knowledge_memory = env._try_write_knowledge_memory
@@ -146,7 +137,7 @@ def build_history_handlers(env):
         if target_stream == "autonomy:self":
             if surface == "public_square":
                 return {"ok": False, "error": "隐私隔离：公开评论区不允许读取独处足迹。"}
-            if privacy_mode == "strict" and surface not in ("owner_private", "autonomy_solo", "autonomy_evolve"):
+            if privacy_mode == "strict" and surface not in ("owner_private", "autonomy_solo"):
                 return {"ok": False, "error": "隐私隔离：严格隔离模式下不允许读取独处足迹。"}
 
         def _resolve_short_msg_id(raw_id: str) -> str:

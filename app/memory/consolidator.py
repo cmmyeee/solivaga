@@ -127,11 +127,6 @@ def batch_has_pushback(
     bot_names: set[str] | None = None,
 ) -> bool:
     """本批对话里如果真人群友表现出困惑、叫停或吐槽没逻辑，绝不能反向把同批台词封为高光或常驻群梗。"""
-    fl = parsed.get("feedback_lesson")
-    if isinstance(fl, dict):
-        fl_txt = f"{fl.get('trait') or ''} {fl.get('reason') or ''}"
-        if _NEG_FEEDBACK_RE.search(fl_txt):
-            return True
     bpids = bot_pids or set()
     bnames = bot_names or set()
     for m in msgs:
@@ -306,11 +301,7 @@ class MemoryConsolidator(ThreadClusterMixin):
         persons: PersonStore,
         indexer: MemoryIndexer,
         router: BrainModelRouter,
-        self_notes: Any = None,
-        persona_store: Any = None,
-        self_model: Any = None,
         compaction: Any = None,
-        proposal_store: Any = None,
     ) -> None:
         self.config = config
         self.db = db
@@ -318,11 +309,7 @@ class MemoryConsolidator(ThreadClusterMixin):
         self.persons = persons
         self.indexer = indexer
         self.router = router
-        self.self_notes = self_notes
-        self.persona_store = persona_store
-        self.self_model = self_model
         self.compaction = compaction
-        self.proposal_store = proposal_store
         self._cycle_lock = asyncio.Lock()
         # 每个流的整理模型连续失败计数（避免毒批无限重试，也避免一次性把消息当"无内容"丢掉）
         self._summarize_failures: dict[str, int] = {}
@@ -1165,119 +1152,6 @@ class MemoryConsolidator(ThreadClusterMixin):
                 except Exception:
                     pass
 
-        # Reflect concrete conversational style/interests into SELF.md through the unified PR path.
-        # persona_store is a read-only legacy bootstrap source, never an automatic writer here.
-        fl = parsed.get("feedback_lesson")
-        if isinstance(fl, dict) and fl.get("trait") and self.self_model is not None:
-            fl_cat = str(fl.get("category") or "speaking_habits").strip()
-            fl_trait = str(fl.get("trait") or "").strip()
-            is_meta_lecture = bool(
-                fl_cat in ("speaking_habits", "attitude_notes")
-                and re.search(
-                    r"^(?:别|不要|少用|正常提问|回答前|回消息前|接话前|回复前|被追问时|接梗时|看梗图时|说话随口)|正面回答|汇报式|阅读理解|拆解|先看清图",
-                    fl_trait,
-                )
-            )
-            if not is_meta_lecture:
-                owner_in_batch = False
-                if chat_type in ("group", "private"):
-                    try:
-                        owner_uids = set(getattr(getattr(self.config.app, "onebot", None), "owner_ids", None) or [])
-                        owner_rows = await self.db.fetchall(
-                            "SELECT person_id, platform_uid FROM persons WHERE relationship = 'owner'"
-                        )
-                        owner_pids = {str(r["person_id"]) for r in owner_rows if r.get("person_id")}
-                        owner_uids |= {str(r["platform_uid"]) for r in owner_rows if r.get("platform_uid")}
-                        human_msgs = [m for m in msgs if not m.get("is_self")]
-                        # 严禁用可随意修改的群名片 sender_name 判定主人身份；
-                        # 群聊批次若夹杂非主人发言，不能仅因主人同批说过话就把整批反馈当作可信主人反馈。
-                        def _is_owner_msg(m: dict[str, Any]) -> bool:
-                            return (
-                                str(m.get("person_id") or "") in owner_pids
-                                or str(m.get("sender_uid") or "") in owner_uids
-                            )
-                        if human_msgs:
-                            if chat_type == "group":
-                                owner_in_batch = all(_is_owner_msg(m) for m in human_msgs)
-                            else:
-                                owner_in_batch = any(_is_owner_msg(m) for m in human_msgs)
-                    except Exception:
-                        owner_in_batch = False
-                try:
-                    # SELF.md 是全局自我层（会注入每个群聊的静态前缀）：只有主人本人在场
-                    # （或控制台直聊）才允许把反馈沉淀成全局自我信念；且开启 PR 提案审阅制时严禁直写。
-                    trusted_feedback = bool(owner_in_batch) or chat_type == "web"
-                    if trusted_feedback and self.self_model is not None and fl_trait:
-                        _sec_map = {
-                            "self_understanding": "identity",
-                            "attitude_notes": "identity",
-                            "interests": "interests_and_life",
-                            "self_boundaries": "social_resonance",
-                            "speaking_habits": "voice_awareness",
-                        }
-                        delta_fb = {
-                            "op": "add",
-                            "section": _sec_map.get(fl_cat, "identity"),
-                            "statement": fl_trait,
-                            "trigger": str(fl.get("reason") or "对话反馈反思").strip(),
-                        }
-                        pr_req = bool(
-                            getattr(getattr(self.config.app, "growth", None), "proposal_review_required", True)
-                        )
-                        if pr_req:
-                            if self.proposal_store is not None:
-                                ev_ids = [
-                                    str(m.get("msg_id") or "")
-                                    for m in msgs
-                                    if not m.get("is_self") and m.get("msg_id")
-                                ][:8]
-                                await self.proposal_store.submit_proposal(
-                                    kind="self_belief",
-                                    title=f"整编反馈提案 ({fl_cat})：{fl_trait[:40]}",
-                                    summary=str(fl.get("reason") or "对话反馈反思")[:200],
-                                    payload={"deltas": [delta_fb]},
-                                    evidence_msg_ids=ev_ids,
-                                    source="consolidator_reflection",
-                                    source_scope=str(sid),
-                                    current_self_md=self.self_model.render_markdown(),
-                                )
-                        else:
-                            known_names: set[str] = set()
-                            try:
-                                for pr in (await self.persons.list_all(limit=150)) or []:
-                                    for nm in (
-                                        getattr(pr, "display_name", "") or "",
-                                        getattr(pr, "canonical_name", "") or "",
-                                    ):
-                                        s_nm = str(nm).strip()
-                                        if len(s_nm) >= 2:
-                                            known_names.add(s_nm)
-                                    for al in (getattr(pr, "aliases", None) or []):
-                                        s_al = str(al).split(":")[-1].strip()
-                                        if len(s_al) >= 2:
-                                            known_names.add(s_al)
-                                    for card in (getattr(pr, "group_cards", None) or {}).values():
-                                        s_cd = str(card or "").strip()
-                                        if len(s_cd) >= 2:
-                                            known_names.add(s_cd)
-                            except Exception:
-                                pass
-                            self_name = str(getattr(getattr(self.config.app, "persona", None), "name", "") or "")
-                            self.self_model.apply_deltas(
-                                [delta_fb],
-                                summary=f"整编反馈同步 ({fl_cat})",
-                                source="consolidator_reflection",
-                                source_scope=str(sid),
-                                private_self_policy=str(
-                                    getattr(self.config.app.memory, "private_self_policy", "abstracted") or "abstracted"
-                                ),
-                                known_names=known_names,
-                                self_name=self_name,
-                                trusted_private=bool(owner_in_batch),
-                            )
-                except Exception:
-                    pass
-
         return {"is_dup_ep": False, "hot_episode": None}
 
     # ------------------------------------------------------------------
@@ -1344,13 +1218,7 @@ class MemoryConsolidator(ThreadClusterMixin):
             person_ctx_lines.append(
                 f"- {prec.display_name}(id={prec.person_id}, {prec.relationship}): {prec.short_gist or '暂无'}{facts_txt}"
             )
-        # 优先读统一活体自我模型 SELF.md，不再看已退居兼容层的旧 7 抽屉 persona_store
-        if self.self_model is not None and hasattr(self.self_model, "render_prompt_block"):
-            trait_ctx = str(self.self_model.render_prompt_block() or "")
-        elif self.persona_store is not None:
-            trait_ctx = self.persona_store.render_prompt_block()
-        else:
-            trait_ctx = ""
+        trait_ctx = ""
         six_hours_ago = int(time.time() * 1000) - 6 * 3600 * 1000
         recent_eps = await self.db.fetchall(
             "SELECT memory_id AS episode_id, summary FROM memories "

@@ -16,9 +16,7 @@ from app.channels import (
     QQOneBotChannelAdapter,
     WebChannelAdapter,
 )
-from app.brain.growth_proposals import GrowthProposalStore
 from app.brain.heartflow import HeartFlowEngine
-from app.brain.persona_store import PersonaEvolutionStore
 from app.brain.autonomy import IntentionStore, register_autonomy_tools
 from app.brain.planner import CognitivePlanner
 from app.brain.prompt_builder import PromptBuilder
@@ -40,7 +38,6 @@ from app.memory.embeddings import MemoryVectorIndex, build_embedding_provider
 from app.memory.indexer import MemoryIndexer
 from app.memory.person_store import PersonStore
 from app.memory.recall import MemoryRecall
-from app.memory.self_note_store import SelfNoteStore
 from app.memory.vault import MemoryVault
 from app.bilibili.auth import BilibiliAuthManager
 from app.bilibili.session import BilibiliSession
@@ -52,7 +49,6 @@ from app.plugins.memewiki import MemeWikiService, register_memewiki_tools
 from app.plugins.memory_tools import register_memory_tools
 from app.plugins.qq_tools import register_qq_tools
 from app.plugins.registry import ToolRegistry
-from app.skills import SkillStore, register_skill_tools
 from app.plugins.surf_tools import register_surf_tools
 from app.plugins.vision_tools import register_vision_tools
 from app.sensory.image_cache import ImageCache
@@ -93,18 +89,9 @@ class SoulFlowRuntime:
         self.router = BrainModelRouter(self.config, self.gateway, self.usage)
         self.router.on_llm_call = self._on_llm_call
 
-        # Memory vault & unified 5-layer index
+        # Memory vault & unified index
         mem_root = self.config.resolve_path(self.config.app.memory.root_dir)
         self.vault = MemoryVault(mem_root)
-        self.persona_store = PersonaEvolutionStore(self.vault)
-        from app.brain.self_model import SelfModelStore
-        self.self_model = SelfModelStore(
-            self.vault,
-            proposal_review_required_fn=lambda: bool(self.config.app.growth.proposal_review_required),
-            on_change=self.invalidate_hot_sessions,
-        )
-        self.config.persona_extension_fn = self.persona_store.render_prompt_block
-        self.config.voice_style_extension_fn = self.persona_store.render_voice_style_block
         self.persons = PersonStore(self.db, self.vault)
         # V3: single physical event/person pool + optional local/API vectors.
         # Construction is offline: fastembed is imported and weights downloaded only by the
@@ -112,9 +99,8 @@ class SoulFlowRuntime:
         self.embedding_provider = build_embedding_provider(self.config.app.memory, data_dir)
         self.vector_index = MemoryVectorIndex(self.db, self.embedding_provider)
         self.indexer = MemoryIndexer(self.db, vector_index=self.vector_index)
-        self.self_notes = SelfNoteStore(self.db, self.vault, max_active=self.config.app.memory.max_active_self_notes)
         self.compaction = ContextCompactionEngine(self.config, self.db, self.vault, self.router, persons=self.persons)
-        self.recall = MemoryRecall(self.config, self.persons, self.indexer, self_notes=self.self_notes)
+        self.recall = MemoryRecall(self.config, self.persons, self.indexer)
         self.consolidator = MemoryConsolidator(
             self.config,
             self.db,
@@ -122,9 +108,6 @@ class SoulFlowRuntime:
             self.persons,
             self.indexer,
             self.router,
-            self_notes=self.self_notes,
-            persona_store=self.persona_store,
-            self_model=self.self_model,
             compaction=self.compaction,
         )
 
@@ -170,7 +153,6 @@ class SoulFlowRuntime:
             image_cache=self.image_cache,
             visual_entities=self.visual_entities,
             self_timeline=self.self_timeline,
-            self_model=self.self_model,
             meme_vault=self.meme_vault,
         )
         self.planner = CognitivePlanner(self.config, self.router, self.tools)
@@ -215,19 +197,7 @@ class SoulFlowRuntime:
         self.channels.register(self.qq_channel)
         self.channels.register(self.bilibili_channel)
 
-        # Phase 2: 受控成长提案箱 (PR 模式) + 按需加载 SKILL.md 软技能库 + 标准 MCP Client
-        self.growth_proposals = GrowthProposalStore(
-            self.db,
-            self.config,
-            router=self.router,
-            persons=self.persons,
-            on_log=self.add_log,
-            broadcast=self.ws_hub.broadcast,
-        )
-        self.consolidator.proposal_store = self.growth_proposals
-        self.skill_store = SkillStore(
-            data_dir / "skills", db=self.db, config=self.config, on_change=self.invalidate_hot_sessions
-        )
+        # MCP Client
         self.mcp_manager = MCPClientManager(
             self.config,
             self.tools,
@@ -256,12 +226,7 @@ class SoulFlowRuntime:
             broadcast=self.ws_hub.broadcast,
             recent_mentions=self.recent_mentions,
             image_cache=self.image_cache,
-            self_model=self.self_model,
-            self_notes=self.self_notes,
-            persona_store=self.persona_store,
             channel_manager=self.channels,
-            proposal_store=self.growth_proposals,
-            skill_store=self.skill_store,
             on_log=self.add_log,
             on_memories_written=self.request_embedding_maintenance,
         )
@@ -272,12 +237,8 @@ class SoulFlowRuntime:
             config=self.config,
             vault=self.vault,
             indexer=self.indexer,
-            self_notes=self.self_notes,
             persons=self.persons,
-            persona_store=self.persona_store,
             self_timeline=self.self_timeline,
-            self_model=self.self_model,
-            proposal_store=self.growth_proposals,
             compaction=self.compaction,
             get_onebot=lambda: self.qq_adapter,
             firewall=self.firewall,
@@ -327,12 +288,6 @@ class SoulFlowRuntime:
         register_meme_tools(self.tools, config=self.config, vault=self.meme_vault)
         register_memewiki_tools(self.tools, config=self.config, service=self.memewiki)
         register_autonomy_tools(self.tools, config=self.config, intentions=self.intentions)
-        register_skill_tools(
-            self.tools,
-            config=self.config,
-            skill_store=self.skill_store,
-            proposal_store=self.growth_proposals,
-        )
 
         # Semi-hot-pluggable external plugins directory (<data_root>/plugins)
         self.external_plugins = runtime_plugins.build_external_plugin_manager(self)
@@ -732,15 +687,6 @@ class SoulFlowRuntime:
             planner_p = self.router.resolve_provider("planner")
             if planner_p and getattr(planner_p, "model", ""):
                 self.self_timeline.record_model_if_changed(str(planner_p.model))
-        except Exception:
-            pass
-        try:
-            await self.self_model.ensure_bootstrapped(
-                persona_store=self.persona_store,
-                self_notes=self.self_notes,
-                self_timeline=self.self_timeline,
-                force=False,
-            )
         except Exception:
             pass
         await self.streams.ensure_stream(

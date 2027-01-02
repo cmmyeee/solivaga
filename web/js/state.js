@@ -34,13 +34,10 @@ export const TRIGGER_LABELS = {
   heartflow_tick: "旧版巡检（已停用）",
   proactive: "自己起头",
   bili_done: "视频看完",
-  sleep_consolidate: "睡眠整合",
-  self_evolve: "证据复盘",
   autonomy: "自主活动",
   "autonomy:explore": "自主探索",
   "autonomy:incubate": "反刍群聊余温",
   "autonomy:proactive": "自主冒泡",
-  "autonomy:self_evolve": "证据复盘",
   comment_mention: "评论区@我",
   comment_reply: "评论区回复",
   channel_dm: "平台私信",
@@ -111,18 +108,6 @@ export const KNOB_GROUPS = [
       ["memory.rank_w_importance", "排序权重 · 重要性", "number", 0.25],
       ["memory.rank_w_strength", "排序权重 · 强度", "number", 0.15],
       ["memory.rank_w_recency", "排序权重 · 新鲜度", "number", 0.10],
-      ["memory.max_active_self_notes", "活跃 SelfNote 上限", "number", 6],
-      [
-        "memory.private_self_policy",
-        "私域素材能否进全局自我层",
-        "select",
-        "abstracted",
-        [
-          ["abstracted", "脱敏（推荐）"],
-          ["isolated", "完全隔离"],
-          ["open", "放行"],
-        ],
-      ],
       ["memory.thread_idle_close_sec", "话题静默收口 (秒)", "number", 480],
       ["memory.supersede_window_sec", "事实覆盖窗口 (秒)", "number", 7200],
       ["memory.group_max_verbatim_messages", "群聊原文触发压缩上限 (条)", "number", 120],
@@ -172,19 +157,6 @@ export const KNOB_GROUPS = [
           ["max", "最大 (max)"],
         ],
       ],
-      [
-        "autonomy.sleep_reasoning_effort",
-        "睡眠期 SELF.md 整合思考强度",
-        "select",
-        "high",
-        [
-          ["", "跟随模型默认"],
-          ["none", "关闭 (none)"],
-          ["low", "低 (low)"],
-          ["high", "高 (high · 推荐)"],
-          ["max", "最大 (max · 深度思考)"],
-        ],
-      ],
       ["guard.typing_delay_min_ms", "打字延迟下限 (ms)", "number", 1600],
       ["guard.typing_delay_max_ms", "打字延迟上限 (ms)", "number", 3800],
       ["guard.split_delay_min_ms", "拆气泡下限 (ms)", "number", 1400],
@@ -201,7 +173,6 @@ export const STAGE_LABELS = {
   consolidator: "④ 记忆整编",
   compaction_diary: "⑤ 日记压缩",
   autonomy: "⑥ 自主探索",
-  constitution_gate: "⑦ 宪法审校",
 };
 
 export const STAGE_TO_PROMPT_KEY = {
@@ -211,7 +182,6 @@ export const STAGE_TO_PROMPT_KEY = {
   consolidator: "consolidator_side_products",
   compaction_diary: "compaction_diary",
   autonomy: "autonomy_system",
-  constitution_gate: "constitution_gate",
 };
 
 // 8 个一级入口（4 组：工作台 / 聊天通道 / 角色与记忆 / 系统与扩展）
@@ -231,7 +201,7 @@ export const PAGE_TITLES = {
   chat: "对话",
   channels: "聊天通道",
   persona: "人设与自我",
-  memory: "记忆与成长",
+  memory: "记忆与人物",
   brain: "模型与提示词",
   extensions: "插件与能力",
   debug: "调用与日志",
@@ -249,16 +219,13 @@ export const WORKSPACE_SUBTABS = {
   ],
   persona: [
     ["identity", "基础人设"],
-    ["self_model", "自我认知"],
     ["voice", "说话风格"],
-    ["self_notes", "临时自我笔记"],
   ],
   memory: [
     ["units", "记忆列表"],
     ["persons", "认识的人"],
     ["diaries", "长对话摘要"],
     ["routes", "入库记录"],
-    ["growth", "成长与技能"],
   ],
   brain: [
     ["routing", "模型分工与节奏"],
@@ -379,7 +346,7 @@ export function resolveRoute(rawPage, rawSub = "") {
     if (sub === "overview") sub = "plugins";
     else if (sub === "media") sub = "memes";
   } else if (page === "memory") {
-    if (["identity", "self_model", "voice", "self_notes"].includes(sub)) {
+    if (["identity", "voice"].includes(sub)) {
       page = "persona";
     }
   }
@@ -414,18 +381,14 @@ export const state = {
   debugTab: "flow",        // flow | live | traces | raw
   brainTab: "routing",     // routing | models | prompts | autonomy | knobs
   promptsTab: "studio",    // kept for backward compatibility
-  personaTab: "identity",  // identity | self_model | voice | self_notes
-  selfModelPreview: true,
-  lastSleepResult: null,
-  memTab: "units",         // units | persons | diaries | routes | growth
+  personaTab: "identity",  // identity | voice
+  memTab: "units",         // units | persons | diaries | routes
   channelsTab: "hub",      // hub | qq | bilibili
   extTab: "plugins",       // plugins | network | memes | mcp
-  pendingProposalsCount: 0,
   pendingOutboxCount: 0,
   mcpConnectedCount: 0,
   outboxStatusFilter: "pending",
   outboxPlatformFilter: "",
-  growthProposalFilter: "pending",
   debugDrawerOpen: false,
   lastDebugAction: null,
   activePromptKey: "__assembled__",

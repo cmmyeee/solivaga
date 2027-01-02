@@ -2,7 +2,7 @@ import { esc, renderInlineMarkdown } from "../../md.js";
 import { $, api, cfgGet, cfgSet, closeModal, fmtDateTime, showModal, toast, toggleSwitchHtml } from "../api.js";
 import { getBotName } from "../branding.js";
 import { EFFORT_LABELS, KNOB_GROUPS, MODEL_TEMPLATES, ROLE_META, state } from "../state.js";
-import { renderPrompts } from "./prompts.js?v=173";
+import { renderPrompts } from "./prompts.js?v=174";
 
 export async function renderBrain(root, ctx) {
   if (state.brainTab === "prompts") {
@@ -115,7 +115,7 @@ export async function renderBrain(root, ctx) {
         <div class="panel-header">
           <div>
             <h2>各场景思考强度</h2>
-            <small>设置主脑对话、记忆整编、视觉、自主探索与睡眠整合的思考强度；日记压缩固定低档，人格/自我认知审校固定关闭、成长提案审校跟随模型默认，留空则跟随模型默认。</small>
+            <small>设置主脑对话、记忆整编、视觉与自主探索的思考强度；日记压缩固定低档，留空则跟随模型默认。</small>
           </div>
           <button class="btn small primary" id="btn-save-efforts">保存</button>
         </div>
@@ -132,9 +132,6 @@ export async function renderBrain(root, ctx) {
             </label>
             <label class="field"><span>自主探索 / 反刍 (explore)</span>
               <select id="eff-explore">${effortOptions(String(autoCfg.explore_reasoning_effort || ""), "跟随主脑模型默认（推荐）")}</select>
-            </label>
-            <label class="field"><span>睡眠期 SELF.md 整合 (sleep)</span>
-              <select id="eff-sleep">${effortOptions(String(autoCfg.sleep_reasoning_effort ?? "high"), "跟随模型默认", "high")}</select>
             </label>
             <div class="setting-row" style="align-self:end;margin:0;padding:6px 0">
               <div><strong>工具返回直塞原图</strong><div><small>vision_read 等工具直接附带原图给主脑直看</small></div></div>
@@ -189,7 +186,6 @@ export async function renderBrain(root, ctx) {
       next.plugins.vision.reasoning_effort = String($("eff-vision")?.value ?? "high").trim();
       next.plugins.vision.multimodal_tool_output = Boolean($("eff-vis-mm")?.checked);
       next.autonomy.explore_reasoning_effort = String($("eff-explore")?.value ?? "").trim();
-      next.autonomy.sleep_reasoning_effort = String($("eff-sleep")?.value ?? "high").trim();
       const res = await api("/api/config/app", { method: "PUT", body: JSON.stringify(next) });
       if (res?.config) state.appCfg = res.config;
       toast("各场景思考强度已保存");
@@ -518,12 +514,10 @@ export async function renderBrain(root, ctx) {
               <label class="field"><span>自主浏览倾向 (0~1；0=关闭该项)</span><input id="auto-exp-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.explore_prob ?? 0.5}" title="0 = 关闭该项，非零按比例抽签；双 0 仅保留安静反刍" /></label>
               <label class="field"><span>主动搭话倾向 (0~1；0=关闭该项)</span><input id="auto-chat-prob" type="number" step="0.05" min="0" max="1" value="${autoCfg.proactive_chat_prob ?? 0.45}" title="0 = 关闭该项，非零按比例抽签；双 0 仅保留安静反刍" /></label>
             </div>
-            <small class="muted" style="display:block;margin-top:8px">证据复盘由「复盘最近对话」或睡眠整合触发，不参与随机活动权重。</small>
-            <small class="muted" style="display:block;margin-top:4px">可设置的思考强度在「模型与设置 → 模型与回复 → 模型分工与节奏」；日记压缩固定低档，人格/自我认知审校固定关闭、成长提案审校跟随模型默认。</small>
+            <small class="muted" style="display:block;margin-top:8px">可设置的思考强度在「模型与设置 → 模型与回复 → 模型分工与节奏」；日记压缩固定低档。</small>
             <div class="row" style="margin-top:14px">
               <button class="btn small" id="auto-run-explore">立即逛逛</button>
               <button class="btn small" id="auto-run-incubate">反刍群聊余温</button>
-              <button class="btn small primary" id="auto-run-reflect">复盘最近对话</button>
               <button class="btn small" id="auto-run-auto">随机活动一次</button>
             </div>
             ${
@@ -557,7 +551,6 @@ export async function renderBrain(root, ctx) {
                   <option value="explore">explore 探索</option>
                   <option value="chat_followup">chat_followup 群聊跟进</option>
                   <option value="reminder">reminder 定时提醒</option>
-                  <option value="evolution_idea">evolution_idea 自我想法（仅作便签参考，不自动转提案）</option>
                 </select>
               </div>
             </div>
@@ -617,7 +610,6 @@ export async function renderBrain(root, ctx) {
     };
     $("auto-run-explore").onclick = () => triggerMode("explore", "自主探索");
     $("auto-run-incubate").onclick = () => triggerMode("incubate", "离线余温反刍");
-    $("auto-run-reflect").onclick = () => triggerMode("self_evolve", "证据复盘");
     $("auto-run-auto").onclick = () => triggerMode("auto", "随机醒来");
 
     $("int-add-btn").onclick = async () => {

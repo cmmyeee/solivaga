@@ -52,8 +52,8 @@ def test_route_table_matches_pre_split_snapshot(tmp_path):
     app, _ = _app(tmp_path)
     got = _snapshot(app)
     assert got == expected
-    assert len(got) == 151  # 150 HTTP/WS route records + /static Mount
-    assert sum(1 for r in got if r["kind"] == "http") == 147
+    assert len(got) == 126  # 125 HTTP/WS route records + /static Mount
+    assert sum(1 for r in got if r["kind"] == "http") == 122
     assert sum(1 for r in got if r["kind"] == "websocket") == 3
     # api_route catch-all keeps all four verbs
     catch_all = next(r for r in got if r["path"].endswith("/ext/{subpath:path}"))

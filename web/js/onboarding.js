@@ -143,7 +143,7 @@ async function fetchSetupSnapshot() {
 const STEPS = [
   { id: "welcome", code: "01", short: "快速体检", title: "欢迎使用 Solivaga · 新手上手指南" },
   { id: "models", code: "02", short: "模型配置", title: "第一步：填写模型 API Key 与分工" },
-  { id: "persona", code: "03", short: "定制人设", title: "第二步：设置名字、人设与自我认知" },
+  { id: "persona", code: "03", short: "定制人设", title: "第二步：设置名字、人设与说话风格" },
   { id: "tuning", code: "04", short: "回复手感", title: "第三步：调整说话风格、节奏与隐私" },
   { id: "channels", code: "05", short: "QQ 与扩展", title: "第四步：接入 QQ、B 站与工具插件" },
   { id: "ops", code: "06", short: "日志与更新", title: "第五步：查看调用记录与安全更新" },
@@ -154,7 +154,7 @@ function renderStepBody(stepIdx, snap) {
     return `
       <div class="ob-lead">
         <strong>花 2 分钟认识你的数字生命控制台：</strong>
-        Solivaga 将「感知聊天、分层记忆、自主成长、多平台通道」统一在同一个本地主脑里。下面先自动检查当前就绪状态：
+        Solivaga 将「感知聊天、分层记忆、自主探索、多平台通道」统一在同一个本地主脑里。下面先自动检查当前就绪状态：
       </div>
 
       <div class="ob-check-grid">
@@ -200,8 +200,8 @@ function renderStepBody(stepIdx, snap) {
         <div class="ob-map-item"><div><strong>总览</strong><small>模型缓存 KPI、待处理提醒、全平台状态与实时调用流</small></div></div>
         <div class="ob-map-item"><div><strong>对话</strong><small>网页直接聊天测试、查看各个群聊消息</small></div></div>
         <div class="ob-map-item"><div><strong>聊天通道</strong><small>多平台总览与审阅箱、QQ 接入、B 站接入</small></div></div>
-        <div class="ob-map-item"><div><strong>人设与自我</strong><small>基础人设、自我认知、说话风格、临时笔记</small></div></div>
-        <div class="ob-map-item"><div><strong>记忆与成长</strong><small>记忆列表、认识的人、长对话摘要、入库记录与成长</small></div></div>
+        <div class="ob-map-item"><div><strong>人设与自我</strong><small>基础人设、成长时间线与说话风格</small></div></div>
+        <div class="ob-map-item"><div><strong>记忆与人物</strong><small>记忆列表、认识的人、长对话摘要与入库记录</small></div></div>
         <div class="ob-map-item"><div><strong>模型与提示词</strong><small>模型分工、API Key、系统提示词、自主与高级参数</small></div></div>
         <div class="ob-map-item"><div><strong>插件与能力</strong><small>插件、联网与梗库、表情包图库、MCP 工具</small></div></div>
         <div class="ob-map-item"><div><strong>调用与日志</strong><small>模型调用透视、实时状态、思考轨迹与原始 JSON</small></div></div>
@@ -245,17 +245,17 @@ function renderStepBody(stepIdx, snap) {
   if (stepIdx === 2) {
     return `
       <div class="ob-lead">
-        智能体的灵魂由「<b>固定宪法底盘</b>」和「<b>可演化活体自我</b>」两层组成——既能长期成长，又不会被群友带偏或乱改自己。
+        智能体的性格底色由「<b>基础人设 (persona.md)</b>」、「<b>成长时间线 (timeline.md)</b>」与「<b>说话风格 (planner_rules / voice_anchors)</b>」组成——全部可控可编辑，不会被群友带偏或乱改自己。
       </div>
 
       <div class="ob-card-grid">
         <div class="ob-info-card">
           <div class="ob-card-kicker">固定底色 · 基础人设</div>
           <h4>persona.md 与称呼设置</h4>
-          <p>在 <code>人设与记忆 → 人设与自我 → 基础人设</code> 中可随时修改：</p>
+          <p>在 <code>人设与自我 → 基础人设</code> 中可随时修改：</p>
           <ul class="ob-list">
             <li><b>自我称呼 / 机器人别名</b>：比如叫「小星」、别名填「星星」，群友喊昵称也能唤醒。</li>
-            <li><b>主人称呼</b>：决定它在自我认知里怎么称呼你。</li>
+            <li><b>主人称呼</b>：决定它在对话与存在事实里怎么称呼你。</li>
             <li><b>其他机器人称呼</b>：填群里别的 Bot 名字，避免它把别人和别的 Bot 的约定记错到自己头上。</li>
             <li><b>persona.md 正文</b>：写清性格底色、说话长短偏好、边界禁忌（如不代写代码/不泄密）。</li>
           </ul>
@@ -263,15 +263,15 @@ function renderStepBody(stepIdx, snap) {
         </div>
 
         <div class="ob-info-card">
-          <div class="ob-card-kicker">长期成长 · PR 审阅护栏</div>
-          <h4>活体自我 SELF.md 与成长提案箱</h4>
+          <div class="ob-card-kicker">形象与纪念 · 个性化</div>
+          <h4>成长纪念记录与自定义外观</h4>
           <ul class="ob-list">
-            <li><b>SELF.md</b>：记录它在互动中形成的近期关注与自我体会，支持章节加锁与历史版本一键回滚。</li>
-            <li><b>PR 成长提案箱（默认开启）</b>：模型提出自我信念更新或 <code>SKILL.md</code> 软技能时，<b>不会直接生效</b>，而是经过多日多证据门槛与 Critic 审校后，等你一键批准或驳回。</li>
+            <li><b>成长纪念记录 (timeline.md)</b>：记录上线日期、主脑模型切换与重要节点，可随时手动补充。</li>
+            <li><b>说话风格 (planner_rules)</b>：可在系统提示词页调整聊天长短、节奏与分寸。</li>
             <li><b>外观与形象</b>：可上传专属头像、封面壁纸并切换主题强调色。</li>
           </ul>
           <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
-            <button type="button" class="btn small tonal" data-ob-jump="memory:growth">查看成长提案与技能 →</button>
+            <button type="button" class="btn small tonal" data-ob-jump="persona:voice">查看说话风格 →</button>
             <button type="button" class="btn small" data-ob-branding="1">自定义头像与外观 →</button>
           </div>
         </div>
@@ -308,18 +308,18 @@ function renderStepBody(stepIdx, snap) {
           <div class="ob-card-kicker">记忆 · 隐私 · 表情包</div>
           <h4>运行时高级参数</h4>
           <ul class="ob-list">
-            <li><b>私域素材进全局自我策略</b>：默认<code>脱敏（推荐）</code>；最严选<code>完全隔离</code>。它控制私聊/陌生人素材是否写入全局自我层，统一记忆池是否共享由「人设与记忆」单独控制。</li>
+            <li><b>隐私隔离模式</b>：默认多端共享统一记忆池（公开评论区始终物理隔离）；可在「记忆与人物」一键切换严格按窗隔离。</li>
             <li><b>短期热窗口 (HotSession)</b>：活跃时保留多轮思路与工具结果，尽量避免重复发送相同前缀；缓存效果取决于服务商支持。</li>
-            <li><b>自动偷图 / 视觉思考强度 / 打字拆气泡延迟</b>：拟真手感全在这里调。</li>
+            <li><b>视觉思考强度 / 打字拆气泡延迟 / 表情包冷却</b>：拟真手感全在这里调。</li>
           </ul>
           <button type="button" class="btn xs tonal" data-ob-jump="brain:knobs">查看高级参数 →</button>
         </div>
 
         <div class="ob-info-card">
-          <div class="ob-card-kicker">24h 生活感 · 定时复盘</div>
-          <h4>自主探索与睡眠整合</h4>
-          <p>控制它冷场时是否自己看点东西、是否允许 QQ 主动发话（默认关闭），以及每天定时（如凌晨 03:30）或按间隔自动整理 <code>SELF.md</code>。</p>
-          <button type="button" class="btn xs tonal" data-ob-jump="brain:autonomy">前往自主与意图 →</button>
+          <div class="ob-card-kicker">24h 生活感 · 自主节奏</div>
+          <h4>自主探索与小念头</h4>
+          <p>控制它冷场时是否自己逛网反刍、是否允许 QQ 主动发话（默认关闭），并随时管理它的未闭环小念头与提醒。</p>
+          <button type="button" class="btn xs tonal" data-ob-jump="brain:autonomy">前往自主与待办 →</button>
         </div>
       </div>
     `;

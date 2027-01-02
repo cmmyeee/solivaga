@@ -41,7 +41,6 @@ CONFIG_ALIASES = {
         "g": "guard",
         "npkCfg": "plugins.napuketto",
     },
-    "js/pages/growth_skills.js": {"gcfg": "growth"},
     # 只拉 /api/plugins 的页面，没有页面级 config 别名
     "js/pages/plugins.js": {},
 }
@@ -157,6 +156,11 @@ def test_page_config_writes_and_alias_reads_reference_real_fields():
         "max_core_highlights",
         "submit_nickname",
         "feedback_contact",
+        "sleep_reasoning_effort",
+        "sleep_consolidate_enabled",
+        "max_active_self_notes",
+        "proposal_review_required",
+        "private_self_policy",
     ):
         assert retired not in all_js, f"retired config field still referenced by frontend: {retired}"
 
@@ -212,6 +216,12 @@ def test_frontend_api_paths_are_all_present_in_route_snapshot():
         "/api/plugins/stream_vision",
         "/api/brain/day_stream",
         "/api/brain/social_outcomes",
+        "/api/growth/",
+        "/api/skills",
+        "/api/self_model",
+        "/api/memory/self_notes",
+        "/api/brain/expressions",
+        "/api/persona/evolution",
     ):
         assert retired not in text, f"retired API route still referenced by frontend: {retired}"
 

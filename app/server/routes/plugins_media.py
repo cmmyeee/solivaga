@@ -381,34 +381,6 @@ def register_plugins_routes(ctx: RouterContext) -> None:
         )
         return {"ok": True, "items": [dict(r) for r in rows]}
 
-    @app.get("/api/memory/self_notes")
-    async def list_self_notes() -> dict[str, Any]:
-        return {
-            "active": await runtime.self_notes.list_active(limit=30),
-            "archived": await runtime.self_notes.list_archived(limit=30),
-        }
-
-    @app.post("/api/memory/self_notes")
-    async def add_self_note(payload: dict[str, Any]) -> dict[str, Any]:
-        txt = str(payload.get("narrative") or "").strip()
-        if not txt:
-            raise HTTPException(status_code=400, detail="narrative 不能为空")
-        item = await runtime.self_notes.add_note(
-            txt,
-            weight=float(payload.get("weight") or 1.0),
-            source_stream="web_manual",
-            max_active=runtime.config.app.memory.max_active_self_notes,
-            trigger=str(payload.get("trigger") or "").strip(),
-        )
-        return {"ok": True, "item": item}
-
-    @app.delete("/api/memory/self_notes/{note_id}")
-    async def delete_self_note(note_id: str) -> dict[str, Any]:
-        ok = await runtime.self_notes.delete_note(note_id)
-        if not ok:
-            raise HTTPException(status_code=404, detail="SelfNote 不存在")
-        return {"ok": True}
-
 def register_media_routes(ctx: RouterContext) -> None:
     app = ctx.app
     runtime = ctx.runtime

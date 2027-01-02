@@ -10,7 +10,6 @@ from typing import Any
 from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
-from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault
 from app.policy import (
     memory_unit_visible,
@@ -43,17 +42,7 @@ def _not_group(c: ToolContext) -> bool:
     return c.chat_type != "group"
 
 def _autonomy_or_web(c: ToolContext) -> bool:
-    return resolve_surface(c) in ("autonomy_solo", "autonomy_evolve") or policy_for(c).can_use_owner_tools
-
-
-def check_self_mutation_allowed(ctx: ToolContext, *, action: str) -> dict[str, Any] | None:
-    """Single gate for every self/persona/expression mutation entry."""
-    if policy_for(ctx).can_mutate_self:
-        return None
-    return {
-        "ok": False,
-        "error": f"权限限制：当前场景不允许 {action}（仅主人私密入口或自主复盘可执行）。",
-    }
+    return resolve_surface(c) == "autonomy_solo" or policy_for(c).can_use_owner_tools
 
 
 def is_privileged_memory_writer(ctx: ToolContext) -> bool:
@@ -61,7 +50,7 @@ def is_privileged_memory_writer(ctx: ToolContext) -> bool:
     policy = policy_for(ctx)
     return bool(
         policy.can_use_owner_tools
-        or policy.surface in ("autonomy_solo", "autonomy_evolve")
+        or policy.surface == "autonomy_solo"
     )
 
 _BAD_MEMORY_RE = re.compile(
@@ -75,13 +64,9 @@ def build_env(
     config: ConfigManager,
     vault: MemoryVault,
     indexer: MemoryIndexer,
-    self_notes: Any = None,
     artifacts: Any = None,
     persons: Any = None,
-    persona_store: Any = None,
     self_timeline: Any = None,
-    self_model: Any = None,
-    proposal_store: Any = None,
     compaction: Any = None,
     get_onebot: Any = None,
     firewall: Any = None,
@@ -113,70 +98,6 @@ def build_env(
     async def _v2_memory_enabled() -> bool:
         # V1 runtime engine is retired: memory tools always take the V2 single-write path.
         return hasattr(indexer, "write_memory")
-
-    async def _private_self_policy() -> str:
-        """隐私档位：私域素材能否沉淀进全局自我层（isolated / abstracted / open）。"""
-        p = str(getattr(config.app.memory, "private_self_policy", "abstracted") or "abstracted").strip().lower()
-        return p if p in ("isolated", "abstracted", "open") else "abstracted"
-
-    async def _known_person_names() -> set[str]:
-        """已知人名集合：私域素材沉淀成自我叙事时，点了名的一律拦下。"""
-        if persons is None:
-            return set()
-        try:
-            rows = await persons.list_all(limit=120)
-        except Exception:
-            return set()
-        out: set[str] = set()
-        for r in rows:
-            for nm in (getattr(r, "display_name", "") or "", getattr(r, "canonical_name", "") or ""):
-                s = str(nm).strip()
-                if len(s) >= 2:
-                    out.add(s)
-            for al in (getattr(r, "aliases", None) or []):
-                s = str(al).split(":")[-1].strip()
-                if len(s) >= 2:
-                    out.add(s)
-            for card in (getattr(r, "group_cards", None) or {}).values():
-                s = str(card or "").strip()
-                if len(s) >= 2:
-                    out.add(s)
-        return out
-
-    def _bot_self_name() -> str:
-        return str(getattr(getattr(config.app, "persona", None), "name", "") or "")
-
-    async def _private_self_write_check(text: str, *, trusted: bool, private_window: bool) -> dict[str, Any] | None:
-        """私域/非主人窗口要把内容写进全局自我层时的统一门禁。
-
-        通过返回 None；被拦返回可直接回给模型的错误 dict。
-        三条写入路径（remember self_note / self_note_add / self_model_edit milestone）必须共用它，
-        否则任何一条漏网都能把私聊内容灌进所有群聊的系统前缀。
-        """
-        _psp = await _private_self_policy()
-        _trusted = bool(trusted)
-        _private_window = bool(private_window)
-        if _psp == "open":
-            return None
-        if not _trusted or _private_window:
-            if _psp == "isolated":
-                return {
-                    "ok": False,
-                    "policy": _psp,
-                    "error": "当前隐私档位＝完全隔离：私域/非主人窗口不写全局自我层（会注入所有聊天）。"
-                             "这一轮请改投 pool=episode 记这里发生的事，或 pool=skip 不写。",
-                }
-            _ok_txt, _why = sanitize_private_self_text(
-                text, self_name=_bot_self_name(), known_names=await _known_person_names()
-            )
-            if not _ok_txt:
-                return {
-                    "ok": False,
-                    "policy": _psp,
-                    "error": f"私域素材写不进全局自我层（{_why}）：改成第一人称、别带原话/人名、别带只有这个窗口知道的时间地点，"
-                             "只写「我因此学到或改了什么」。具体事请用 pool=episode。",
-                }
-        return None
 
     async def _write_knowledge_memory(
         *,
@@ -304,13 +225,9 @@ def build_env(
         config=config,
         vault=vault,
         indexer=indexer,
-        self_notes=self_notes,
         artifacts=artifacts,
         persons=persons,
-        persona_store=persona_store,
         self_timeline=self_timeline,
-        self_model=self_model,
-        proposal_store=proposal_store,
         compaction=compaction,
         get_onebot=get_onebot,
         firewall=firewall,
@@ -319,13 +236,8 @@ def build_env(
         on_memory_mutated=on_memory_mutated,
         _notify_memory_mutated=_notify_memory_mutated,
         _v2_memory_enabled=_v2_memory_enabled,
-        _private_self_policy=_private_self_policy,
-        _known_person_names=_known_person_names,
-        _bot_self_name=_bot_self_name,
-        _private_self_write_check=_private_self_write_check,
         _write_knowledge_memory=_write_knowledge_memory,
         _memory_visible_here=_memory_visible_here,
         _try_write_knowledge_memory=_try_write_knowledge_memory,
-        check_self_mutation_allowed=check_self_mutation_allowed,
         is_privileged_memory_writer=is_privileged_memory_writer,
     )

@@ -10,7 +10,6 @@ from typing import Any
 from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
-from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault, VaultSecurityError
 from app.memory.scopes import scope_is_private
 from app.policy import (
@@ -25,13 +24,9 @@ def build_search_handlers(env):
     config = env.config
     vault = env.vault
     indexer = env.indexer
-    self_notes = env.self_notes
     artifacts = env.artifacts
     persons = env.persons
-    persona_store = env.persona_store
     self_timeline = env.self_timeline
-    self_model = env.self_model
-    proposal_store = env.proposal_store
     compaction = env.compaction
     get_onebot = env.get_onebot
     firewall = env.firewall
@@ -39,10 +34,6 @@ def build_search_handlers(env):
     intentions = env.intentions
     on_memory_mutated = env.on_memory_mutated
     _notify_memory_mutated = env._notify_memory_mutated
-    _private_self_policy = env._private_self_policy
-    _known_person_names = env._known_person_names
-    _bot_self_name = env._bot_self_name
-    _private_self_write_check = env._private_self_write_check
     _write_knowledge_memory = env._write_knowledge_memory
     _memory_visible_here = env._memory_visible_here
     _try_write_knowledge_memory = env._try_write_knowledge_memory
@@ -207,37 +198,6 @@ def build_search_handlers(env):
                 if mid and mid not in ctx.searched_memory_ids:
                     ctx.searched_memory_ids.append(mid)
 
-        # A 方案：自我层合并后，也要能被检索到——否则"我当时的想法"永远搜不出来。
-        # 严格隔离：仅主人私聊/Web 控制台/自主复盘允许检索 self_notes，防止群聊或陌生私聊泄露内部独白。
-        self_hits: list[dict[str, Any]] = []
-        allow_self_notes = bool(policy_for(ctx).can_read_self_layer)
-        if allow_self_notes and self_notes is not None and query.strip():
-            try:
-                _escaped_q = (
-                    query.strip()
-                    .replace("\\", "\\\\")
-                    .replace("%", "\\%")
-                    .replace("_", "\\_")
-                )
-                _pat = f"%{_escaped_q}%"
-                _rows = await self_notes.db.fetchall(
-                    "SELECT note_id, narrative, trigger_text, used_count FROM self_notes "
-                    "WHERE archived = 0 AND (narrative LIKE ? ESCAPE '\\' OR trigger_text LIKE ? ESCAPE '\\') "
-                    "ORDER BY weight DESC, last_used_at DESC LIMIT 5",
-                    (_pat, _pat),
-                )
-                self_hits = [
-                    {
-                        "note_id": str(r["note_id"]),
-                        "narrative": str(r["narrative"]),
-                        "trigger": str(r.get("trigger_text") or ""),
-                        "used_count": int(r.get("used_count") or 0),
-                    }
-                    for r in _rows
-                ]
-            except Exception:
-                self_hits = []
-
         hint = (
             "以上为长期记忆（quotes 为原始聊天原话）；需翻更完整前后文请用 chat_history_read，"
             "发现记错可用 memory_correct 修正。"
@@ -246,7 +206,6 @@ def build_search_handlers(env):
             "ok": True,
             "count": len(v2_memories),
             "memories": v2_memories,
-            "self_memories": self_hits,
             "hint": hint,
         }
         if engine_name == "v2":

@@ -155,7 +155,6 @@ def register_config_models_routes(ctx: RouterContext) -> None:
         try:
             _audit: list[str] = []
             _pairs = [
-                ("memory.private_self_policy", old.memory.private_self_policy, next_cfg.memory.private_self_policy),
                 ("memory.strict_group_privacy", old.memory.strict_group_privacy, next_cfg.memory.strict_group_privacy),
                 ("memory.unified_memory_pool", old.memory.unified_memory_pool, next_cfg.memory.unified_memory_pool),
                 ("onebot.enabled", old.onebot.enabled, next_cfg.onebot.enabled),
@@ -288,8 +287,6 @@ def register_config_models_routes(ctx: RouterContext) -> None:
             "ok": True,
             "content": runtime.config.read_core_persona_text(),
             "merged_preview": runtime.config.read_persona_text(),
-            "voice_style_preview": runtime.config.read_voice_style_text(),
-            "evolution": runtime.persona_store.state_dict(),
             "born_date": str(
                 getattr(runtime.config.app.persona, "born_date", "")
                 or (getattr(tl, "born_date", "") if tl is not None else "")
@@ -341,7 +338,6 @@ def register_config_models_routes(ctx: RouterContext) -> None:
 
             assembled = inspect_assembled_system_prompts(
                 runtime.config,
-                self_model=getattr(runtime, "self_model", None),
                 self_timeline=getattr(runtime, "self_timeline", None),
                 meme_vault=getattr(runtime, "meme_vault", None),
             )

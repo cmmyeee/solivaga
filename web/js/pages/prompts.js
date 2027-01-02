@@ -1,7 +1,7 @@
 import { esc } from "../../md.js";
 import { $, api, fmtTime, toast } from "../api.js";
 import { STAGE_LABELS, state, triggerLabel } from "../state.js";
-import { renderFlowStepCard, renderTurnDetailHtml, renderTurnRowHtml } from "../flow_viewer.js?v=173";
+import { renderFlowStepCard, renderTurnDetailHtml, renderTurnRowHtml } from "../flow_viewer.js?v=174";
 
 const PROMPT_STAGE_TEXT = {
   persona_core: "① 主脑 Planner · 核心人格",
@@ -15,26 +15,21 @@ const PROMPT_STAGE_TEXT = {
   consolidator_side_products: "④ 记忆整编 · 人物与纠错",
   compaction_diary: "⑤ 日记压缩 · 第一人称经历",
   autonomy_system: "⑥ 自主探索 · 冲浪与分享",
-  reflection_interact: "④ 自主与反思 · 互动后证据复盘",
-  reflection_sleep_public: "④ 自主与反思 · 睡眠期公开 SELF.md",
-  reflection_sleep_private: "④ 自主与反思 · 睡眠期私聊体会",
-  growth_critic: "⑤ 审核与辅助 · 成长提案对抗审稿",
-  bilibili_video_summary: "⑤ 审核与辅助 · B 站视频要点备忘",
-  constitution_gate: "⑦ 宪法审校 · 人格演化",
+  bilibili_video_summary: "⑤ 辅助 · B 站视频要点备忘",
 };
 
-// 5 大分组（与后端 PromptSpec.group 对齐）：① 主脑对话 / ② 视觉看图 / ③ 记忆与日记 / ④ 自主与反思演化 / ⑤ 审核与辅助
+// 5 大分组（与后端 PromptSpec.group 对齐）：① 主脑对话 / ② 视觉看图 / ③ 记忆与日记 / ④ 自主探索 / ⑤ 辅助
 const PROMPT_GROUPS = [
   { id: "planner", title: "① 主脑对话", hint: "日常群聊/私聊/网页 messages[0] 的静态前缀" },
   { id: "vision", title: "② 视觉看图", hint: "入站速记、批量速记、放大重读与 OCR" },
   { id: "memory", title: "③ 记忆与日记", hint: "记忆整编与第一人称经历日记压缩" },
-  { id: "autonomy", title: "④ 自主与反思演化", hint: "独处冲浪、互动后证据复盘、睡眠期自我编纂" },
-  { id: "guard", title: "⑤ 审核与辅助", hint: "宪法审校、成长提案对抗审稿、B 站视频备忘" },
+  { id: "autonomy", title: "④ 自主探索", hint: "独处冲浪、好奇心探索与随口分享" },
+  { id: "guard", title: "⑤ 辅助", hint: "B 站视频要点备忘等辅助提示词" },
 ];
 
 const SEG_SOURCE_BADGE = {
   editable_prompt: ["可编辑提示词", "accent"],
-  dynamic_store: ["来自文件 / SELF.md", "gold"],
+  dynamic_store: ["来自文件", "gold"],
   auto_generated: ["自动生成", "green"],
 };
 
@@ -147,7 +142,7 @@ export async function renderPrompts(root, ctx = null, opts = {}) {
       return c.includes("[T线程") || c.includes("used_memory_ids") || c.includes("reply_plans") || c.includes("只输出单个紧凑 JSON");
     }
     if (k === "autonomy_system") {
-      return c.includes("优先看真正长见识") || c.includes("used_self_note_ids");
+      return c.includes("优先看真正长见识");
     }
     if (k === "consolidator_side_products") {
       return c.includes("style_pairs") || c.includes("feedback_lesson");

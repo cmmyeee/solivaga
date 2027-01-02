@@ -1,13 +1,11 @@
 import { esc, renderInlineMarkdown, renderMarkdown } from "../../md.js";
 import { $, api, closeModal, fmtDateTime, showModal, toast, toggleSwitchHtml } from "../api.js";
 import { state } from "../state.js";
-import { renderGrowthAndSkills } from "./growth_skills.js?v=173";
 
 const POOL_META = {
   knowledge: { label: "通用知识", badge: "accent" },
   episode: { label: "聊天经历", badge: "green" },
   stream_lore: { label: "群内黑话", badge: "gold" },
-  self_note: { label: "自我笔记", badge: "green" },
   intention: { label: "待办想法", badge: "amber" },
   skip: { label: "已跳过", badge: "" },
 };
@@ -59,10 +57,6 @@ function shortVisibility(v) {
 }
 
 export async function renderMemory(root, ctx) {
-  if (state.memTab === "growth") {
-    await renderGrowthAndSkills(root, ctx);
-    return;
-  }
   const cfg = await api("/api/config/app");
   state.appCfg = cfg;
   const memCfg = cfg.memory || {};
@@ -204,7 +198,6 @@ export async function renderMemory(root, ctx) {
                 ["", "全部"],
                 ["episode", "聊天经历"],
                 ["knowledge", "通用知识"],
-                ["self_note", "自我笔记"],
                 ["intention", "待办想法"],
                 ["skip", "已跳过"],
               ]

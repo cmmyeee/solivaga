@@ -194,7 +194,6 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     channel_label = str(channel_hints.channel_label or "").strip()
     include_meme_palette = bool(channel_hints.include_meme_palette)
     thread_context = window.thread_context
-    skill_index = channel_hints.skill_index
     now_dt = datetime.now()
     now_str = now_dt.strftime("%Y-%m-%d %H:%M (%A)")
     now_ms = int(now_dt.timestamp() * 1000)
@@ -554,50 +553,12 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
     if bot_rule_lines and not is_hot_delta:
         blocks.append("【相处规矩】\n" + "\n".join(bot_rule_lines[:4]))
 
-    raw_self_notes = list(getattr(recall, "self_notes", []) or [])
-    living_self_preview = ""
-    if env.self_model is not None and hasattr(env.self_model, "render_prompt_block"):
-        try:
-            living_self_preview = str(env.self_model.render_prompt_block() or "").strip()
-        except Exception:
-            living_self_preview = ""
-    living_self_norm = re.sub(r"[\s，。！？、,.!?]", "", living_self_preview.lower()) if living_self_preview else ""
-    # 单一自我：自我层不按窗口切分；已被吸收进静态 SELF.md 的短期草稿自动去重，不重复占上下文。
-    note_lines: list[str] = []
-    # 隐私档位＝完全隔离时，私域来源的自我认识不进其它窗口（历史遗留笔记也有 origin_scope 可查）
-    _self_policy = str(getattr(config.app.memory, "private_self_policy", "abstracted") or "abstracted").strip().lower()
-    for n in raw_self_notes:
-        _n_src = str(n.get("source_stream") or "")
-        if _n_src == "dsh_evolution":
-            continue
-        # 仅在严格隔离模式下于群聊屏蔽独处笔记；默认 unified 单脑模式共享极简自我备忘
-        if privacy_mode == "strict" and stream.chat_type == "group" and _n_src == "autonomy:self":
-            continue
-        if (
-            _self_policy == "isolated"
-            and stream.chat_type != "web"
-            and scope_is_private(str(n.get("origin_scope") or ""))
-        ):
-            continue
-        narr_txt = str(n.get("narrative") or "").strip()
-        if living_self_norm and narr_txt:
-            probe = re.sub(r"[\s，。！？、,.!?]", "", narr_txt.lower())[:18]
-            if len(probe) >= 8 and probe in living_self_norm:
-                continue
-        n_ts = int(n.get("updated_at") or n.get("created_at") or 0)
-        age_lbl = format_compact_relative_age(n_ts, now_ms) if n_ts > 0 else ""
-        age_prefix = f"({age_lbl}) " if age_lbl else ""
-        note_lines.append(f"- [self:{n.get('note_id')}] {age_prefix}{narr_txt}")
-    sn_lines = note_lines[:3]
     if not is_hot_delta and not is_public_thread and intentions_snapshot and intentions_snapshot.strip() not in ("", "（暂无未完成念头）", "（暂无）"):
         blocks.append(
             "【没闭环的事】\n"
             + intentions_snapshot.strip()
-            + "\n（可用 intention_manage 的 action=complete/abandon 闭环；"
-            "evolution_idea 仅作备忘参考，不自动生成成长提案。）"
+            + "\n（可用 intention_manage 的 action=complete/abandon 闭环）"
         )
-    if not is_hot_delta and not is_public_thread and sn_lines:
-        blocks.append("【自我备忘】\n" + "\n".join(sn_lines))
 
     kept_ts_list = [int(m.get("created_at") or 0) for m in kept_msgs if m.get("created_at")]
     min_kept_ts = min(kept_ts_list) if kept_ts_list else 0
@@ -698,9 +659,6 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
 
     if channel_style_hint and channel_style_hint.strip():
         blocks.append(f"【当前场合分寸】{escape_xml_delimiters(channel_style_hint.strip()[:320])}")
-
-    if not is_hot_delta and skill_index and skill_index.strip():
-        blocks.append(skill_index.strip())
 
     has_meme_palette = bool(include_meme_palette and render_meme_palette(env.meme_vault))
     if not is_hot_delta and not is_public_thread and not has_meme_palette and sticker_hint and sticker_hint.strip():
@@ -949,7 +907,7 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
         blocks.append("\n".join(anchor_parts))
     turn_block = "\n".join(turn_facts)
     system_content, system_hash = build_planner_system_prompt(
-        config, self_model=env.self_model, self_timeline=env.self_timeline, meme_vault=env.meme_vault,
+        config, self_timeline=env.self_timeline, meme_vault=env.meme_vault,
         include_meme_palette=include_meme_palette,
     )
     if is_hot_delta:

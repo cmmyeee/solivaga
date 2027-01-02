@@ -1,9 +1,9 @@
 import { esc, renderInlineMarkdown } from "../../md.js";
 import { $, api, cacheHitStats, fmtTime, toast } from "../api.js";
 import { EFFORT_LABELS, ROLE_META, STAGE_LABELS, state, triggerLabel } from "../state.js";
-import { renderLogs } from "./logs.js?v=173";
-import { openTurnInspectModal } from "../flow_viewer.js?v=173";
-import { renderPrompts } from "./prompts.js?v=173";
+import { renderLogs } from "./logs.js?v=174";
+import { openTurnInspectModal } from "../flow_viewer.js?v=174";
+import { renderPrompts } from "./prompts.js?v=174";
 
 // =========================================================================
 // UNIFIED MANUAL DEBUG TRIGGERS (Exposed in both #debug/live & ⚡ Drawer)
@@ -20,18 +20,6 @@ const DEBUG_ACTIONS = [
     label: "反刍群聊余温",
     endpoint: "POST /autonomy/trigger · incubate",
     run: () => api("/api/autonomy/trigger", { method: "POST", body: JSON.stringify({ mode: "incubate" }) }),
-  },
-  {
-    id: "self_evolve",
-    label: "复盘对话",
-    endpoint: "POST /autonomy/trigger · self_evolve",
-    run: () => api("/api/autonomy/trigger", { method: "POST", body: JSON.stringify({ mode: "self_evolve" }) }),
-  },
-  {
-    id: "sleep_consolidate",
-    label: "整理自我认知",
-    endpoint: "POST /self_model/consolidate",
-    run: () => api("/api/self_model/consolidate", { method: "POST", body: JSON.stringify({}) }),
   },
   {
     id: "consolidate_now",

@@ -134,21 +134,8 @@ def register_brain_views_routes(ctx: RouterContext) -> None:
                 "model": p_mod,
                 "provider": p_prov,
                 "prompt_keys": ["persona_core", "autonomy_system"],
-                "summary": "空闲时刷网学习新梗/硬新闻、证据复盘与沉淀自我笔记",
+                "summary": "空闲时刷网学习新梗/硬新闻、反刍与冷场互动",
                 "recent_count": stage_counts.get("autonomy", 0),
-            },
-            {
-                "id": "constitution_gate",
-                "group": "side",
-                "step": "⑦ 宪法审校",
-                "name": "Constitution Gate",
-                "role": "consolidator",
-                "enabled": bool(c_mod),
-                "model": c_mod,
-                "provider": c_prov,
-                "prompt_keys": ["constitution_gate"],
-                "summary": "审校人格演化改动是否冲突核心主干或引入 SOP/AI 腔",
-                "recent_count": stage_counts.get("constitution_gate", 0),
             },
         ]
 
@@ -225,52 +212,3 @@ def register_brain_views_routes(ctx: RouterContext) -> None:
     async def clear_llm_flows() -> dict[str, Any]:
         cleared = runtime.router.clear_flow_records()
         return {"ok": True, "cleared": cleared}
-
-    @app.post("/api/persona/evolution")
-    async def mutate_persona_evolution(payload: dict[str, Any]) -> dict[str, Any]:
-        """Legacy persona evolution endpoint now routes into unified SELF.md (or growth PR)."""
-        act = str(payload.get("action") or "add").strip().lower()
-        sm = getattr(runtime, "self_model", None)
-        if sm is None:
-            raise HTTPException(status_code=503, detail="self_model 未初始化")
-        if act == "rollback":
-            try:
-                ver = int(payload.get("version") or 0)
-            except Exception as exc:
-                raise HTTPException(status_code=400, detail="请提供有效的版本号") from exc
-            st = sm.rollback(ver, source="owner_webui")
-            return {"ok": True, "evolution": st, "result": {"ok": True, "version": ver}, "routed_to": "self_model"}
-        if act in ("add", "update"):
-            trait = str(payload.get("trait") or "").strip()
-            cat = str(payload.get("category") or "identity")
-            sec_map = {
-                "self_understanding": "identity",
-                "attitude_notes": "identity",
-                "interests": "interests_and_life",
-                "self_boundaries": "social_resonance",
-                "speaking_habits": "voice_awareness",
-                "voice_demos": "voice_awareness",
-                "avoid_tics": "voice_awareness",
-            }
-            sec = sec_map.get(cat, "identity")
-            pr_req = bool(getattr(getattr(runtime.config.app, "growth", None), "proposal_review_required", True))
-            if pr_req and getattr(runtime, "growth_proposals", None) is not None:
-                sub = await runtime.growth_proposals.submit_proposal(
-                    kind="self_belief",
-                    title=f"人格调整提案：{trait[:40]}",
-                    summary=str(payload.get("reason") or "主人网页调整")[:200],
-                    payload={"deltas": [{"op": "add", "section": sec, "statement": trait, "trigger": str(payload.get("reason") or "")}]},
-                    evidence_msg_ids=[],
-                    source="owner_webui_persona_evolution",
-                    source_scope="web",
-                    current_self_md=sm.render_markdown(),
-                )
-                return {"ok": True, "staged": True, "proposal": sub, "routed_to": "growth_proposals"}
-            res = sm.apply_deltas(
-                [{"op": "add", "section": sec, "statement": trait, "trigger": str(payload.get("reason") or "")}],
-                summary="owner_webui 人格调整",
-                source="self_model_edit",
-                source_scope="web",
-            )
-            return {"ok": bool(res.get("ok", True)), "evolution": sm.state_dict(), "result": res, "routed_to": "self_model"}
-        raise HTTPException(status_code=400, detail=f"旧 persona_store 分支操作 {act} 已收拢，请使用 self_model 或 growth_proposals API")

@@ -166,7 +166,7 @@ def visibility_clause(
     if surface == "owner_private":
         return "1=1", []
     # 3. Autonomy: never inherit owner/web privileges; always see its own stream.
-    if surface in ("autonomy_solo", "autonomy_evolve"):
+    if surface == "autonomy_solo":
         if mode == "strict":
             return "(visibility = 'global' OR visibility = 'stream:autonomy:self')", []
         return (

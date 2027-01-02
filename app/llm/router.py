@@ -76,8 +76,6 @@ def _infer_stage(role: str, messages: list[dict[str, Any]]) -> str:
             if isinstance(c, str):
                 sys_txt = c[:300]
             break
-    if "宪法审校员" in sys_txt:
-        return "constitution_gate"
     if "经历日记" in sys_txt:
         return "compaction_diary"
     if "记忆与反思整理" in sys_txt or "原子事件" in sys_txt:

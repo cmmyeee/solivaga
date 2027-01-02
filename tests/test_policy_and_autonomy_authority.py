@@ -2,11 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
-
 from app.bilibili.policy import can_use_tool as bili_can_use_tool
 from app.bilibili.policy import resolve_surface as resolve_bili_surface
-from app.plugins.memory_tools.common import check_self_mutation_allowed
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
 from app.plugins.surf_tools import register_surf_tools
 from app.plugins.vision_tools import VisionReader
@@ -43,22 +40,17 @@ def _ctxs():
             "autonomy:self", "autonomy", "group", "SELF", "SELF", False, "group_social",
             trigger_type="proactive", autonomy_mode="explore",
         ),
-        "autonomy_evolve": ToolContext(
-            "autonomy:self", "autonomy", "autonomy", "SELF", "SELF", False, "",
-            trigger_type="self_evolve", autonomy_mode="self_evolve",
-        ),
     }
 
 
 def test_surface_policy_matrix_matches_frozen_table():
     ctxs = _ctxs()
     expected = {
-        "owner_private": ("owner_private", True, True, True, True, True, True, True),
-        "trusted_dm": ("trusted_dm", False, False, False, False, False, True, True),
-        "group_social": ("group_social", False, False, False, False, False, True, True),
-        "public_square": ("public_square", False, False, False, False, False, False, False),
-        "autonomy_solo": ("group_social", False, False, True, False, False, True, True),
-        "autonomy_evolve": ("group_social", False, True, True, False, False, True, True),
+        "owner_private": ("owner_private", True, True, True, True, True),
+        "trusted_dm": ("trusted_dm", False, False, False, True, True),
+        "group_social": ("group_social", False, False, False, True, True),
+        "public_square": ("public_square", False, False, False, False, False),
+        "autonomy_solo": ("group_social", False, False, False, True, True),
     }
     assert set(SURFACE_POLICIES) == set(expected)
     for name in ("web_owner", "owner_dm"):
@@ -75,11 +67,9 @@ def test_surface_policy_matrix_matches_frozen_table():
     assert resolve_surface(ctxs["public"]) == "public_square"
     assert resolve_surface(ctxs["autonomy_solo"]) == "autonomy_solo"
     assert ctxs["autonomy_solo"].is_autonomy is True
-    assert resolve_surface(ctxs["autonomy_evolve"]) == "autonomy_evolve"
-    assert ctxs["autonomy_evolve"].is_self_evolve is True
     for ctx in ctxs.values():
         p = policy_for(ctx)
-        got = (p.trust_tier, p.can_use_owner_tools, p.can_mutate_self, p.can_read_self_layer, p.can_read_owner_artifacts, p.can_read_all_streams_in_strict, p.can_create_person, p.allow_public_unsafe_tools)
+        got = (p.trust_tier, p.can_use_owner_tools, p.can_read_owner_artifacts, p.can_read_all_streams_in_strict, p.can_create_person, p.allow_public_unsafe_tools)
         assert got == expected[p.surface], (ctx.stream_id, p.surface, got)
 
 
@@ -192,48 +182,6 @@ def test_cross_stream_history_surface_rules():
     assert not can_read_cross_stream_history(group_owner, "bilibili:comment:1:2:3", "public_thread", privacy_mode="unified")
     assert not can_read_cross_stream_history(group_owner, "web:main", "web", privacy_mode="strict")
     assert not can_read_cross_stream_history(public, "web:main", "web", privacy_mode="unified")
-
-
-@pytest.mark.parametrize("ctx_name", ["autonomy_solo", "group_owner"])
-def test_self_mutation_gate_denies_autonomy_and_group_owner(ctx_name):
-    p = policy_for(_ctxs()[ctx_name])
-    assert p.can_mutate_self is False
-    assert check_self_mutation_allowed(_ctxs()[ctx_name], action="test") is not None
-    assert policy_for(_ctxs()["web_owner"]).can_mutate_self is True
-    assert policy_for(_ctxs()["autonomy_evolve"]).can_mutate_self is True
-    assert check_self_mutation_allowed(_ctxs()["autonomy_evolve"], action="test") is None
-
-
-async def test_all_self_entries_denied_for_autonomy_solo_and_group_owner(tmp_path):
-    rt = SoulFlowRuntime(tmp_path)
-    await rt.start()
-    try:
-        for ctx_name in ("autonomy_solo", "group_owner"):
-            ctx = _ctxs()[ctx_name]
-            calls = [
-                ("remember", {"pool": "self_note", "content": "测试", "reason": "test"}),
-                ("self_note_add", {"action": "add", "narrative": "测试自我笔记"}),
-                ("self_note_add", {"action": "update", "note_id": "sn_missing", "narrative": "测试更新"}),
-                ("self_note_add", {"action": "delete", "note_id": "sn_missing"}),
-                ("self_note_add", {"action": "milestone", "narrative": "测试里程碑"}),
-                ("memory_correct", {"target_type": "self_note", "action": "replace", "target_id": "sn_missing", "corrected_text": "修正文本"}),
-                ("memory_correct", {"target_type": "expression", "action": "replace", "target_id": "exp_missing", "corrected_text": "修正文本"}),
-                ("memory_forget", {"note_id": "sn_missing"}),
-                ("memory_forget", {"pattern_id": "exp_missing"}),
-                ("self_model_edit", {"action": "add", "statement": "测试自我改变"}),
-                ("self_model_edit", {"action": "milestone", "statement": "测试里程碑"}),
-                ("persona_evolve", {"action": "add", "trait": "测试语感"}),
-                ("persona_evolve", {"action": "rollback", "version": 1}),
-            ]
-            for tool_name, args in calls:
-                out = await rt.tools.execute(tool_name, args, ctx)
-                assert out.get("ok") is False, (ctx_name, tool_name, args, out)
-                assert "权限" in str(out.get("error") or ""), (ctx_name, tool_name, out)
-        solo = _ctxs()["autonomy_solo"]
-        assert (await rt.tools.execute("self_note_add", {"action": "list"}, solo)).get("ok") is True
-        assert (await rt.tools.execute("self_model_edit", {"action": "view"}, solo)).get("ok") is True
-    finally:
-        await rt.stop()
 
 
 async def test_memory_open_actual_handler_respects_path_policy(tmp_path):

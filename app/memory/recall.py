@@ -9,7 +9,6 @@ from app.schemas import MemoryUnit, PersonRecord
 from .indexer import MemoryIndexer, strip_chat_noise_tags
 from .person_store import PersonStore
 from .scopes import is_owner_surface, scope_is_public_thread
-from .self_note_store import SelfNoteStore
 
 # 焦点句里出现这些词，说明说话人在用代词回指上文，需要从邻近窗口借名词补全
 _PRONOUN_CUE_RE = re.compile(r"(?:刚才|刚刚|前面|那家|那个|那位|这事|他们说|他刚才|她刚才|它)")
@@ -24,7 +23,6 @@ _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 @dataclass
 class RecallBundle:
     persons: list[PersonRecord] = field(default_factory=list)
-    self_notes: list[dict[str, Any]] = field(default_factory=list)       # L4 evolving self-narrative
     recalled_refs: list[str] = field(default_factory=list)
     person_facts: dict[str, list[str]] = field(default_factory=dict)     # L1/L2 curated stable per-person facts
     # ---- V2 ----
@@ -100,12 +98,10 @@ class MemoryRecall:
         config: ConfigManager,
         persons: PersonStore,
         indexer: MemoryIndexer,
-        self_notes: SelfNoteStore | None = None,
     ) -> None:
         self.config = config
         self.persons = persons
         self.indexer = indexer
-        self.self_notes = self_notes
 
     @property
     def engine(self) -> str:
@@ -140,14 +136,6 @@ class MemoryRecall:
                 rec.model_copy(update={"short_gist": "", "aliases": []})
                 for rec in person_records
             ]
-        # 单一自我不分窗口，但按当前处境召回：
-        # 公开广场（B站评论/未来X）不注入可能带私聊/群聊痕迹的 self_notes，仅靠核心 persona + SELF.md + 轨A熟人底色。
-        notes_out: list[dict[str, Any]] = []
-        if self.self_notes is not None and not is_public_square:
-            notes_out = await self.self_notes.select_relevant(
-                f"{focus_text} {query_text}",
-                limit=self.config.app.memory.max_active_self_notes,
-            )
 
         return await self._gather_v2(
             chat_type=chat_type,
@@ -160,7 +148,6 @@ class MemoryRecall:
             peer_pid=peer_pid,
             is_owner_context=is_owner_context,
             person_records=person_records,
-            notes_out=notes_out,
             is_hot_delta=is_hot_delta,
             hot_delta_budget_exhausted=hot_delta_budget_exhausted,
         )
@@ -178,7 +165,6 @@ class MemoryRecall:
         peer_pid: str,
         is_owner_context: bool,
         person_records: list[PersonRecord],
-        notes_out: list[dict[str, Any]],
         is_hot_delta: bool = False,
         hot_delta_budget_exhausted: bool = False,
     ) -> RecallBundle:
@@ -413,7 +399,6 @@ class MemoryRecall:
 
         bundle = RecallBundle(
             persons=person_records,
-            self_notes=notes_out,
             recalled_refs=[m.memory_id for m in picked_memories],
             person_facts=person_facts_map,
             memories=picked_memories,

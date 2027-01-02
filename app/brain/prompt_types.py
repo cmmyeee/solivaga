@@ -73,10 +73,9 @@ class HotWindow:
 
 @dataclass(slots=True)
 class ChannelHints:
-    """Channel-specific style + progressive skill catalogue hints."""
+    """Channel-specific style hints."""
 
     channel_style_hint: str = ""
-    skill_index: str = ""
     channel_label: str = ""
     include_meme_palette: bool = True
 
@@ -98,7 +97,6 @@ class PromptRuntimeEnv:
     image_cache: Any = None
     visual_entities: Any = None
     self_timeline: Any = None
-    self_model: Any = None
     meme_vault: Any = None
 
 
@@ -164,7 +162,6 @@ class TurnPromptInput:
         is_owner_context: bool = False,
         channel_style_hint: str = "",
         thread_context: dict[str, Any] | None = None,
-        skill_index: str = "",
         channel_label: str = "",
         include_meme_palette: bool = True,
     ) -> "TurnPromptInput":
@@ -212,7 +209,6 @@ class TurnPromptInput:
             ),
             channel_hints=ChannelHints(
                 channel_style_hint=channel_style_hint,
-                skill_index=skill_index,
                 channel_label=channel_label,
                 include_meme_palette=include_meme_palette,
             ),

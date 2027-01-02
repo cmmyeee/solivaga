@@ -4,19 +4,19 @@ import { applyBrandingToShell, getBotName, loadBranding, openBrandingStudioModal
 import { initDesktopShell } from "./js/desktop.js";
 import { initOnboarding, openOnboardingModal } from "./js/onboarding.js";
 import { uiBus } from "./js/ui.js";
-import { renderBrain } from "./js/pages/brain.js?v=173";
-import { renderChannelBilibili } from "./js/pages/channel_bilibili.js?v=173";
-import { renderChannelsHub } from "./js/pages/channels_hub.js?v=173";
-import { renderChat } from "./js/pages/chat.js?v=173";
-import { renderDebugDrawer, renderDebugWorkbench } from "./js/pages/debug.js?v=173";
-import { renderExtMemes } from "./js/pages/ext_memes.js?v=173";
-import { renderExtNetwork } from "./js/pages/ext_network.js?v=173";
-import { renderHome } from "./js/pages/home.js?v=173";
-import { renderMCPHub } from "./js/pages/mcp_hub.js?v=173";
-import { renderMemory } from "./js/pages/memory.js?v=173";
-import { renderPersona } from "./js/pages/persona.js?v=173";
-import { renderPlugins } from "./js/pages/plugins.js?v=173";
-import { renderQQ } from "./js/pages/qq.js?v=173";
+import { renderBrain } from "./js/pages/brain.js?v=174";
+import { renderChannelBilibili } from "./js/pages/channel_bilibili.js?v=174";
+import { renderChannelsHub } from "./js/pages/channels_hub.js?v=174";
+import { renderChat } from "./js/pages/chat.js?v=174";
+import { renderDebugDrawer, renderDebugWorkbench } from "./js/pages/debug.js?v=174";
+import { renderExtMemes } from "./js/pages/ext_memes.js?v=174";
+import { renderExtNetwork } from "./js/pages/ext_network.js?v=174";
+import { renderHome } from "./js/pages/home.js?v=174";
+import { renderMCPHub } from "./js/pages/mcp_hub.js?v=174";
+import { renderMemory } from "./js/pages/memory.js?v=174";
+import { renderPersona } from "./js/pages/persona.js?v=174";
+import { renderPlugins } from "./js/pages/plugins.js?v=174";
+import { renderQQ } from "./js/pages/qq.js?v=174";
 import { PAGE_CODES, PAGE_TITLES, WORKSPACE_SUBTABS, resolveRoute, selectedSubtabFor, setSubtabFor, state } from "./js/state.js";
 
 // =========================================================================
@@ -94,12 +94,11 @@ function toggleDebugDrawer() {
 // =========================================================================
 async function syncTopBar() {
   try {
-    const [b, s, m, u, gp, obx, mcp, ch] = await Promise.all([
+    const [b, s, m, u, obx, mcp, ch] = await Promise.all([
       api("/api/brain/state"),
       api("/api/streams"),
       api("/api/config/models"),
       api("/api/usage").catch(() => ({ items: [] })),
-      api("/api/growth/proposals?status=pending&limit=1").catch(() => ({ pending_count: 0 })),
       api("/api/channels/outbox?status=pending&limit=1").catch(() => ({ items: [] })),
       api("/api/mcp/servers").catch(() => ({ connected_count: 0 })),
       api("/api/channels").catch(() => ({ channels: [] })),
@@ -109,7 +108,6 @@ async function syncTopBar() {
     state.modelsCfg = m;
     state.usage = u;
     state.channels = ch.channels || [];
-    state.pendingProposalsCount = Number(gp.pending_count || 0);
     state.pendingOutboxCount = Number(obx.pending_count ?? (obx.items || []).length ?? 0);
     state.mcpConnectedCount = Number(mcp.connected_count || 0);
     if (!state.streams.find((x) => x.stream_id === state.activeStreamId) && state.streams.length) {
@@ -158,7 +156,6 @@ async function syncTopBar() {
     }
 
     if ($("nav-stream-count")) $("nav-stream-count").textContent = String(state.streams.length || "");
-    if ($("nav-growth-badge")) $("nav-growth-badge").textContent = state.pendingProposalsCount ? String(state.pendingProposalsCount) : "";
     if ($("nav-outbox-badge")) $("nav-outbox-badge").textContent = state.pendingOutboxCount ? String(state.pendingOutboxCount) : "";
     if ($("nav-model-count")) $("nav-model-count").textContent = String((m.providers || []).length || "");
     if ($("nav-debug-count")) {
@@ -174,9 +171,6 @@ async function syncTopBar() {
 // FLAT TWO-LEVEL NAVIGATION (sidebar → one row of topbar tabs)
 // =========================================================================
 function subtabBadgeFor(page, tabId) {
-  if (page === "memory" && tabId === "growth" && state.pendingProposalsCount > 0) {
-    return `<span class="subnav-badge alert">${state.pendingProposalsCount}</span>`;
-  }
   if (page === "channels" && tabId === "hub" && state.pendingOutboxCount > 0) {
     return `<span class="subnav-badge alert">${state.pendingOutboxCount}</span>`;
   }
@@ -354,14 +348,11 @@ function openCommandPalette() {
     { label: "聊天通道 · QQ 接入与风控", hint: "#channels · qq", run: () => navigate("channels", "qq") },
     { label: "聊天通道 · B 站接入（登录 + 互动）", hint: "#channels · bilibili", run: () => navigate("channels", "bilibili") },
     { label: "人设与自我 · 基础人设 (persona.md)", hint: "#persona · identity", run: () => navigate("persona", "identity") },
-    { label: "人设与自我 · 自我认知 (SELF.md)", hint: "#persona · self_model", run: () => navigate("persona", "self_model") },
     { label: "人设与自我 · 说话风格与示范", hint: "#persona · voice", run: () => navigate("persona", "voice") },
-    { label: "人设与自我 · 临时自我笔记", hint: "#persona · self_notes", run: () => navigate("persona", "self_notes") },
-    { label: "记忆与成长 · 记忆列表", hint: "#memory · units", run: () => navigate("memory", "units") },
-    { label: "记忆与成长 · 认识的人（印象与细节）", hint: "#memory · persons", run: () => navigate("memory", "persons") },
-    { label: "记忆与成长 · 长对话摘要", hint: "#memory · diaries", run: () => navigate("memory", "diaries") },
-    { label: "记忆与成长 · 入库记录", hint: "#memory · routes", run: () => navigate("memory", "routes") },
-    { label: "记忆与成长 · 成长审阅与技能库", hint: "#memory · growth", run: () => navigate("memory", "growth") },
+    { label: "记忆与人物 · 记忆列表", hint: "#memory · units", run: () => navigate("memory", "units") },
+    { label: "记忆与人物 · 认识的人（印象与细节）", hint: "#memory · persons", run: () => navigate("memory", "persons") },
+    { label: "记忆与人物 · 长对话摘要", hint: "#memory · diaries", run: () => navigate("memory", "diaries") },
+    { label: "记忆与人物 · 入库记录", hint: "#memory · routes", run: () => navigate("memory", "routes") },
     { label: "模型与提示词 · 模型分工与节奏", hint: "#brain · routing", run: () => navigate("brain", "routing") },
     { label: "模型与提示词 · 模型服务商 (API Key)", hint: "#brain · models", run: () => navigate("brain", "models") },
     { label: "模型与提示词 · 系统提示词", hint: "#brain · prompts", run: () => navigate("brain", "prompts") },
@@ -494,13 +485,6 @@ function connectWS() {
         }
         syncTopBar().then(() => renderTopSubnav());
         uiBus.emit("outbox:changed", msg.data || {});
-      }
-      if (msg.type === "growth_proposal_update") {
-        if (msg.data && msg.data.action === "created") {
-          toast("收到一条待审成长提案（记忆与成长 → 成长与技能）");
-        }
-        syncTopBar().then(() => renderTopSubnav());
-        uiBus.emit("growth:changed", msg.data || {});
       }
       if (msg.type === "llm_call") {
         uiBus.emit("llm:call", msg.data || {});

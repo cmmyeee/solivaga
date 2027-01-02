@@ -10,7 +10,6 @@ from typing import Any
 from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
-from app.brain.self_model import sanitize_private_self_text
 from app.memory.vault import MemoryVault, VaultSecurityError
 from app.policy import episode_visibility_for, policy_for, privacy_mode_from_config
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
@@ -19,7 +18,6 @@ from .common import (
     _bigrams,
     _extract_bvids,
     build_env,
-    check_self_mutation_allowed,
     is_privileged_memory_writer,
 )
 
@@ -27,13 +25,9 @@ def build_write_ops_handlers(env):
     config = env.config
     vault = env.vault
     indexer = env.indexer
-    self_notes = env.self_notes
     artifacts = env.artifacts
     persons = env.persons
-    persona_store = env.persona_store
     self_timeline = env.self_timeline
-    self_model = env.self_model
-    proposal_store = env.proposal_store
     compaction = env.compaction
     get_onebot = env.get_onebot
     firewall = env.firewall
@@ -41,10 +35,6 @@ def build_write_ops_handlers(env):
     intentions = env.intentions
     on_memory_mutated = env.on_memory_mutated
     _notify_memory_mutated = env._notify_memory_mutated
-    _private_self_policy = env._private_self_policy
-    _known_person_names = env._known_person_names
-    _bot_self_name = env._bot_self_name
-    _private_self_write_check = env._private_self_write_check
     _write_knowledge_memory = env._write_knowledge_memory
     _memory_visible_here = env._memory_visible_here
     _try_write_knowledge_memory = env._try_write_knowledge_memory
@@ -71,14 +61,13 @@ def build_write_ops_handlers(env):
                 pass
             return result
 
-        if pool not in ("knowledge", "episode", "self_note", "intention", "skip"):
+        if pool not in ("knowledge", "episode", "intention", "skip"):
             return {
                 "ok": False,
-                "error": "pool 只能是 knowledge / episode / self_note / intention / skip",
+                "error": "pool 只能是 knowledge / episode / intention / skip",
                 "pools": {
                     "knowledge": "外部可核对的事实（新闻/论文/技术进展/公开资料）",
                     "episode": "这里真实发生的事、约定、结果",
-                    "self_note": "我因为这件事变了什么（判断/习惯/对某人的感觉）",
                     "intention": "尚未闭环的约定、要查的事、以后该跟进的结果",
                     "skip": "看过就够、暂时用不上，什么都不写",
                 },
@@ -139,7 +128,7 @@ def build_write_ops_handlers(env):
             privacy_mode = privacy_mode_from_config(config)
             surface = policy_for(ctx).surface
             vis = episode_visibility_for(ctx, privacy_mode=privacy_mode)
-            if surface in ("autonomy_solo", "autonomy_evolve"):
+            if surface == "autonomy_solo":
                 scope_name = "autonomy"
             elif ctx.chat_type == "private":
                 scope_name = "private"
@@ -188,51 +177,10 @@ def build_write_ops_handlers(env):
                 "memory_id": mid,
                 "visibility": vis,
                 "routed_reason": reason,
-                "hint": "这条只当'这里发生过的事'用；要当我自己的转变，另记 self_note。",
+                "hint": "已记为这里发生过的经历。",
             })
 
-        if self_note_gate := check_self_mutation_allowed(ctx, action="remember(pool=self_note)"):
-            return {
-                **self_note_gate,
-                "pool": "self_note",
-                "error": str(self_note_gate.get("error") or "")
-                + " 外部新知请改投 pool='knowledge'，之后想继续跟进请改投 pool='intention'。",
-            }
-
-        policy = policy_for(ctx)
-
-        # 自我层是所有窗口共用的全局前缀：私域/非主人窗口往里写之前必须过隐私档位，
-        # 否则群友或陌生人私聊的一句话会出现在每个群的系统提示里（人格投毒 + 私域外泄）。
-        _gate = await _private_self_write_check(
-            content,
-            trusted=policy.can_mutate_self,
-            private_window=str(ctx.chat_type or "") == "private",
-        )
-        if _gate is not None:
-            return {**_gate, "pool": "self_note"}
-
-        if self_notes is None:
-            return {"ok": False, "pool": "self_note", "error": "自我笔记存储未初始化"}
-        try:
-            res = await self_notes.add_note(
-                content,
-                weight=float(args.get("weight") or 1.0),
-                source_stream=ctx.stream_id,
-                max_active=config.app.memory.max_active_self_notes,
-                merge_similar=policy.can_mutate_self,
-                trigger=str(args.get("trigger") or "").strip(),
-                evidence=[str(x) for x in (args.get("evidence_msg_ids") or [])][:8],
-                origin_scope=ctx.stream_id,
-            )
-        except ValueError as exc:
-            return {"ok": False, "pool": "self_note", "error": str(exc)}
-        return await _log_route({
-            "ok": True,
-            "pool": "self_note",
-            **res,
-            "routed_reason": reason,
-            "hint": "记的是'我变了什么'；如果这其实是外部资讯，下次请改投 knowledge 或 skip。",
-        })
+        return {"ok": False, "pool": pool, "error": f"不支持的 pool: {pool}"}
 
     async def handle_verified_fact_save(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         topic = re.sub(r"\s+", " ", str(args.get("topic") or "")).strip()[:64]
@@ -396,4 +344,58 @@ def build_write_ops_handlers(env):
             **({"memory_error": mem_err} if mem_err else {}),
         }
 
-    return {"handle_remember": handle_remember, "handle_verified_fact_save": handle_verified_fact_save}
+    async def handle_memory_archive_note(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        fuzzy_label = str(args.get("fuzzy_label") or "").strip()[:36]
+        detail = str(args.get("detail") or "").strip()[:1600]
+        keywords = str(args.get("keywords") or "记忆 笔记").strip()[:120]
+        if len(fuzzy_label) < 3 or len(detail) < 6:
+            return {"ok": False, "error": "线索标签与正文太短，无需写入长期记忆"}
+        if _BAD_MEMORY_RE.search(fuzzy_label) or _BAD_MEMORY_RE.search(detail):
+            return {"ok": False, "error": "拒绝写入系统报错、代码变更或无效占位文本"}
+        now = int(time.time() * 1000)
+        dt = datetime.fromtimestamp(now / 1000)
+        rel_ref = f"archive/{dt.strftime('%Y-%m')}/{dt.strftime('%Y-%m-%d')}_note_{uuid.uuid4().hex[:8]}.md"
+        note_vis = episode_visibility_for(
+            ctx, privacy_mode=privacy_mode_from_config(config)
+        )
+        if note_vis == "owner_only":
+            scope: str = "owner_secret"
+        elif note_vis.startswith("private:"):
+            scope = "private_confidential"
+        else:
+            scope = "public_shared"
+        vault.write_markdown(
+            rel_ref,
+            {
+                "event_date": dt.strftime("%Y-%m-%d"),
+                "source_stream": ctx.stream_id,
+                "visibility_scope": scope,
+                "keywords": keywords,
+            },
+            f"# {fuzzy_label}\n\n{detail}",
+        )
+        mem_id, mem_err = await _try_write_knowledge_memory(
+            topic=fuzzy_label,
+            fact=detail,
+            keywords=keywords,
+            source_scope="autonomy" if str(ctx.stream_id).startswith(("autonomy:", "web:")) else "chat",
+            visibility=note_vis,
+            importance=max(0.3, min(1.0, float(args.get("importance") or 0.7))),
+            stream_id=ctx.stream_id,
+            raw_ref=rel_ref,
+        )
+        payload: dict[str, Any] = {
+            "ok": True,
+            "ref": rel_ref,
+            "scope": scope,
+            "memory_id": mem_id,
+        }
+        if mem_err:
+            payload["memory_error"] = mem_err
+        return payload
+
+    return {
+        "handle_remember": handle_remember,
+        "handle_verified_fact_save": handle_verified_fact_save,
+        "handle_memory_archive_note": handle_memory_archive_note,
+    }

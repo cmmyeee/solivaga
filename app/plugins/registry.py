@@ -31,7 +31,6 @@ class ToolContext:
     searched_memory_ids: list[str] = field(default_factory=list)
     # 本轮【背景记忆】行首编号 → memory_id：模型只填编号，这里负责还原
     injected_memory_index: dict[int, str] = field(default_factory=dict)
-    injected_self_note_ids: list[str] = field(default_factory=list)
     # 对话行 #N → 真实 msg_id（planner 的 "to": 12 据此还原引用）
     msg_index_map: dict[int, str] = field(default_factory=dict)
     # 昵称 / 昵称#a1 / 历史别名 → person_id（mention 等参数据此解析）
@@ -57,10 +56,6 @@ class ToolContext:
     def is_owner_chat(self) -> bool:
         # A group owner is NOT an owner-private context.
         return self.surface == "owner_private"
-
-    @property
-    def is_self_evolve(self) -> bool:
-        return self.surface == "autonomy_evolve"
 
 
 @dataclass

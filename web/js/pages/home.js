@@ -1,8 +1,8 @@
 import { esc } from "../../md.js";
 import { $, api, cacheHitStats, fmtTime, toast } from "../api.js";
 import { getBotName, renderAvatarInner } from "../branding.js";
-import { openExternalPluginPanelForChannel } from "../ext_panel.js?v=173";
-import { openTurnInspectModal } from "../flow_viewer.js?v=173";
+import { openExternalPluginPanelForChannel } from "../ext_panel.js?v=174";
+import { openTurnInspectModal } from "../flow_viewer.js?v=174";
 import { state, triggerLabel } from "../state.js";
 import { channelCard, fmtMs, fmtTokens, kvBar, statCard, uiBus } from "../ui.js";
 
@@ -17,7 +17,7 @@ const STAGE_GROUPS = {
   planner: ["planner"],
   vision: ["vision_first_pass", "vision_read"],
   memory: ["consolidator", "compaction_diary"],
-  autonomy: ["autonomy", "constitution_gate"],
+  autonomy: ["autonomy"],
 };
 const FLOW_LIMIT = 20;
 
@@ -160,7 +160,6 @@ export async function renderHome(root, ctx) {
   const g = b.guard || {};
   const rb = g.risk_breaker || {};
   const streams = state.streams || [];
-  const pendingProposals = Number(state.pendingProposalsCount || 0);
   const pendingOutbox = Number(chRes.pending_outbox ?? state.pendingOutboxCount ?? 0);
   const enabledStreams = streams.filter((s) => s.enabled).length;
   const totalUnread = streams.reduce((acc, s) => acc + Number(s.unread_count || 0), 0);
@@ -175,7 +174,6 @@ export async function renderHome(root, ctx) {
 
   const alerts = [];
   if (rb.tripped) alerts.push({ level: "danger", text: `风控熔断已触发：${rb.reason || "请检查通道连接和频率设置"}`, cta: "前往解除", action: "goto_qq" });
-  if (pendingProposals > 0) alerts.push({ level: "amber", text: `有 ${pendingProposals} 条待你确认的自我认知或技能更新`, cta: "去审阅", action: "goto_growth" });
   if (pendingOutbox > 0) alerts.push({ level: "amber", text: `有 ${pendingOutbox} 条外发草稿等待确认发送`, cta: "去看看", action: "goto_channels" });
   if (g.paused_speaking) alerts.push({ level: "amber", text: "当前处于全局暂停发言状态，所有渠道（含网页直聊）的自动回复都会被拦截", cta: "恢复发言", action: "toggle_speak" });
   channels.forEach((c) => {
@@ -373,7 +371,6 @@ export async function renderHome(root, ctx) {
   root.querySelectorAll("[data-home-act]").forEach((btn) => {
     btn.onclick = async () => {
       const act = btn.dataset.homeAct;
-      if (act === "goto_growth") return ctx.navigate("memory", "growth");
       if (act === "goto_channels") return ctx.navigate("channels", "hub");
       if (act === "goto_qq") return ctx.navigate("channels", "qq");
       if (act === "toggle_speak") {
@@ -436,7 +433,6 @@ export async function renderHome(root, ctx) {
   if (ctx.onBus) {
     ctx.onBus("llm:call", scheduleLive);
     ctx.onBus("outbox:changed", rerenderSoon);
-    ctx.onBus("growth:changed", rerenderSoon);
     ctx.onBus("channels:changed", () => {
       if (state.page === "home") ctx.renderPage();
     });

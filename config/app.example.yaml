@@ -26,13 +26,9 @@ guard:
   quiet_hours_enabled: false
 
 autonomy:
-  # 首次启动默认关闭后台自主探索，避免刚填完 API Key 就在后台静默消耗额度；调顺直聊后再到「04 核心配置 → 自主生活」开启。
+  # 首次启动默认关闭后台自主探索，避免刚填完 API Key 就在后台静默消耗额度；调顺直聊后再到「模型与提示词 → 自主活动与待办」开启。
   enabled: false
   allow_qq_proactive: false
-
-growth:
-  proposal_review_required: true
-  critic_enabled: true
 
 onebot:
   enabled: true

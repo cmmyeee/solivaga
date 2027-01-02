@@ -10,8 +10,8 @@ from app.config import ConfigManager
 from app.policy import policy_for
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
 
-INTENTION_KINDS = ("explore", "chat_followup", "reminder", "evolution_idea")
-_INTENTION_KIND_ALIASES = {"followup": "chat_followup", "reflect": "evolution_idea"}
+INTENTION_KINDS = ("explore", "chat_followup", "reminder")
+_INTENTION_KIND_ALIASES = {"followup": "chat_followup"}
 
 
 class IntentionStore:
@@ -212,7 +212,7 @@ def register_autonomy_tools(
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "add", "complete", "abandon"]},
                     "content": {"type": "string"},
-                    "kind": {"type": "string", "enum": ["explore", "chat_followup", "evolution_idea", "reminder"]},
+                    "kind": {"type": "string", "enum": ["explore", "chat_followup", "reminder"]},
                     "target_stream_id": {"type": "string"},
                     "due_minutes": {"type": "integer", "minimum": 0, "maximum": 1440},
                     "intention_id": {"type": "string"},

@@ -2,27 +2,18 @@
 from __future__ import annotations
 
 import json
-import time
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
-
-import pytest
 
 from app.brain.delivery import DeliveryContext, deliver_plans
 from app.brain.global_glance import build_global_recent_notes
-from app.brain.persona_store import PersonaEvolutionStore
 from app.brain.prompt_builder import PromptBuilder
 from app.brain.prompt_overrides import DEFAULT_AUTONOMY_SYSTEM, DEFAULT_VOICE_ANCHORS
 from app.config import ConfigManager
-from app.llm.gateway import LLMResponse
 from app.memory.recall import RecallBundle
-from app.memory.self_note_store import SelfNoteStore
-from app.memory.vault import MemoryVault
-from app.plugins.meme_vault import MemeVault
 from app.plugins.registry import ToolContext
 from app.runtime import SoulFlowRuntime
-from app.schemas import ChatStreamState, DeliveryReceipt, SelfState, SpeechPlan, UnifiedMessageEvent
+from app.schemas import ChatStreamState, DeliveryReceipt, SelfState, SpeechPlan
 
 
 async def test_1_chat_history_read_autonomy_returns_newest_not_oldest(tmp_path: Path):
@@ -204,36 +195,6 @@ def test_4_autonomy_prompt_renders_recent_autonomy_lines_and_anti_hallucination_
     assert "不应直出" not in usr_txt
 
 
-def test_5_legacy_sop_rules_filtered_from_persona_store_voice_style(tmp_path: Path):
-    vault = MemoryVault(tmp_path / "memory")
-    legacy_path = vault.root / "self" / "persona_traits.json"
-    legacy_path.parent.mkdir(parents=True, exist_ok=True)
-    legacy_path.write_text(
-        json.dumps(
-            {
-                "speaking_habits": [
-                    "自己造的梗被追问时直接认账，别先否认再改口",
-                    "被说抽象时立刻停梗，换一句具体、贴人近况的正经话",
-                    "少现编离谱段子，多聊点真实日常或天气预报",
-                    "平时讲话干脆利落",
-                ],
-                "attitude_notes": [
-                    "被吐槽说话没逻辑时先停住，别硬编离谱场景",
-                ],
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    store = PersonaEvolutionStore(vault)
-    block = store.render_voice_style_block()
-    assert "天气预报" not in block
-    assert "立刻停梗" not in block
-    assert "别先否认再改口" not in block
-    assert "别硬编离谱场景" not in block
-    assert "平时讲话干脆利落" in block
-
-
 async def test_6_group_verbatim_cap_and_vibe_summary_suppressed_without_diaries(tmp_path: Path):
     rt = SoulFlowRuntime(tmp_path)
     await rt.start()
@@ -279,35 +240,6 @@ async def test_6_group_verbatim_cap_and_vibe_summary_suppressed_without_diaries(
             sensor_summary="刚聊到晚饭吃啥",
         )
         assert "【刚聊到哪】刚聊到晚饭吃啥" in str(msgs_sensor[1]["content"])
-    finally:
-        await rt.stop()
-
-
-async def test_7_self_notes_skip_stale_unused_fallback_when_irrelevant(tmp_path: Path):
-    rt = SoulFlowRuntime(tmp_path)
-    await rt.start()
-    try:
-        store = SelfNoteStore(rt.db, rt.vault, max_active=6)
-        old_ms = int(time.time() * 1000) - 30 * 86_400_000
-        n_old = await store.add_note(
-            "看完 Anthropic 假遗忘论文觉得挺有启发", source_stream="autonomy:self", trigger="刷论文"
-        )
-        await rt.db.execute(
-            "UPDATE self_notes SET created_at = ?, updated_at = ?, used_count = 0 WHERE note_id = ?",
-            (old_ms, old_ms, n_old["note_id"]),
-        )
-        # Unrelated casual query must NOT pull the 30-day-old unused essay note
-        picked_irrelevant = await store.select_relevant("中午吃啥呀", limit=3)
-        assert picked_irrelevant == []
-
-        # Directly relevant query STILL retrieves the matching old note
-        picked_relevant = await store.select_relevant("聊聊 Anthropic 假遗忘研究", limit=3)
-        assert [n["note_id"] for n in picked_relevant] == [n_old["note_id"]]
-
-        # Fresh note (<14d) still available as light fallback
-        n_fresh = await store.add_note("最近喜欢看手工复原视频", source_stream="autonomy:self", trigger="刷视频")
-        picked_fresh = await store.select_relevant("中午吃啥呀", limit=3)
-        assert [n["note_id"] for n in picked_fresh] == [n_fresh["note_id"]]
     finally:
         await rt.stop()
 
@@ -396,70 +328,5 @@ async def test_8_meme_cooldown_throttles_mixed_text_meme_but_allows_meme_only(tm
             sensor_summary="", recalled_refs=[], tool_calls=[], planner_raw="", is_owner=True,
         )
         assert len(sent_texts) == 2 and len(sent_memes) == 2
-    finally:
-        await rt.stop()
-
-
-async def test_9_sleep_consolidate_multi_day_sampling_and_standalone_note_retirement(tmp_path: Path, monkeypatch):
-    rt = SoulFlowRuntime(tmp_path)
-    await rt.start()
-    try:
-        sid = "qq:group:20001"
-        await rt.streams.ensure_stream(sid, platform="qq", chat_type="group", chat_name="测试群")
-        # 3 turns on Jan 3, 2 turns on Jan 2, 2 turns on Jan 1 (same group)
-        for day, cnt in ((3, 3), (2, 2), (1, 2)):
-            for idx in range(cnt):
-                ts = int(datetime(2027, 1, day, 12 + idx, 0).timestamp() * 1000)
-                tid = f"tr_d{day}_{idx}"
-                await rt.db.execute(
-                    "INSERT INTO thought_traces(trace_id, stream_id, trigger_type, decision, expressor_out, created_at) "
-                    "VALUES(?, ?, 'followup', 'spoke', '测试回话', ?)",
-                    (tid, sid, ts),
-                )
-                await rt.db.execute(
-                    "INSERT INTO raw_messages(msg_id, stream_id, person_id, sender_name, is_self, content_text, created_at) "
-                    "VALUES(?, ?, 'p_u1', '甲', 0, '人类后续回复', ?)",
-                    (f"msg_{tid}", sid, ts + 5000),
-                )
-
-        turns = await rt.heartflow.reflection._recent_review_turns(
-            limit=6, consumer="sleep_public", multi_day=True
-        )
-        days_covered = {
-            datetime.fromtimestamp(int(t["trace"]["created_at"]) / 1000).strftime("%Y-%m-%d")
-            for t in turns
-        }
-        assert len(days_covered) >= 2, f"expected multi-day sampling, got {days_covered}"
-
-        # Standalone retire_note_ids with deltas=[] archives unused note even when pr_required=True
-        rt.config.app.growth.proposal_review_required = True
-        unused = await rt.self_notes.add_note("一条从未用过的陈旧笔记", source_stream="autonomy:self", trigger="旧事")
-        used = await rt.self_notes.add_note("一条常用过的自我笔记", source_stream="autonomy:self", trigger="常用")
-        await rt.self_notes.record_use([used["note_id"]])
-
-        class _RetireOnlyRouter:
-            def is_ready(self, role: str) -> bool:
-                return role in ("planner", "consolidator")
-
-            async def complete(self, role, messages, **kwargs):
-                return LLMResponse(
-                    content=json.dumps(
-                        {
-                            "thought": "无新信念，仅清理陈旧未用笔记",
-                            "deltas": [],
-                            "retire_note_ids": [unused["note_id"], used["note_id"]],
-                        },
-                        ensure_ascii=False,
-                    )
-                )
-
-        monkeypatch.setattr(rt.heartflow.reflection, "router", _RetireOnlyRouter())
-        res = await rt.heartflow.reflection._sleep_consolidate_once(force_compile=True)
-        assert res["decision"] == "retired_notes"
-        assert res["retired_notes"] == [unused["note_id"]]
-        r_unused = await rt.db.fetchone("SELECT archived FROM self_notes WHERE note_id = ?", (unused["note_id"],))
-        r_used = await rt.db.fetchone("SELECT archived FROM self_notes WHERE note_id = ?", (used["note_id"],))
-        assert int(r_unused["archived"]) == 1
-        assert int(r_used["archived"]) == 0
     finally:
         await rt.stop()

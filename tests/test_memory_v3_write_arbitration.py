@@ -347,17 +347,16 @@ def test_autonomy_prompt_renders_self_notes_and_drops_dead_trace_lines(tmp_path)
     cm = ConfigManager(tmp_path)
     from app.brain.prompt_builder import PromptBuilder
 
-    recall = RecallBundle(self_notes=[{"narrative": "我最近学会了先停一下再回复", "source_stream": "qq:group:1"}])
     msgs = build_autonomy_messages(
         PromptBuilder(cm)._runtime_env(),
         self_state=SelfState(mood_label="安静"),
-        recall=recall,
+        recall=RecallBundle(),
         intentions_snapshot="",
         candidate_streams=[],
         recent_traces=[{"decision": "speak", "stream_id": "s", "planner_out": "死变量不该出现"}],
     )
     user = str(msgs[1]["content"])
-    assert "【近期自我心得】" in user and "先停一下再回复" in user
+    assert "【近期自我心得】" not in user
     assert "死变量不该出现" not in user
 
 

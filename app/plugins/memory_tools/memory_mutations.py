@@ -10,7 +10,6 @@ from typing import Any
 from app.config import ConfigManager
 from app.db.sqlite import to_search_tokens
 from app.memory.indexer import MAX_MEMORY_SUMMARY_CHARS, MemoryIndexer, clip_memory_summary
-from app.brain.self_model import sanitize_private_self_text
 from app.policy import policy_for, privacy_mode_from_config
 from app.plugins.registry import ToolContext, ToolRegistry, ToolSpec
 from .common import (
@@ -18,20 +17,15 @@ from .common import (
     _bigrams,
     _extract_bvids,
     build_env,
-    check_self_mutation_allowed,
     is_privileged_memory_writer,
 )
 
 def build_memory_mutations_handlers(env):
     config = env.config
     indexer = env.indexer
-    self_notes = env.self_notes
     artifacts = env.artifacts
     persons = env.persons
-    persona_store = env.persona_store
     self_timeline = env.self_timeline
-    self_model = env.self_model
-    proposal_store = env.proposal_store
     compaction = env.compaction
     get_onebot = env.get_onebot
     firewall = env.firewall
@@ -39,17 +33,11 @@ def build_memory_mutations_handlers(env):
     intentions = env.intentions
     on_memory_mutated = env.on_memory_mutated
     _notify_memory_mutated = env._notify_memory_mutated
-    _private_self_policy = env._private_self_policy
-    _known_person_names = env._known_person_names
-    _bot_self_name = env._bot_self_name
-    _private_self_write_check = env._private_self_write_check
     _write_knowledge_memory = env._write_knowledge_memory
     _memory_visible_here = env._memory_visible_here
     _try_write_knowledge_memory = env._try_write_knowledge_memory
 
     async def handle_memory_forget(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-        note_id = str(args.get("note_id") or "").strip()
-        pat_id = str(args.get("pattern_id") or "").strip()
         mem_id = str(args.get("memory_id") or "").strip()
 
         if mem_id:
@@ -71,48 +59,17 @@ def build_memory_mutations_handlers(env):
                 if ok
                 else {"ok": False, "error": f"未找到记忆事件 {mem_id}"}
             )
-        if note_id and self_notes is not None:
-            if gate := check_self_mutation_allowed(ctx, action="memory_forget(note_id)"):
-                return gate
-            existing_sn = await self_notes.db.fetchone(
-                "SELECT note_id, source_stream FROM self_notes WHERE note_id = ?", (note_id,)
-            )
-            if not existing_sn:
-                return {"ok": False, "error": f"未找到近况备忘 {note_id}"}
-            if str(existing_sn.get("source_stream") or "") == "dsh_evolution":
-                return {"ok": False, "error": "系统内部记录不可通过记忆清理工具删除"}
-            ok = await self_notes.delete_note(note_id)
-            if ok:
-                _notify_memory_mutated([note_id], stream_id=ctx.stream_id, reason="memory_forget:self_note")
-            return {"ok": ok, "note_id": note_id} if ok else {"ok": False, "error": f"未找到近况备忘 {note_id}"}
-        if pat_id:
-            if gate := check_self_mutation_allowed(ctx, action="memory_forget(pattern_id)"):
-                return gate
-            row = await indexer.db.fetchone("SELECT pattern_id FROM expression_patterns WHERE pattern_id = ?", (pat_id,))
-            if not row:
-                return {"ok": False, "error": f"未找到群梗/语感 {pat_id}"}
-            await indexer.db.execute("DELETE FROM expression_patterns WHERE pattern_id = ?", (pat_id,))
-            _notify_memory_mutated([pat_id], stream_id=ctx.stream_id, reason="memory_forget:expression")
-            return {"ok": True, "pattern_id": pat_id}
 
         return {
             "ok": False,
-            "error": "缺少目标 ID：请传 memory_id（整理后事件）、note_id（近况）或 pattern_id（群梗语感）；不确定可先调 memory_search。",
+            "error": "缺少目标 ID：请传 memory_id（整理后事件）；不确定可先调 memory_search。",
         }
 
     async def handle_memory_correct(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         target_id = str(args.get("target_id") or "").strip()
         raw_type = str(args.get("target_type") or "").strip().lower()
         if not raw_type:
-            if target_id.startswith("mem_"):
-                raw_type = "memory"
-            elif target_id.startswith("sn_"):
-                raw_type = "self_note"
-            elif target_id.startswith("exp_"):
-                raw_type = "expression"
-            else:
-                # Untyped IDs default to the V2 unified memory pool.
-                raw_type = "memory"
+            raw_type = "memory"
         target_type = raw_type
         action = str(args.get("action") or "replace").strip().lower()
         match_query = str(args.get("match_query") or "").strip()
@@ -164,55 +121,6 @@ def build_memory_mutations_handlers(env):
                 "memory_id": mid,
                 "summary": clipped_text,
             }
-
-        if target_type == "expression":
-            if gate := check_self_mutation_allowed(ctx, action="memory_correct(expression)"):
-                return gate
-            pat_id = target_id
-            if not pat_id and match_query:
-                rows = await indexer.db.fetchall("SELECT pattern_id, situation, style_sample FROM expression_patterns ORDER BY created_at DESC LIMIT 80")
-                for r in rows:
-                    txt = f"{r.get('situation', '')} {r.get('style_sample', '')}".lower()
-                    if match_query.lower() in txt or any(t in txt for t in to_search_tokens(match_query).split() if len(t) >= 2):
-                        pat_id = r["pattern_id"]
-                        break
-            if not pat_id:
-                return {"ok": False, "error": "未找到匹配的群梗或语感条目"}
-            if action == "delete":
-                await indexer.db.execute("DELETE FROM expression_patterns WHERE pattern_id = ?", (pat_id,))
-                _notify_memory_mutated([pat_id], stream_id=ctx.stream_id, reason="memory_correct:expression_delete")
-                return {"ok": True, "target_type": "expression", "action": "delete", "pattern_id": pat_id}
-            await indexer.db.execute("UPDATE expression_patterns SET style_sample = ? WHERE pattern_id = ?", (corrected_text[:60], pat_id))
-            _notify_memory_mutated([pat_id], stream_id=ctx.stream_id, reason="memory_correct:expression_replace")
-            return {"ok": True, "target_type": "expression", "action": "replace", "pattern_id": pat_id, "style_sample": corrected_text[:60]}
-
-        if target_type == "self_note" and self_notes is not None:
-            if gate := check_self_mutation_allowed(ctx, action="memory_correct(self_note)"):
-                return gate
-            nid = target_id
-            if not nid and match_query:
-                for n in await self_notes.list_active(limit=30):
-                    if match_query.lower() in str(n.get("narrative") or "").lower():
-                        nid = n["note_id"]
-                        break
-            if not nid:
-                return {"ok": False, "error": "未找到匹配的近况备忘"}
-            _row = await self_notes.db.fetchone(
-                "SELECT note_id, source_stream FROM self_notes WHERE note_id = ?", (nid,)
-            )
-            if not _row:
-                return {"ok": False, "error": f"未找到自我笔记 {nid}"}
-            if str(_row.get("source_stream") or "") == "dsh_evolution":
-                return {"ok": False, "error": "系统内部记录不可通过 memory_correct 改删"}
-            if action == "delete":
-                ok = await self_notes.delete_note(nid)
-                if ok:
-                    _notify_memory_mutated([nid], stream_id=ctx.stream_id, reason="memory_correct:self_note_delete")
-                return {"ok": ok, "target_type": "self_note", "action": "delete", "note_id": nid}
-            ok = await self_notes.update_note(nid, corrected_text)
-            if ok:
-                _notify_memory_mutated([nid], stream_id=ctx.stream_id, reason="memory_correct:self_note_replace")
-            return {"ok": ok, "target_type": "self_note", "action": "replace", "note_id": nid}
 
         return {"ok": False, "error": f"不支持的 target_type: {target_type}"}
 
@@ -406,7 +314,7 @@ def build_memory_mutations_handlers(env):
             _allowed = False
             if _surf == "owner_private":
                 _allowed = not target_sid.startswith("bilibili:comment:")
-            elif _surf in ("autonomy_solo", "autonomy_evolve"):
+            elif _surf == "autonomy_solo":
                 _allowed = _is_group or target_sid == "autonomy:self"
             elif _surf in ("group_social", "trusted_dm") and privacy_mode_from_config(config) == "unified":
                 _allowed = not target_sid.startswith("bilibili:comment:")

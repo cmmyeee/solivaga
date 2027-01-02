@@ -147,16 +147,12 @@ async def test_prompts_and_llm_flows_api_end_to_end(tmp_path):
             assert len(p_body["items"]) == len(PROMPT_SPECS)
             assert not (retired_keys & {it["key"] for it in p_body["items"]})
             assert p_body["overridden_count"] == 0
-            # 17 项固定提示词，按 5 大分组展示（group 元数据由后端 PromptSpec 提供）
-            assert len(p_body["items"]) == 18
+            # 13 项固定提示词，按 5 大分组展示（group 元数据由后端 PromptSpec 提供）
+            assert len(p_body["items"]) == 13
             assert {it["key"] for it in p_body["items"]} >= {
                 "voice_anchors",
                 "vision_batch_system",
                 "consolidator_core",
-                "reflection_interact",
-                "reflection_sleep_public",
-                "reflection_sleep_private",
-                "growth_critic",
                 "bilibili_video_summary",
             }
             assert {it["group"] for it in p_body["items"]} == {"planner", "vision", "memory", "autonomy", "guard"}
@@ -179,9 +175,9 @@ async def test_prompts_and_llm_flows_api_end_to_end(tmp_path):
             f_body = r_flow.json()
             assert [n["id"] for n in f_body["pipeline"]] == [
                 "planner", "vision_first_pass", "vision_read", "consolidator",
-                "compaction_diary", "autonomy", "constitution_gate",
+                "compaction_diary", "autonomy",
             ]
-            assert [n["step"][0] for n in f_body["pipeline"]] == list("①②③④⑤⑥⑦")
+            assert [n["step"][0] for n in f_body["pipeline"]] == list("①②③④⑤⑥")
             assert len(f_body["turns"]) == 1
             turn = f_body["turns"][0]
             assert turn["turn_id"] == "tr_demo_001"
@@ -348,7 +344,7 @@ async def test_all_editable_prompts_round_trip_via_api_byte_identically(tmp_path
             transport=ASGITransport(app=app), base_url="http://127.0.0.1:9300", headers=headers
         ) as client:
             body = (await client.get("/api/config/prompts")).json()
-            assert len(body["items"]) == 18
+            assert len(body["items"]) == 13
             keys = [it["key"] for it in body["items"]]
             assert "persona_core" in keys
             for it in body["items"]:
@@ -386,20 +382,20 @@ async def test_assembled_prompts_api_is_byte_identical_and_hot_refreshes(tmp_pat
             assert [a["id"] for a in asm["assemblies"]] == ["planner_chat", "autonomy_explore"]
             planner = asm["assemblies"][0]
             full_text, system_hash = build_planner_system_prompt(
-                rt.config, self_model=rt.self_model, self_timeline=rt.self_timeline, meme_vault=rt.meme_vault
+                rt.config, self_timeline=rt.self_timeline, meme_vault=rt.meme_vault
             )
             assert planner["full_text"] == full_text, "完整拼接原文必须与真实组装逐字节一致"
             assert planner["system_hash"] == system_hash
             assert planner["total_chars"] == len(full_text)
             assert [s["id"] for s in planner["segments"]] == [
-                "persona_core", "self_existence", "self_model",
-                "planner_rules", "voice_anchors", "voice_style", "meme_palette", "planner_format",
+                "persona_core", "self_existence",
+                "planner_rules", "voice_anchors", "meme_palette", "planner_format",
             ]
             auto = asm["assemblies"][1]
             assert auto["total_chars"] > 0 and "<identity>" in auto["full_text"] or "存在事实" in auto["full_text"]
             assert [s["id"] for s in auto["segments"]] == [
-                "persona_core", "self_model", "self_existence", "autonomy_system",
-                "voice_anchors", "voice_style",
+                "persona_core", "self_existence", "autonomy_system",
+                "voice_anchors",
             ]
             nudge_ids = {n["id"] for n in asm["runtime_nudges"]}
             assert {
@@ -431,14 +427,9 @@ async def test_seven_new_prompts_are_consumed_via_config_get_prompt(tmp_path):
     from PIL import Image
 
     from app.bilibili.read_service import build_bilibili_read_service
-    from app.brain.growth_proposals import run_adversarial_critic
     from app.brain.prompt_overrides import (
         DEFAULT_BILIBILI_VIDEO_SUMMARY,
         DEFAULT_CONSOLIDATOR_CORE,
-        DEFAULT_GROWTH_CRITIC,
-        DEFAULT_REFLECTION_INTERACT,
-        DEFAULT_REFLECTION_SLEEP_PRIVATE,
-        DEFAULT_REFLECTION_SLEEP_PUBLIC,
         DEFAULT_VISION_BATCH_SYSTEM,
     )
 
@@ -448,10 +439,6 @@ async def test_seven_new_prompts_are_consumed_via_config_get_prompt(tmp_path):
         # 默认值全部注册到 PROMPT_SPECS 且逐字节一致
         assert rt.config.get_prompt("vision_batch_system") == DEFAULT_VISION_BATCH_SYSTEM
         assert rt.config.get_prompt("consolidator_core") == DEFAULT_CONSOLIDATOR_CORE
-        assert rt.config.get_prompt("reflection_interact") == DEFAULT_REFLECTION_INTERACT
-        assert rt.config.get_prompt("reflection_sleep_public") == DEFAULT_REFLECTION_SLEEP_PUBLIC
-        assert rt.config.get_prompt("reflection_sleep_private") == DEFAULT_REFLECTION_SLEEP_PRIVATE
-        assert rt.config.get_prompt("growth_critic") == DEFAULT_GROWTH_CRITIC
         assert rt.config.get_prompt("bilibili_video_summary") == DEFAULT_BILIBILI_VIDEO_SUMMARY
 
         # 1) runtime 批量识图
@@ -505,40 +492,7 @@ async def test_seven_new_prompts_are_consumed_via_config_get_prompt(tmp_path):
         assert "字段要求：" not in sys_prompt2
         rt.config.reset_prompt("consolidator_core")
 
-        # 3) reflection x3：_prompt 读取覆盖值，三个调用点都走同一入口
-        refl = rt.heartflow.reflection
-        assert refl._prompt("reflection_interact", DEFAULT_REFLECTION_INTERACT) == DEFAULT_REFLECTION_INTERACT
-        rt.config.save_prompt("reflection_interact", "【覆盖】互动复盘")
-        assert refl._prompt("reflection_interact", DEFAULT_REFLECTION_INTERACT) == "【覆盖】互动复盘"
-        rt.config.reset_prompt("reflection_interact")
-        src_refl = _inspect.getsource(type(refl))
-        assert '_prompt("reflection_interact"' in src_refl
-        assert '_prompt("reflection_sleep_public"' in src_refl
-        assert '_prompt("reflection_sleep_private"' in src_refl
-
-        # 4) growth critic 对抗审稿官
-        class _FakeRouter:
-            def is_ready(self, role):
-                return role == "planner"
-
-            async def complete(self, role, messages, **kwargs):
-                captured["critic"] = messages
-                return SimpleNamespace(content='{"pass": true, "risk": "low", "reason": "可以"}')
-
-        res = await run_adversarial_critic(
-            _FakeRouter(), kind="skill_create", title="t", summary="s", payload={"a": 1}, config=rt.config
-        )
-        assert res["passed"] is True
-        assert captured["critic"][0]["content"] == DEFAULT_GROWTH_CRITIC
-        rt.config.save_prompt("growth_critic", "【覆盖】对抗审稿官")
-        captured.clear()
-        await run_adversarial_critic(
-            _FakeRouter(), kind="skill_create", title="t", summary="s", payload={"a": 1}, config=rt.config
-        )
-        assert captured["critic"][0]["content"] == "【覆盖】对抗审稿官"
-        rt.config.reset_prompt("growth_critic")
-
-        # 5) B 站视频要点备忘：调用点读取 config.get_prompt
+        # 3) B 站视频要点备忘：调用点读取 config.get_prompt
         src_bili = _inspect.getsource(build_bilibili_read_service)
         assert 'get_prompt("bilibili_video_summary"' in src_bili
         assert "DEFAULT_BILIBILI_VIDEO_SUMMARY" in src_bili

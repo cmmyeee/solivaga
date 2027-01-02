@@ -268,7 +268,8 @@ async def test_tool_layering_flags_and_schema_budget(rt):
         assert specs[name].deferred is True, f"{name} 应折叠进 tool_discover 减轻日常闲聊工具壳噪音"
     assert specs["verified_fact_save"].deferred is True and specs["verified_fact_save"].autonomy_core is True
     assert specs["memory_archive_note"].deferred is True
-    assert specs["persona_evolve"].deferred is True
+    for removed in ("persona_evolve", "self_model_edit", "self_note_add"):
+        assert removed not in specs
     # 精简后的聊天核心 schema 不应再膨胀
     def _chars(name: str) -> int:
         s = specs[name]
@@ -311,7 +312,7 @@ async def test_api_recent_thoughts_tool_rate_and_plugin_tiers(rt, client):
     tools = {t["name"]: t for p in plugins for t in (p.get("tools") or [])}
     assert tools["meme_search"]["deferred"] is True and tools["meme_search"]["autonomy_core"] is False
     assert tools["remember"]["autonomy_core"] is True
-    assert tools["persona_evolve"]["deferred"] is True
+    assert "persona_evolve" not in tools
     assert "autonomy_core" in tools["person_note_update"]
 
 
@@ -511,49 +512,10 @@ async def test_plain_text_protocol_full_features_and_guards(tmp_path):
     assert sanitize_bubbles(["1. 第一条"]) == ["第一条"]
 
 
-def test_qq_group_filters_autonomy_self_notes(tmp_path):
-    cm = ConfigManager(tmp_path)
-    pb = PromptBuilder(cm)
-    notes = [
-        {"note_id": "sn_auto", "narrative": "刷到科普论文长反思", "source_stream": "autonomy:self"},
-        {"note_id": "sn_chat", "narrative": "群里大家都爱玩抽猪", "source_stream": "qq:group:1"},
-    ]
-    g_out = pb.build_planner_messages(
-        self_state=SelfState(),
-        stream=ChatStreamState(stream_id="qq:group:1", platform="qq", chat_type="group", chat_name="群"),
-        recall=RecallBundle(self_notes=notes),
-        recent_messages=[],
-        trigger_type="at_mention",
-    )
-    w_out = pb.build_planner_messages(
-        self_state=SelfState(),
-        stream=ChatStreamState(stream_id="web:main", platform="web", chat_type="web", chat_name="网页"),
-        recall=RecallBundle(self_notes=notes),
-        recent_messages=[],
-        trigger_type="web_chat",
-    )
-    assert "刷到科普论文长反思" in str(g_out[1]["content"])
-    assert "群里大家都爱玩抽猪" in str(g_out[1]["content"])
-    assert "刷到科普论文长反思" in str(w_out[1]["content"])
-    cm.app.memory.strict_group_privacy = True
-    g_strict = pb.build_planner_messages(
-        self_state=SelfState(),
-        stream=ChatStreamState(stream_id="qq:group:1", platform="qq", chat_type="group", chat_name="群"),
-        recall=RecallBundle(self_notes=notes),
-        recent_messages=[],
-        trigger_type="at_mention",
-    )
-    assert "刷到科普论文长反思" not in str(g_strict[1]["content"])
-    assert "群里大家都爱玩抽猪" in str(g_strict[1]["content"])
-
-
 async def test_closed_loop_autonomy_flat_json_curiosity_and_self_metabolism(tmp_path):
-    """闭环重整：autonomy 扁平 to_stream、群聊余波好奇心桥接、SELF.md 精简代谢与史官提纯。"""
+    """闭环重整：autonomy 扁平 to_stream、群聊余波好奇心桥接与史官提纯。"""
     from app.brain.prompt_overrides import DEFAULT_AUTONOMY_SYSTEM, DEFAULT_CONSOLIDATOR_SIDE_PRODUCTS
-    from app.brain.self_model import DEFAULT_CHAR_BUDGET, MAX_BELIEFS, SelfModelStore
-    from app.memory.vault import MemoryVault
 
-    assert DEFAULT_CHAR_BUDGET == 400 and MAX_BELIEFS == 8
     assert "优先看真正长见识" not in DEFAULT_AUTONOMY_SYSTEM
     assert "to_stream" in DEFAULT_AUTONOMY_SYSTEM
     assert "style_pairs" not in DEFAULT_CONSOLIDATOR_SIDE_PRODUCTS
@@ -585,14 +547,3 @@ async def test_closed_loop_autonomy_flat_json_curiosity_and_self_metabolism(tmp_
     auto_u = str(auto_msgs[1]["content"])
     assert "【近期群聊余波" in auto_u and "边狱公司猜人格" in auto_u
     assert "【今天记得】" not in auto_u
-
-    # SelfModelStore 退任信念时同步清掉 sections 中残留正文，不留幽灵重复句
-    sm = SelfModelStore(MemoryVault(tmp_path / "vault"))
-    r_add = sm.apply_deltas(
-        [{"op": "add", "section": "interests_and_life", "statement": "最近在追以撒实况"}],
-        synthesis_sections={"interests_and_life": "最近在追以撒实况"},
-    )
-    bid = r_add["applied"][0].split(":", 1)[1]
-    assert "最近在追以撒实况" in sm.render_markdown()
-    sm.apply_deltas([{"op": "retire", "belief_id": bid, "section": "interests_and_life"}])
-    assert "最近在追以撒实况" not in sm.render_markdown()

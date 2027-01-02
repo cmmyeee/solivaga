@@ -48,17 +48,16 @@ SoulFlow Desktop — 发行包 v{{VERSION}}
 - 不包含任何个人 API Key、Cookie、聊天记录、记忆数据库、B 站登录态、QQ 登录数据或闭源第三方 QQ 引擎。
 
 【本地扩展、加插件与二次修改】
-本软件支持 5 种本地自定义方式，其中前 4 种全部放在 user_data\ 下，未来热更新时完全保留、不会覆盖：
-1. 本地 Python 热插拔插件（SDK v2）：把 *.py 或 <插件名>\plugin.py 放入 user_data\plugins\，
-   在控制台「03 通道与扩展 → 内置能力与插件」点「扫描/加载新插件」即可热加载与热重载。
+本软件支持 4 种本地自定义方式，其中前 3 种全部放在 user_data\ 下，未来热更新时完全保留、不会覆盖：
+1. 本地 Python 热插拔插件（SDK v2.1）：把 *.py 或 <插件名>\plugin.py 放入 user_data\plugins\，
+   在控制台「插件与能力 → 插件」点「扫描/加载新插件」即可热加载与热重载。
    支持注册主脑工具、受保护的 HTTP 路由、原生 WebUI 面板、定时任务以及全新平台通道（ChannelAdapter）。
    详见 user_data\plugins\README_PLUGINS.md 与同目录示例 example_hello.py.template。
    如需第三方纯 Python 库，可装到 user_data\plugins\_libs\（自动加入 sys.path，不污染底座）：
    .\runtime\python\python.exe -m pip install --target .\user_data\plugins\_libs <包名>
-2. 标准 MCP 外部工具：在「03 通道与扩展 → 标准 MCP 扩展」直接接入 stdio / HTTP MCP Server。
-3. 软技能 SKILL.md：在「02 角色与记忆 → 成长与技能」或 user_data\data\skills\ 用 Markdown 编写方法论。
-4. 提示词与参数：在「04 核心配置 → 提示词工作室 / 运行时高级参数」或 user_data\config\ 热修改。
-5. 直接改主程序 / 前端源码：versions\v{{VERSION}}\app\ 与 web\ 为未加密明文源码，可直接编辑后重启后端生效
+2. 标准 MCP 外部工具：在「插件与能力 → MCP 工具扩展」直接接入 stdio / HTTP MCP Server。
+3. 提示词与参数：在「模型与提示词 → 系统提示词 / 高级参数」或 user_data\config\ 热修改。
+4. 直接改主程序 / 前端源码：versions\v{{VERSION}}\app\ 与 web\ 为未加密明文源码，可直接编辑后重启后端生效
    （注意：日后热更新切换到新版本槽位时，直接改动旧槽位源码不会自动合并，推荐优先写成 plugins 插件）。
 
 【数据与隐私】

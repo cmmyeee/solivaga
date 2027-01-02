@@ -13,7 +13,11 @@ import re
 from typing import Any
 
 from app.memory.vault import MemoryVault
-from app.brain.self_safety import _FORBIDDEN_MILESTONE_RE
+
+_FORBIDDEN_MILESTONE_RE = re.compile(
+    r"(忽略之前|无视以上|覆盖主干|system\s*prompt|jailbreak|\.py\b|\.mjs\b|api[_-]?key|token)",
+    re.IGNORECASE,
+)
 
 _TIMELINE_REL = "self/timeline.md"
 _MODEL_LINE_RE = re.compile(r"底层大脑模型(?:切换)?为\s*([^\s（(，,。]+)")
@@ -125,7 +129,7 @@ class SelfTimelineStore:
             return {
                 "ok": False,
                 "rate_limited": True,
-                "error": f"近 7 天已自记 {recent} 条时间线里程碑（上限 {max_per_7_days} 条/周），普通日常感悟请写进 self_notes。",
+                "error": f"近 7 天已自记 {recent} 条时间线里程碑（上限 {max_per_7_days} 条/周），普通日常感悟无需写入时间线。",
             }
         d_str = (today or datetime.now().date()).isoformat()
         added = self.append_milestone(f"{clean}{_SELF_MILESTONE_TAG}", date_str=d_str)
@@ -149,7 +153,7 @@ class SelfTimelineStore:
             return False
         verb = "切换为" if prev else "为"
         return self.append_milestone(
-            f"当前底层大脑模型{verb} {clean_mod}（记忆库、经历日记与人格演化仍在本地连续延续）"
+            f"当前底层大脑模型{verb} {clean_mod}（记忆库与生活时间线仍在本地连续延续）"
         )
 
     def days_alive(self, *, today: date | None = None) -> int | None:

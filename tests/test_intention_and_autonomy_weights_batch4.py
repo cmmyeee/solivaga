@@ -108,11 +108,11 @@ async def test_explore_clears_candidates_when_proactive_zero_unless_forced(tmp_p
         await rt.stop()
 
 
-def test_web_cache_busting_versions_are_171():
+def test_web_cache_busting_versions_are_172():
     app_js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     index = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert "styles.css?v=81" in index
-    assert "app.js?v=171" in index
+    assert "app.js?v=172" in index
     for page in (
         "brain",
         "channel_bilibili",
@@ -128,7 +128,7 @@ def test_web_cache_busting_versions_are_171():
         "plugins",
         "qq",
     ):
-        assert f"{page}.js?v=171" in app_js, page
+        assert f"{page}.js?v=172" in app_js, page
     # 共享无状态 UI 引擎：与页面同版本
     for rel in (
         "js/pages/brain.js",
@@ -141,12 +141,12 @@ def test_web_cache_busting_versions_are_171():
         text = (ROOT / "web" / rel).read_text(encoding="utf-8")
         for engine in ("ext_panel.js", "flow_viewer.js"):
             if f"../{engine}" in text:
-                assert f"{engine}?v=171" in text, rel
-    assert "prompts.js?v=171" in (ROOT / "web" / "js" / "pages" / "brain.js").read_text(encoding="utf-8")
-    assert "prompts.js?v=171" in (ROOT / "web" / "js" / "pages" / "debug.js").read_text(encoding="utf-8")
-    assert "flow_viewer.js?v=171" in (ROOT / "web" / "js" / "pages" / "prompts.js").read_text(encoding="utf-8")
-    assert "flow_viewer.js?v=171" in (ROOT / "web" / "js" / "pages" / "home.js").read_text(encoding="utf-8")
-    assert "ext_panel.js?v=171" in (ROOT / "web" / "js" / "pages" / "channels_hub.js").read_text(encoding="utf-8")
+                assert f"{engine}?v=172" in text, rel
+    assert "prompts.js?v=172" in (ROOT / "web" / "js" / "pages" / "brain.js").read_text(encoding="utf-8")
+    assert "prompts.js?v=172" in (ROOT / "web" / "js" / "pages" / "debug.js").read_text(encoding="utf-8")
+    assert "flow_viewer.js?v=172" in (ROOT / "web" / "js" / "pages" / "prompts.js").read_text(encoding="utf-8")
+    assert "flow_viewer.js?v=172" in (ROOT / "web" / "js" / "pages" / "home.js").read_text(encoding="utf-8")
+    assert "ext_panel.js?v=172" in (ROOT / "web" / "js" / "pages" / "channels_hub.js").read_text(encoding="utf-8")
     # 有单例状态或核心底座的模块严禁加 ?v=（防止模块实例分裂）
     for base in ("state.js", "api.js", "md.js", "ui.js", "branding.js", "desktop.js", "onboarding.js"):
         assert f"{base}?v=" not in app_js, base

@@ -156,6 +156,7 @@ class PromptBuilder:
         recent_proactive_lines: list[str] | None = None,
         incubate_digest: str = "",
         recent_chat_topics: list[str] | None = None,
+        recent_autonomy_lines: list[str] | None = None,
     ) -> list[dict[str, Any]]:
 
         return _build_autonomy_messages(
@@ -170,4 +171,5 @@ class PromptBuilder:
             recent_proactive_lines=recent_proactive_lines,
             incubate_digest=incubate_digest,
             recent_chat_topics=recent_chat_topics,
+            recent_autonomy_lines=recent_autonomy_lines,
         )

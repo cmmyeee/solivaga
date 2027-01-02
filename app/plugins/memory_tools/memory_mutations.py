@@ -402,7 +402,7 @@ def build_memory_mutations_handlers(env):
         target_sid = str(args.get("stream_id") or ctx.stream_id).strip()
         if target_sid != ctx.stream_id:
             _surf = policy_for(ctx).surface
-            _is_group = ":group:" in target_sid or target_sid.startswith("weixin:group:")
+            _is_group = ":group:" in target_sid
             _allowed = False
             if _surf == "owner_private":
                 _allowed = not target_sid.startswith("bilibili:comment:")

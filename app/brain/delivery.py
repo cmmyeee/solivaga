@@ -306,7 +306,11 @@ async def deliver_plans(
             react_only_plan = bool(
                 getattr(cur_plan, "reaction_emoji", None) and not cur_plan.bubbles and not cur_plan.meme_only
             )
-            if explicit_meme or (plan_idx == 0 and not react_only_plan and dctx.meme_vault.can_auto_attach()):
+            # 纯甩图（meme_only / 无正文）不受冷却拦阻；文字+附图混发时遵守 cooldown_turns，防止连发刷屏。
+            _meme_cd_fn = getattr(dctx.meme_vault, "in_cooldown", None)
+            _in_meme_cd = bool(callable(_meme_cd_fn) and _meme_cd_fn())
+            _explicit_allowed = bool(explicit_meme and (cur_plan.meme_only or not cur_plan.bubbles or not _in_meme_cd))
+            if _explicit_allowed or (plan_idx == 0 and not react_only_plan and dctx.meme_vault.can_auto_attach()):
                 chosen_meme = dctx.meme_vault.pick_for_reply(
                     meme_id=cur_plan.meme_id,
                     meme_query=cur_plan.meme_query,
@@ -424,8 +428,8 @@ async def deliver_plans(
             saved_text = f"@{mention_label} {text}" if (idx == 0 and mention_uid and mention_label) else text
             if not receipt.ok:
                 if receipt.deferred_to_review and dctx.channel_manager is not None:
-                    # 无阻塞回落审阅箱（如外部通道 idle_auto 判定用户正忙）：
-                    # 不写 error trace、不误记 guard、不继续后续气泡，交主人点批准放行。
+                    # 无阻塞回落审阅箱（如外部通道判定用户正忙或会话未可见）：
+                    # 不写 error trace、不误记 guard、不继续后续气泡，保留原因字段交主人查看与批准放行。
                     target_meta = dict(outbound_meta or {})
                     if mention_label:
                         target_meta["mention_label"] = mention_label
@@ -435,6 +439,13 @@ async def deliver_plans(
                         target_meta.setdefault("reply_to_msg_id", str(reply_id))
                     if thread_context:
                         target_meta.setdefault("thread_context", dict(thread_context))
+                    deferred_reason = str(receipt.error or "").strip()[:240]
+                    if deferred_reason:
+                        target_meta["deferred_reason"] = deferred_reason
+                    dctx._log(
+                        "warn",
+                        f"[{stream.platform}] 自动直发受阻，已转入审阅箱（{stream_id}）：{deferred_reason or 'deferred_to_review'}",
+                    )
                     draft = await dctx.channel_manager.enqueue_review_draft(
                         platform=stream.platform,
                         stream_id=stream_id,

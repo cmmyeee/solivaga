@@ -485,7 +485,7 @@ def build_history_handlers(env):
             return res
 
         before_msg_id = _resolve_short_msg_id(str(args.get("before_msg_id") or "").strip())
-        query = str(args.get("query") or "").strip()
+        query = str(args.get("query") or args.get("keyword") or "").strip()
         sender_filter = str(args.get("sender") or "").strip()
         limit = max(1, min(30, int(args.get("limit") or 16)))
 
@@ -536,9 +536,10 @@ def build_history_handlers(env):
                 sql_t += " AND created_at <= ?"
                 t_params.append(until_ts)
             sql_t += " ORDER BY created_at DESC LIMIT ?"
-            t_params.append(max(limit * 3, 30))
+            t_params.append(max(limit * 4, 60))
             t_rows = await indexer.db.fetchall(sql_t, tuple(t_params))
-            t_rows.reverse()
+            # 必须在 DESC 倒序上先过滤并截取最新 limit 条，最后再 reverse 成时间正序；
+            # 先 reverse 再 break 会只保留最老的 limit 条，把最近几天（含今天）全部裁掉！
             t_items: list[dict[str, Any]] = []
             q_low = query.lower()
             _skip_dec = frozenset({"preempted_by_chat", "blocked_by_guard", "reflected", "error"})
@@ -572,9 +573,9 @@ def build_history_handlers(env):
                 gist = " ".join(gist.split())
                 if not gist or gist.startswith(("sensor_skip", "preempted_by_incoming_chat")):
                     continue
-                if q_low and q_low not in gist.lower():
-                    continue
                 t_txt = datetime.fromtimestamp(int(tr.get("created_at") or 0) / 1000).strftime("%m-%d %H:%M")
+                if q_low and q_low not in gist.lower() and q_low not in t_txt.lower():
+                    continue
                 dest = str(tr.get("stream_id") or "autonomy:self")
                 prefix = f"[→{dest}] " if (dest != "autonomy:self" and str(tr.get("trigger_type") or "") == "proactive") else ""
                 t_items.append({
@@ -585,6 +586,7 @@ def build_history_handlers(env):
                 })
                 if len(t_items) >= limit:
                     break
+            t_items.reverse()
             return _tag({
                 "ok": True,
                 "mode": "autonomy_trace",

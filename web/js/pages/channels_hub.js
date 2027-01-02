@@ -1,6 +1,6 @@
 import { esc } from "../../md.js";
 import { $, api, fmtDateTime, toast } from "../api.js";
-import { openExternalPluginPanelForChannel } from "../ext_panel.js?v=171";
+import { openExternalPluginPanelForChannel } from "../ext_panel.js?v=172";
 import { state } from "../state.js";
 import { channelCard, emptyState } from "../ui.js";
 
@@ -92,10 +92,11 @@ export async function renderChannelsHub(root, ctx) {
                   .map((d) => {
                     const meta = d.target_meta || {};
                     const tc = meta.thread_context || {};
-                    const title = meta.title || tc.title || d.stream_id;
+                    const title = meta.title || tc.title || meta.chat_name || meta.group_name || d.stream_id;
                     const srcUrl = meta.source_url || tc.source_url || "";
                     const sender = meta.sender_name || "路人";
                     const trigTxt = meta.trigger_text || "";
+                    const deferredReason = meta.deferred_reason || "";
                     const stCls = d.status === "sent" ? "green" : d.status === "failed" ? "red" : d.status === "pending" ? "amber" : "";
                     const stLbl = d.status === "sent" ? "已发送" : d.status === "failed" ? "失败" : d.status === "pending" ? "待审阅" : "已丢弃";
                     const editable = d.status === "pending" || d.status === "failed";
@@ -115,6 +116,7 @@ export async function renderChannelsHub(root, ctx) {
                           ? `<textarea class="outbox-edit" data-draft-text="${esc(d.draft_id)}" rows="2">${esc(d.effective_text || d.draft_text)}</textarea>`
                           : `<div style="font-size:13px;padding:6px 2px">${esc(d.effective_text || d.draft_text)}</div>`
                       }
+                      ${deferredReason && !d.error ? `<div style="color:var(--amber, #d97706);font-size:12px;margin-top:4px">回落审阅原因：${esc(deferredReason)}</div>` : ""}
                       ${d.error ? `<div style="color:var(--red);font-size:12px;margin-top:4px">错误：${esc(d.error)}</div>` : ""}
                       ${
                         editable

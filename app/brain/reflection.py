@@ -70,7 +70,12 @@ class SelfReflectionEngine:
         return default
 
     async def _recent_review_turns(
-        self, *, limit: int = 4, scope: str = "public", consumer: str = "review_once"
+        self,
+        *,
+        limit: int = 4,
+        scope: str = "public",
+        consumer: str = "review_once",
+        multi_day: bool = False,
     ) -> list[dict[str, Any]]:
         """取复盘素材：`public` 只看公开场景，`private` 只看私聊。
 
@@ -134,14 +139,22 @@ class SelfReflectionEngine:
         )
         out: list[dict[str, Any]] = []
         per_stream: dict[str, int] = {}
+        per_stream_day: dict[tuple[str, str], int] = {}
         for tr in traces:
             sid = str(tr.get("stream_id") or "")
             if not sid:
                 continue
-            # 同一窗口最多留 2 条：一条高误差 + 一条最新，避免一个群的连发刷满素材。
-            if per_stream.get(sid, 0) >= 2:
-                continue
             trace_ts = int(tr.get("created_at") or 0)
+            if multi_day:
+                # 睡眠期跨日分层抽样：每个 (窗口, 自然日) 最多取 2 条、每窗口最多取 4 条，
+                # 避免同一天最新 2 条塞满限额，让多日多证据门禁真正看得到跨天真实人类反馈。
+                day_key = datetime.fromtimestamp(trace_ts / 1000).strftime("%Y-%m-%d") if trace_ts > 0 else ""
+                if per_stream_day.get((sid, day_key), 0) >= 2 or per_stream.get(sid, 0) >= 4:
+                    continue
+            else:
+                # 同一窗口最多留 2 条：一条高误差 + 一条最新，避免一个群的连发刷满素材。
+                if per_stream.get(sid, 0) >= 2:
+                    continue
             # 拆成「发前上下文(最多10条)」+「发后真实回执(最多12条)」独立查询，
             # 避免高活跃群在发前 120s 内超过 20 条就把发后人类反馈完全挤出 LIMIT（P2-06）。
             pre_rows = await self.db.fetchall(
@@ -170,6 +183,9 @@ class SelfReflectionEngine:
                     seen_mids.add(mid)
                 rows.append(dict(r))
             per_stream[sid] = per_stream.get(sid, 0) + 1
+            if multi_day:
+                day_key = datetime.fromtimestamp(trace_ts / 1000).strftime("%Y-%m-%d") if trace_ts > 0 else ""
+                per_stream_day[(sid, day_key)] = per_stream_day.get((sid, day_key), 0) + 1
             out.append({"trace": dict(tr), "messages": rows})
             if len(out) >= limit:
                 break
@@ -332,7 +348,7 @@ class SelfReflectionEngine:
             force=False,
         )
 
-        turns = await self._recent_review_turns(limit=6, consumer="sleep_public")
+        turns = await self._recent_review_turns(limit=6, consumer="sleep_public", multi_day=True)
         notes: list[dict[str, Any]] = []
         if self.self_notes_store is not None and hasattr(self.self_notes_store, "list_active"):
             try:
@@ -450,16 +466,43 @@ class SelfReflectionEngine:
             and self.config is not None
             and getattr(getattr(self.config.app, "growth", None), "proposal_review_required", True)
         )
+        async def _retire_unused_notes(note_ids: list[str], *, unused_only: bool = False) -> list[str]:
+            retired: list[str] = []
+            if not note_ids or self.self_notes_store is None or self.db is None:
+                return retired
+            for nid in note_ids[:6]:
+                try:
+                    row = await self.db.fetchone(
+                        "SELECT note_id, source_stream, used_count FROM self_notes WHERE note_id = ? AND archived = 0",
+                        (nid,),
+                    )
+                    if not row or str(row.get("source_stream") or "") == "dsh_evolution":
+                        continue
+                    if unused_only and int(row.get("used_count") or 0) > 0:
+                        continue
+                    await self.db.execute("UPDATE self_notes SET archived = 1 WHERE note_id = ?", (nid,))
+                    retired.append(nid)
+                except Exception:
+                    pass
+            if retired and hasattr(self.self_notes_store, "_sync_active_file"):
+                try:
+                    await self.self_notes_store._sync_active_file()
+                except Exception:
+                    pass
+            return retired
+
         if pr_required:
             if not deltas:
+                # 仅淘汰过时未用的 self_notes（不改 SELF.md 信念）属于低风险卫生清理，不受跨日提案门槛阻塞。
+                retired_only = await _retire_unused_notes(retire_nids, unused_only=True)
                 return {
                     "ok": True,
-                    "decision": "unchanged",
+                    "decision": "retired_notes" if retired_only else "unchanged",
                     "reviewed": len(turns),
                     "thought": thought,
                     "applied": [],
                     "skipped": [],
-                    "retired_notes": [],
+                    "retired_notes": retired_only,
                     "version": cur_state.get("version"),
                 }
             first_stmt = str((deltas[0] or {}).get("statement") or thought or "自我认知更新")[:48]
@@ -503,23 +546,10 @@ class SelfReflectionEngine:
         # Cleanly archive stale self_notes that were absorbed/retired (never touch dsh_evolution)
         retired_notes: list[str] = []
         applied_ok = bool(apply_res.get("ok", True) and apply_res.get("changed", False))
-        if applied_ok and retire_nids and self.self_notes_store is not None and self.db is not None:
-            for nid in retire_nids[:6]:
-                try:
-                    row = await self.db.fetchone(
-                        "SELECT note_id, source_stream, used_count FROM self_notes WHERE note_id = ? AND archived = 0",
-                        (nid,),
-                    )
-                    if row and str(row.get("source_stream") or "") != "dsh_evolution":
-                        await self.db.execute("UPDATE self_notes SET archived = 1 WHERE note_id = ?", (nid,))
-                        retired_notes.append(nid)
-                except Exception:
-                    pass
-            if retired_notes and hasattr(self.self_notes_store, "_sync_active_file"):
-                try:
-                    await self.self_notes_store._sync_active_file()
-                except Exception:
-                    pass
+        # 仅当信念确实落地变更，或本轮本身未提信念改动（纯粹清理未用陈旧笔记）时归档；
+        # 若信念改动被锁定/拒绝导致 changed=False，绝不提前归档旧笔记。
+        if retire_nids and (applied_ok or not deltas):
+            retired_notes = await _retire_unused_notes(retire_nids, unused_only=(not deltas))
 
         self._log(
             f"睡眠整合完成 v{apply_res.get('version')}: "

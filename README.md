@@ -49,9 +49,9 @@
 ### 方式一：直接下载 Windows 便携版（推荐，免配环境）
 
 1. 前往 [GitHub Releases](https://github.com/cmmyeee/solivaga/releases) 按需选择其一：
-   - **全能零依赖绿色版** `soulflow-public-v1.2.35.zip`（约 147 MB）：内置桌面端、便携 Python、便携 Node.js 24、开源 QQ 协议端 Napuketto、离线梗词库与视频抽帧组件，解压双击即用。
-   - **轻量纯协议绿色版** `solivaga-lite-v1.2.35.zip`（约 66 MB）：仅含桌面端与便携 Python，适合先用网页直聊，或已自备 NapCat / Lagrange / LLOneBot 等外部 OneBot v11 协议端的用户。
-   - **桌面端热更新包** `solivaga-update-v1.2.35.zip`（约 0.9 MB）：已有桌面端用户可直接在应用内点击「检查更新」自动平滑升级，保留全部本地配置与记忆数据。
+   - **全能零依赖绿色版** `soulflow-public-v1.2.36.zip`（约 147 MB）：内置桌面端、便携 Python、便携 Node.js 24、开源 QQ 协议端 Napuketto、离线梗词库与视频抽帧组件，解压双击即用。
+   - **轻量纯协议绿色版** `solivaga-lite-v1.2.36.zip`（约 66 MB）：仅含桌面端与便携 Python，适合先用网页直聊，或已自备 NapCat / Lagrange / LLOneBot 等外部 OneBot v11 协议端的用户。
+   - **桌面端热更新包** `solivaga-update-v1.2.36.zip`（约 0.9 MB）：已有桌面端用户可直接在应用内点击「检查更新」自动平滑升级，保留全部本地配置与记忆数据。
 2. 解压到有写权限的短路径（例如 `D:\Solivaga`），双击 `SoulFlow.exe`。
 3. 跟着弹出的「新人教程」填好大模型 API Key，先在 **对话** 体验网页直聊，满意后再去 **渠道 → QQ 与草稿** 配置白名单并接入 QQ 或 B 站（外部插件与扩展在 **外部扩展** 页管理）。
 

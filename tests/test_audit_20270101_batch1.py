@@ -298,3 +298,46 @@ def test_p1_12_and_p1_13_release_audit_redacts_secrets_and_export_rejects_unsafe
     with pytest.raises(ValueError):
         export_public_repo.export_public_repo(unrelated)
     assert (unrelated / "important.txt").read_text(encoding="utf-8") == "do not delete"
+
+    # 公开仓红线：build_beta.DEFAULT_CHANGELOG 不得命中 AUDIT_NAME_RE，且正则必须拦截外部隔离词条
+    from scripts import build_beta
+
+    assert export_public_repo.AUDIT_NAME_RE.search(build_beta.DEFAULT_CHANGELOG) is None
+    probe = "".join(("私", "有", "桥", "接")) + "说明"
+    assert export_public_repo.AUDIT_NAME_RE.search(probe) is not None
+
+
+async def test_deferred_to_review_preserves_reason_in_outbox_meta(tmp_path: Path):
+    from app.brain.delivery import deliver_plans
+    from app.schemas import SpeechPlan
+
+    rt = SoulFlowRuntime(tmp_path)
+    await rt.start()
+    try:
+        sid = "acme:group:1001"
+        await rt.streams.ensure_stream(sid, platform="acme", chat_type="group", chat_name="测试群")
+        stream = await rt.streams.get_stream(sid)
+
+        async def _defer_handler(stream_id: str, text: str, reply_to_msg_id: str = "", **kw) -> DeliveryReceipt:
+            return DeliveryReceipt(ok=False, error="window_hidden_to_tray:窗口已收进托盘", deferred_to_review=True)
+
+        rt.heartflow.send_handlers["acme"] = _defer_handler
+        delivered, err = await deliver_plans(
+            rt.heartflow,
+            stream_id=sid,
+            stream=stream,
+            plans=[SpeechPlan(bubbles=["你好呀"])],
+            recent=[],
+            trace_id="tr_defer_1",
+            trigger_type="at_mention",
+            sensor_summary="",
+            recalled_refs=[],
+            tool_calls=[],
+            planner_raw="",
+        )
+        assert err == "queued_for_review" and delivered == ["你好呀"]
+        drafts = await rt.channels.outbox.list_items(status="pending", platform="acme")
+        assert len(drafts) == 1
+        assert drafts[0].target_meta.get("deferred_reason") == "window_hidden_to_tray:窗口已收进托盘"
+    finally:
+        await rt.stop()

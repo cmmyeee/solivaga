@@ -38,7 +38,7 @@ BETA_TEMPLATE = REPO_ROOT / "desktop" / "beta_template"
 DEFAULT_EXE = REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "soulflow-desktop.exe"
 DEFAULT_RUNTIME_SRC = REPO_ROOT / "runtime"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
-DEFAULT_CHANGELOG = "v1.2.35：全面审查修复批次（安全/并发/稳定性）——公开仓：压缩原话窗口与 KV 块对齐、严格模式隔离 autonomy 足迹、自我笔记/念头/插件直发后失效热会话、OneBot 入站幂等与旧反连关闭、插件禁用重载/保留 ID/依赖预检与 --upgrade/最小化 sys.path 污染、工具 ctx 隔离与超时、外部插件写/卸载容错、安全 HTTP 对端校验、审阅箱并发丢弃保护、跨平台/配置/构建脚本红线加固（导出边界、审计脱敏、更新清单同步、版本号路径校验）；私有桥接：DLL 门控 Fail-Closed、运行期重定位微信与重读账号、私聊昵称歧义拒绝、/config 原子回滚与限速 NaN 校验、全局间隔热更新、Windows 进程树清理、频率限制面板独立路由、媒体/回显/幂等与白名单基线加固。"
+DEFAULT_CHANGELOG = "v1.2.36：自我连续认知与自然语感深度加固——修复独处足迹倒序截断失忆与日期/关键词检索、跨窗时间轴按桶防冲刷与显式主语防反转、独处余波排除机器人干扰与防编造亲历硬约束、清洗旧检讨式 SOP 污染、群聊冷启原话窗口封顶与过期摘要/陈旧笔记降噪、对话节奏示范与混发表情包冷却、睡眠期跨日分层复盘与过时笔记独立归档、外发审阅箱回落原因持久化与前端展示（WebUI ?v=172）以及公开仓导出审计正则加固。"
 
 EXCLUDE_RUNTIME_DIRS = {"__pycache__", ".agents"}
 EXCLUDE_RUNTIME_SUFFIXES = {".pyc", ".pyo", ".pdb"}

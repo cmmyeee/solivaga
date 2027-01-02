@@ -1,7 +1,7 @@
 import { esc } from "../../md.js";
 import { $, api, fmtTime, toast } from "../api.js";
 import { STAGE_LABELS, state, triggerLabel } from "../state.js";
-import { renderFlowStepCard, renderTurnDetailHtml, renderTurnRowHtml } from "../flow_viewer.js?v=171";
+import { renderFlowStepCard, renderTurnDetailHtml, renderTurnRowHtml } from "../flow_viewer.js?v=172";
 
 const PROMPT_STAGE_TEXT = {
   persona_core: "① 主脑 Planner · 核心人格",

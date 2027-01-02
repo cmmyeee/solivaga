@@ -106,6 +106,7 @@ def build_autonomy_messages(
     recent_proactive_lines: list[str] | None = None,
     incubate_digest: str = "",
     recent_chat_topics: list[str] | None = None,
+    recent_autonomy_lines: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     config = env.config
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
@@ -170,7 +171,10 @@ def build_autonomy_messages(
     parts = [f"【状态】{now_str}{self_days_online_hint(config, env.self_timeline)} | 心情:{self_state.mood_label} | 聚焦:{mode_hint}"]
     chat_topics = [str(x).strip() for x in (recent_chat_topics or []) if str(x).strip()]
     if chat_topics:
-        parts.append("【近期群聊余波（可顺手查没听懂的新梗或话题）】\n" + "\n".join(f"- {x}" for x in chat_topics[:6]))
+        parts.append("【近期群聊余波（可顺手查没听懂的新梗或话题）】\n" + "\n".join(f"- {x}" for x in chat_topics[:8]))
+    auto_seen = [str(x).strip()[:96] for x in (recent_autonomy_lines or []) if str(x).strip()]
+    if auto_seen:
+        parts.append("【今天独处逛过（别重复逛同一话题）】\n" + "\n".join(f"- {x}" for x in auto_seen[:5]))
     favorite_block = _favorite_sites_block(config)
     if favorite_block:
         parts.append(favorite_block)

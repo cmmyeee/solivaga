@@ -562,13 +562,19 @@ class MemeVault:
     def note_turn_without_meme(self) -> None:
         self._turns_since_meme += 1
 
+    def in_cooldown(self) -> bool:
+        if self.config is None:
+            return False
+        cfg = self.config.app.plugins.memes
+        return self._turns_since_meme < max(0, int(cfg.cooldown_turns))
+
     def can_auto_attach(self) -> bool:
         if self.config is None:
             return False
         cfg = self.config.app.plugins.memes
         if not cfg.enabled or not self._records:
             return False
-        if self._turns_since_meme < max(0, int(cfg.cooldown_turns)):
+        if self.in_cooldown():
             return False
         return random.random() < max(0.0, min(1.0, float(cfg.send_probability)))
 

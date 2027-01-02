@@ -680,7 +680,13 @@ def build_planner_messages(env: PromptRuntimeEnv, prompt: TurnPromptInput) -> li
             )
 
 
-    l1_summary = sensor_summary or (stream.vibe_summary if (not compacted_diaries and not is_hot_delta) else "")
+    # 关闭日记注入且窗口里已有近期原话时，不再把十几小时前的陈旧 vibe_summary 标成【刚聊到哪】误导主脑。
+    _diary_inject_on = bool(getattr(config.app.memory, "diary_inject_enabled", False))
+    l1_summary = sensor_summary or (
+        stream.vibe_summary
+        if ((_diary_inject_on or not kept_msgs) and not compacted_diaries and not is_hot_delta)
+        else ""
+    )
     if l1_summary:
         blocks.append(
             f"【刚聊到哪】{escape_xml_delimiters(l1_summary)}"

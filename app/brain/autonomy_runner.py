@@ -317,38 +317,81 @@ class AutonomyRunnerMixin:
                         c for c in candidates
                         if str(c.get("chat_type") or "") != "group" or str(c.get("stream_id") or "") == first_group_sid
                     ]
-                # 打通「群聊 ↔ 独处」好奇心桥接：只读近 24h 公开群/网页里真人群友聊过的新鲜片段（绝不读私聊），
-                # 取代过去写死的「自主探索 自我进化 近况 念头」，让独处逛网跟真实日常相连。
+                # 打通「群聊 ↔ 独处」好奇心桥接：只读近 24h 已启用公开群/网页的真实对话（含我自己的发言，
+                # 排除群内其他 bot，带群名标注，绝不读私聊），避免只看到别人追问却忘了是自己造的梗。
                 recent_chat_topics: list[str] = []
                 try:
                     c_db = getattr(self.streams, "db", None)
                     if c_db is not None:
                         if has_group_cand:
                             c_rows = await c_db.fetchall(
-                                "SELECT sender_name, content_text FROM raw_messages "
-                                "WHERE stream_id = ? "
-                                "AND is_self = 0 AND created_at >= ? "
-                                "ORDER BY created_at DESC LIMIT 24",
+                                "SELECT m.stream_id, s.chat_name, m.sender_name, m.is_self, m.content_text "
+                                "FROM raw_messages m "
+                                "JOIN chat_streams s ON s.stream_id = m.stream_id "
+                                "LEFT JOIN persons p ON p.person_id = m.person_id "
+                                "WHERE m.stream_id = ? AND s.enabled = 1 "
+                                "  AND (m.is_self = 1 OR COALESCE(p.relationship, '') != 'bot') "
+                                "  AND m.created_at >= ? "
+                                "ORDER BY m.created_at DESC LIMIT 24",
                                 (first_group_sid, now_ms - 24 * 3600_000),
                             )
                         else:
                             c_rows = await c_db.fetchall(
-                                "SELECT sender_name, content_text FROM raw_messages "
-                                "WHERE (stream_id LIKE '%:group:%' OR stream_id = 'web:main') "
-                                "AND is_self = 0 AND created_at >= ? "
-                                "ORDER BY created_at DESC LIMIT 24",
+                                "SELECT m.stream_id, s.chat_name, m.sender_name, m.is_self, m.content_text "
+                                "FROM raw_messages m "
+                                "JOIN chat_streams s ON s.stream_id = m.stream_id "
+                                "LEFT JOIN persons p ON p.person_id = m.person_id "
+                                "WHERE (m.stream_id LIKE '%:group:%' OR m.stream_id = 'web:main') "
+                                "  AND s.enabled = 1 "
+                                "  AND (m.is_self = 1 OR COALESCE(p.relationship, '') != 'bot') "
+                                "  AND m.created_at >= ? "
+                                "ORDER BY m.created_at DESC LIMIT 24",
                                 (now_ms - 24 * 3600_000,),
                             )
+                        picked_c: list[str] = []
                         for cr in c_rows or []:
                             txt_c = re.sub(r"\[[^\]]+\]", " ", str(cr.get("content_text") or "")).strip()
                             txt_c = re.sub(r"\s+", " ", txt_c)
-                            if len(txt_c) >= 4:
-                                recent_chat_topics.append(f"{str(cr.get('sender_name') or '群友')}: {txt_c[:48]}")
-                            if len(recent_chat_topics) >= 6:
+                            if len(txt_c) < 3:
+                                continue
+                            cname_c = str(cr.get("chat_name") or cr.get("stream_id") or "")[:16]
+                            who_c = "我" if cr.get("is_self") else str(cr.get("sender_name") or "群友")[:12]
+                            picked_c.append(f"[{cname_c}] {who_c}: {txt_c[:48]}")
+                            if len(picked_c) >= 8:
                                 break
+                        picked_c.reverse()
+                        recent_chat_topics = picked_c
                 except Exception as exc:
                     self._log("debug", f"run_autonomy_tick_once 降级：{type(exc).__name__}")
                     recent_chat_topics = []
+                # 补齐近 24h 独处静默逛网足迹（含 decision='silent'），避免连续独处失忆重复逛同一话题。
+                recent_autonomy_lines: list[str] = []
+                try:
+                    a_db = getattr(self.streams, "db", None)
+                    if a_db is not None:
+                        a_rows = await a_db.fetchall(
+                            "SELECT planner_out, created_at FROM thought_traces "
+                            "WHERE stream_id = 'autonomy:self' AND decision = 'silent' AND created_at >= ? "
+                            "ORDER BY created_at DESC LIMIT 8",
+                            (now_ms - 24 * 3600_000,),
+                        )
+                        for ar in reversed(a_rows or []):
+                            raw_ap = str(ar.get("planner_out") or "").strip()
+                            ath = ""
+                            if raw_ap.startswith("{"):
+                                try:
+                                    ath = str(json.loads(raw_ap).get("thought") or "").strip()
+                                except Exception:
+                                    ath = ""
+                            ath = " ".join(ath.split())
+                            if not ath or ath.startswith(("sensor_skip", "preempted_by_incoming_chat")):
+                                continue
+                            astamp = datetime.fromtimestamp(int(ar.get("created_at") or 0) / 1000).strftime("%H:%M")
+                            recent_autonomy_lines.append(f"[{astamp}] {ath[:72]}")
+                        recent_autonomy_lines = recent_autonomy_lines[-5:]
+                except Exception as exc:
+                    self._log("debug", f"近期独处足迹读取跳过：{type(exc).__name__}")
+                    recent_autonomy_lines = []
                 live_query = " ".join(recent_chat_topics[:4])[:160] or "近况 念头"
                 recall_bundle = await self.recall.gather(
                     chat_type="group" if has_group_cand else "autonomy",
@@ -436,6 +479,7 @@ class AutonomyRunnerMixin:
                     recent_proactive_lines=recent_proactive_lines,
                     incubate_digest=incubate_digest,
                     recent_chat_topics=recent_chat_topics,
+                    recent_autonomy_lines=recent_autonomy_lines,
                 )
 
                 ctx = ToolContext(

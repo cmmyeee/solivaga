@@ -22,6 +22,22 @@ _MAX_TIMELINE_CHARS = 650
 _MERGE_WINDOW_MS = 20 * 60_000
 _INTERNAL_SKIP_DECISIONS = frozenset({"preempted_by_chat", "blocked_by_guard", "reflected", "error"})
 _INTERNAL_SKIP_GIST_PREFIXES = ("sensor_skip", "preempted_by_incoming_chat")
+_AUTONOMY_JARGON_LEAD_RE = re.compile(
+    r"^(?:(?:早上|上午|中午|下午|晚上|夜里|凌晨|目前|当前)?(?:没有|没|无)(?:可发言|发言)?窗口[，,、；;：\s]*)"
+)
+_AUTONOMY_JARGON_TAIL_RE = re.compile(
+    r"[；;，,。\s]*(?:顺手|顺便)?(?:把|将)[^。；\n]{0,28}(?:小)?念头(?:闭环|清掉|收掉|关掉|留着)了?$"
+)
+
+
+def _clean_autonomy_gist(text: str) -> str:
+    """Strip internal scheduler jargon ('没窗口', '念头闭环') before surfacing into timeline."""
+    s = " ".join(str(text or "").split())
+    if not s:
+        return ""
+    s = _AUTONOMY_JARGON_LEAD_RE.sub("", s).strip()
+    s = _AUTONOMY_JARGON_TAIL_RE.sub("", s).strip("；;，, ")
+    return s
 
 
 def format_relative_time_label(ts_ms: int, now_ms: int | None = None) -> str:
@@ -152,7 +168,9 @@ async def build_global_recent_notes(
             return ctype in ("group", "web") or scope_is_web(sid) or scope_is_group(sid)
         return False
 
-    def _short_stream_label(sid: str, ctype: str, cname: str, *, trigger_type: str = "") -> str:
+    def _short_stream_label(
+        sid: str, ctype: str, cname: str, *, trigger_type: str = "", self_trace: bool = False
+    ) -> str:
         if sid == "autonomy:self":
             return "独处刷网"
         if ctype == "web" or scope_is_web(sid):
@@ -161,6 +179,11 @@ async def build_global_recent_notes(
             base = cname or sid
         if trigger_type == "proactive":
             return f"独处刷网→{base}"
+        if self_trace:
+            # 轨迹摘要永远是「我自己说/想的」：私聊若只写 `昵称：行，闭了` 会被模型误读成对方在说话。
+            if ctype == "private":
+                return f"私聊({base}) 我回"
+            return f"{base} 我说"
         return base
 
     def _compact_msg_preview(txt: str) -> str:
@@ -179,11 +202,46 @@ async def build_global_recent_notes(
     events: list[tuple[int, str, str, str]] = []  # (ts, stream_key, dedup_gist, line)
 
     # 1. 近期 thought_traces（近 24h，含 autonomy:self 静默冲浪与各窗口 spoke / proactive 分享）
-    try:
-        traces = await streams.recent_traces(limit=30)
-    except Exception as exc:
-        logger.debug("global glance traces skipped: %s", exc)
-        traces = []
+    # 按桶查询（独处足迹 + 非当前窗口的其他窗口），避免单群连聊 30 轮就把独处和其他群冲出全局 LIMIT。
+    traces: list[dict[str, Any]] = []
+    s_db = getattr(streams, "db", None)
+    if s_db is not None and hasattr(s_db, "fetchall"):
+        try:
+            auto_rows = await s_db.fetchall(
+                "SELECT trace_id, stream_id, trigger_type, decision, planner_out, expressor_out, created_at "
+                "FROM thought_traces "
+                "WHERE (stream_id = 'autonomy:self' OR trigger_type = 'proactive') "
+                "  AND created_at >= ? "
+                "  AND decision NOT IN ('preempted_by_chat', 'blocked_by_guard', 'reflected', 'error') "
+                "ORDER BY created_at DESC LIMIT 12",
+                (trace_floor,),
+            )
+            other_rows = await s_db.fetchall(
+                "SELECT trace_id, stream_id, trigger_type, decision, planner_out, expressor_out, created_at "
+                "FROM thought_traces "
+                "WHERE stream_id != ? AND stream_id != 'autonomy:self' "
+                "  AND created_at >= ? AND decision = 'spoke' "
+                "ORDER BY created_at DESC LIMIT 24",
+                (current_stream.stream_id, trace_floor),
+            )
+            seen_tids: set[str] = set()
+            for r in [*(auto_rows or []), *(other_rows or [])]:
+                tid = str(r.get("trace_id") or "")
+                if tid and tid in seen_tids:
+                    continue
+                if tid:
+                    seen_tids.add(tid)
+                traces.append(dict(r))
+            traces.sort(key=lambda r: int(r.get("created_at") or 0))
+        except Exception as exc:
+            logger.debug("global glance bucketed trace query fallback: %s", exc)
+            traces = []
+    if not traces:
+        try:
+            traces = await streams.recent_traces(limit=30)
+        except Exception as exc:
+            logger.debug("global glance traces skipped: %s", exc)
+            traces = []
     trace_candidates: list[tuple[int, str, str, str]] = []
     for tr in traces or []:
         ts = int(tr.get("created_at") or 0)
@@ -226,10 +284,12 @@ async def build_global_recent_notes(
                     gist = raw_e
             else:
                 gist = raw_e
+        if sid == "autonomy:self" or trig == "proactive":
+            gist = _clean_autonomy_gist(gist)
         gist = _clip_one_sentence(gist, max_len=48)
         if not gist or gist.startswith(_INTERNAL_SKIP_GIST_PREFIXES):
             continue
-        label = _short_stream_label(sid, ctype, cname, trigger_type=trig)
+        label = _short_stream_label(sid, ctype, cname, trigger_type=trig, self_trace=True)
         rel = format_relative_time_label(ts, now)
         trace_candidates.append((ts, sid, gist, f"- {rel} · {label}：{gist}"))
 
@@ -339,15 +399,23 @@ async def build_global_recent_notes(
 
     events.sort(key=lambda item: item[0])
     max_rows = max(1, int(limit or 8))
+    # 当跨窗事件超过 max_rows 时，静默独处刷网最多占一半名额（默认 4 条），避免整晚刷 B 站把所有群/私聊事件全挤出时间轴。
+    has_non_auto = any(sk != "trace:autonomy:self" for _, sk, _, _ in events)
+    auto_cap = max(2, max_rows // 2) if (has_non_auto and len(events) > max_rows) else max_rows
     picked: list[str] = []
     used_chars = 0
-    for _, _, _, line in reversed(events):
+    auto_used = 0
+    for _, sk, _, line in reversed(events):
         if len(picked) >= max_rows:
             break
+        if sk == "trace:autonomy:self" and auto_used >= auto_cap:
+            continue
         add_len = len(line) + (1 if picked else 0)
         if picked and used_chars + add_len > _MAX_TIMELINE_CHARS:
             break
         picked.append(line)
         used_chars += add_len
+        if sk == "trace:autonomy:self":
+            auto_used += 1
     picked.reverse()
     return picked

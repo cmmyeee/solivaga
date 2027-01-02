@@ -751,10 +751,22 @@ class ContextCompactionEngine:
                 used_msg_tokens += mtok
                 fit_count += 1
             fit_idx = max(0, len(rows) - fit_count)
-            keep_idx = max(0, len(rows) - max_keep_msgs)
-            start_idx = select_kv_stable_tail_start(
-                len(rows), min(fit_idx, keep_idx), block=16, min_keep=max_keep_msgs
-            )
+            if is_grp:
+                keep_min = caps["group_keep_verbatim_messages"]
+                keep_max = max(keep_min, caps["group_max_verbatim_messages"])
+                min_idx = max(0, len(rows) - keep_max)
+                max_idx = max(0, len(rows) - keep_min)
+                # 群聊受 [group_keep_verbatim_messages, group_max_verbatim_messages] 双边界封顶，
+                # 既不因 18k 大预算灌入 500+ 条跨多日旧水聊，也保住至少 keep_min 条近期现场与 KV 块对齐。
+                base_idx = min(max_idx, max(fit_idx, min_idx))
+                start_idx = select_kv_stable_tail_start(
+                    len(rows), base_idx, block=16, min_keep=keep_min
+                )
+            else:
+                keep_idx = max(0, len(rows) - max_keep_msgs)
+                start_idx = select_kv_stable_tail_start(
+                    len(rows), min(fit_idx, keep_idx), block=16, min_keep=max_keep_msgs
+                )
             kept_msgs: list[dict[str, Any]] = list(rows[start_idx:])
             _, meter = self.select_compaction_prefix(kept_msgs, 0, force=False, is_group=is_grp)
             meter["diary_count"] = 0

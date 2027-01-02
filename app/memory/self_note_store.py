@@ -183,9 +183,18 @@ class SelfNoteStore:
             scored.append((score, row))
         scored.sort(key=lambda x: x[0], reverse=True)
         relevant = [(s, r) for s, r in scored if s >= 10.0]
-        # 相关命中优先；没有命中时退回权重序的少量全局底色（数量仍受调用方 limit 约束）。
-        picked = relevant[:limit] if relevant else scored[:max(2, min(limit, 3))]
-        return [r for _s, r in picked]
+        if relevant:
+            return [r for _s, r in relevant[:limit]]
+        # 零相关命中时不再硬塞陈年未用长文笔记（>14 天且 used_count=0）；仅保留少量近期/常用底色。
+        now_ms = int(time.time() * 1000)
+        fresh_cutoff = now_ms - 14 * 86_400_000
+        fresh_fallback = [
+            r
+            for _s, r in scored
+            if int(r.get("used_count") or 0) > 0
+            or int(r.get("updated_at") or r.get("created_at") or 0) >= fresh_cutoff
+        ]
+        return fresh_fallback[: min(limit, 2)]
 
     async def enforce_cap(self, cap: int) -> int:
         active = await self.db.fetchall(
